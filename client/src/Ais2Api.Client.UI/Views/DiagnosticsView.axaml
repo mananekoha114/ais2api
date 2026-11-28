@@ -34,45 +34,30 @@
 
       <TextBlock Text="{Binding EventsSinceText}" FontSize="12" Opacity="0.8" />
 
-      <DataGrid ItemsSource="{Binding EventCounters}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="200">
-        <DataGrid.Columns>
-          <DataGridTemplateColumn Header="后端" Width="130">
-            <DataGridTemplateColumn.CellTemplate>
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel>
+          <Grid ColumnDefinitions="130,*,80,80,70" Margin="8,6">
+            <TextBlock Grid.Column="0" Text="后端" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="事件" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="累计" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="近 7 天" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="4" Text="今日" FontWeight="SemiBold" />
+          </Grid>
+          <ListBox ItemsSource="{Binding EventCounters}" MinHeight="180">
+            <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
-                <TextBlock Text="{Binding BackendLabel}" VerticalAlignment="Center" Margin="6,2" />
+                <Grid ColumnDefinitions="130,*,80,80,70">
+                  <TextBlock Grid.Column="0" Text="{Binding BackendLabel}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding EventLabel}" ToolTip.Tip="{Binding EventHint}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{Binding Total}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="3" Text="{Binding Last7Days}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="4" Text="{Binding Today}" VerticalAlignment="Center" />
+                </Grid>
               </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="事件" Width="*">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
-                <TextBlock Text="{Binding EventLabel}" ToolTip.Tip="{Binding EventHint}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="累计" Width="80">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
-                <TextBlock Text="{Binding Total}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="近 7 天" Width="80">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
-                <TextBlock Text="{Binding Last7Days}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="今日" Width="70">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
-                <TextBlock Text="{Binding Today}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-        </DataGrid.Columns>
-      </DataGrid>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
 
       <Expander Header="本机运行时诊断与 Camoufox 维护" IsVisible="{Binding HasLocalGatewayHost}">
         <StackPanel Spacing="8" Margin="0,8,0,0">

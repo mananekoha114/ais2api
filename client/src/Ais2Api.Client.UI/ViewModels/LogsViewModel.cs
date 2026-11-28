@@ -75,6 +75,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
     public LogsViewModel(UiAppContext context)
         : base(context, NavigationModule.Logs, "实时日志")
     {
+        Sources.Add(new LogSourceDto { Id = "journal" });
     }
 
     public ObservableCollection<LogSourceDto> Sources { get; } = [];
@@ -111,6 +112,11 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
 
     public override Task DeactivateAsync() => StopTailAsync();
 
+    public static string MapTailRequestSource(string? sourceId) =>
+        string.IsNullOrWhiteSpace(sourceId) || string.Equals(sourceId.Trim(), "journal", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : sourceId.Trim();
+
     [RelayCommand]
     public Task RefreshSourcesAsync() => RunSafelyAsync(async () =>
     {
@@ -124,14 +130,18 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
         Context.Dispatcher.Post(() =>
         {
             Sources.Clear();
+            Sources.Add(new LogSourceDto { Id = "journal" });
             foreach (LogSourceDto s in resp.Sources)
             {
-                Sources.Add(s);
+                if (!string.Equals(s.Id, "journal", StringComparison.OrdinalIgnoreCase))
+                {
+                    Sources.Add(s);
+                }
             }
 
-            if (Sources.Count > 0 && !Sources.Any(s => string.Equals(s.Id, SelectedSourceId, StringComparison.Ordinal)))
+            if (!Sources.Any(s => string.Equals(s.Id, SelectedSourceId, StringComparison.Ordinal)))
             {
-                SelectedSourceId = Sources[0].Id;
+                SelectedSourceId = "journal";
             }
         });
     });
@@ -305,7 +315,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
         try
         {
             await using AcpStreamCall stream = await session.TailLogsAsync(
-                    new LogsTailRequest { Source = source, Cursor = "0", Limit = 200 },
+                    new LogsTailRequest { Source = MapTailRequestSource(source), Cursor = "0", Limit = 200 },
                     ct)
                 .ConfigureAwait(false);
 

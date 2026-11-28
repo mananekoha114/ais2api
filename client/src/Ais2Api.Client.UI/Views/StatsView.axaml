@@ -51,82 +51,57 @@
       </WrapPanel>
 
       <!-- Multi-dimensional aggregate table -->
-      <DataGrid ItemsSource="{Binding AggregateRows}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="160">
-        <DataGrid.Columns>
-          <DataGridTemplateColumn Header="分组（模型 / 账号）" Width="*">
-            <DataGridTemplateColumn.CellTemplate>
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel>
+          <Grid ColumnDefinitions="*,70,110,120" Margin="8,6">
+            <TextBlock Grid.Column="0" Text="分组（模型 / 账号）" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="成功" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="Tokens" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="金额" FontWeight="SemiBold" />
+          </Grid>
+          <ListBox ItemsSource="{Binding AggregateRows}" MinHeight="140">
+            <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
-                <TextBlock Text="{Binding GroupKey}" VerticalAlignment="Center" Margin="6,2" />
+                <Grid ColumnDefinitions="*,70,110,120">
+                  <TextBlock Grid.Column="0" Text="{Binding GroupKey}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding Success}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{Binding TotalTokensText}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="3" Text="{Binding AmountText}" VerticalAlignment="Center" />
+                </Grid>
               </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="成功" Width="70">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
-                <TextBlock Text="{Binding Success}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="Tokens" Width="110">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
-                <TextBlock Text="{Binding TotalTokensText}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="金额" Width="120">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
-                <TextBlock Text="{Binding AmountText}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-        </DataGrid.Columns>
-      </DataGrid>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
 
       <!-- Cursor-paginated request history -->
       <TextBlock Text="请求明细历史" FontWeight="SemiBold" />
-      <DataGrid ItemsSource="{Binding Requests}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="180">
-        <DataGrid.Columns>
-          <DataGridTemplateColumn Header="时间" Width="160">
-            <DataGridTemplateColumn.CellTemplate>
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel>
+          <Grid ColumnDefinitions="160,130,*,120,80" Margin="8,6">
+            <TextBlock Grid.Column="0" Text="时间" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="接口" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="模型" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="状态" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="4" Text="详情" FontWeight="SemiBold" />
+          </Grid>
+          <ListBox ItemsSource="{Binding Requests}" MinHeight="160">
+            <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
-                <TextBlock Text="{Binding TimeText}" VerticalAlignment="Center" Margin="6,2" />
+                <Grid ColumnDefinitions="160,130,*,120,80">
+                  <TextBlock Grid.Column="0" Text="{Binding TimeText}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding EndpointText}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{Binding Model}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="3" Text="{Binding StatusText}" VerticalAlignment="Center" />
+                  <Button Grid.Column="4" Content="查看"
+                          Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).InspectRequestCommand}"
+                          CommandParameter="{Binding}" />
+                </Grid>
               </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="接口" Width="130">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
-                <TextBlock Text="{Binding EndpointText}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="模型" Width="*">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
-                <TextBlock Text="{Binding Model}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="状态" Width="120">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
-                <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="详情" Width="80">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
-                <Button Content="查看"
-                        Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).InspectRequestCommand}"
-                        CommandParameter="{Binding}" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-        </DataGrid.Columns>
-      </DataGrid>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
 
       <Button Content="加载更多历史记录" Command="{Binding LoadMoreRequestsCommand}" IsVisible="{Binding HasMoreRequests}" />
 

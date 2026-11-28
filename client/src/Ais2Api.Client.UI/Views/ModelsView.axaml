@@ -19,40 +19,30 @@
 
       <TextBox Width="300" HorizontalAlignment="Left" Watermark="搜索模型 ID 或名称" Text="{Binding SearchQuery}" />
 
-      <DataGrid ItemsSource="{Binding Models}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="240">
-        <DataGrid.Columns>
-          <DataGridTemplateColumn Header="模型 ID" Width="*">
-            <DataGridTemplateColumn.CellTemplate>
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel>
+          <Grid ColumnDefinitions="*,*,110,90" Margin="8,6">
+            <TextBlock Grid.Column="0" Text="模型 ID" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="显示名" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="输入上限" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="操作" FontWeight="SemiBold" />
+          </Grid>
+          <ListBox ItemsSource="{Binding Models}" MinHeight="220">
+            <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:ModelRowViewModel">
-                <TextBlock Text="{Binding StrippedId}" VerticalAlignment="Center" Margin="6,2" />
+                <Grid ColumnDefinitions="*,*,110,90">
+                  <TextBlock Grid.Column="0" Text="{Binding StrippedId}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding DisplayName}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{Binding InputLimitText}" VerticalAlignment="Center" />
+                  <Button Grid.Column="3" Content="复制 ID"
+                          Command="{Binding $parent[UserControl].((vm:ModelsViewModel)DataContext).CopyModelIdCommand}"
+                          CommandParameter="{Binding StrippedId}" />
+                </Grid>
               </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="显示名" Width="*">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:ModelRowViewModel">
-                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="输入上限" Width="110">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:ModelRowViewModel">
-                <TextBlock Text="{Binding InputLimitText}" VerticalAlignment="Center" Margin="6,2" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTemplateColumn Header="操作" Width="90">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate x:DataType="vm:ModelRowViewModel">
-                <Button Content="复制 ID"
-                        Command="{Binding $parent[UserControl].((vm:ModelsViewModel)DataContext).CopyModelIdCommand}"
-                        CommandParameter="{Binding StrippedId}" />
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-        </DataGrid.Columns>
-      </DataGrid>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
 
       <Expander Header="模型别名映射（model_aliases）">
         <ItemsControl ItemsSource="{Binding Aliases}" Margin="0,6,0,0">

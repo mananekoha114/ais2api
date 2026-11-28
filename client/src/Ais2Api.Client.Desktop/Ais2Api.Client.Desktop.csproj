@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>ais2api-client</AssemblyName>
+    <RootNamespace>Ais2Api.Client.Desktop</RootNamespace>
+    <OutputType>WinExe</OutputType>
+    <PublishAot>true</PublishAot>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TrimMode>link</TrimMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
+    <ProjectReference Include="..\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
+    <ProjectReference Include="..\Ais2Api.Client.UI\Ais2Api.Client.UI.csproj" />
+  </ItemGroup>
+</Project>

@@ -118,8 +118,9 @@ public sealed class RemainingModulesTests
     public async Task StatsAndLogsViewModels_SupportCsvBomExport_MultiAttemptDetail_And20KRingBuffer()
     {
         (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        string? observedTailSource = "unset";
 
-        await using var server = new MockAcpServer(serverT, (method, _, _, _) =>
+        await using var server = new MockAcpServer(serverT, (method, p, _, _) =>
         {
             if (method == AcpMethods.UsageSummary)
             {
@@ -159,6 +160,22 @@ public sealed class RemainingModulesTests
                         new RequestAttemptDto { Kind = "continuation", Account = "a1", FinishReason = "STOP", Cost = new RequestCostDto { Status = "priced", AmountNano = 500 } },
                     ],
                 }, AcpJsonContext.Default.RequestDetailDto));
+            }
+
+            if (method == AcpMethods.LogsSources)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new LogSourcesResponse
+                {
+                    Sources = [new LogSourceDto { Id = "service", Bytes = 2048 }, new LogSourceDto { Id = "management", Bytes = 512 }],
+                }, AcpJsonContext.Default.LogSourcesResponse));
+            }
+
+            if (method == AcpMethods.LogsTail)
+            {
+                observedTailSource = p!.Value.TryGetProperty("source", out JsonElement sEl) ? sEl.GetString() : null;
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new AcpCancelStreamResult { Cancelled = true },
+                    AcpJsonContext.Default.AcpCancelStreamResult));
             }
 
             return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
@@ -202,6 +219,20 @@ public sealed class RemainingModulesTests
 
         shell.Logs.KeywordFilter = "boom";
         Assert.Single(shell.Logs.VisibleLines);
+
+        // RefreshSourcesAsync always prepends "journal" even when backend returns only raw files,
+        // and logs.tail maps "journal" -> "" for C++ acp_server.cpp compatibility.
+        await shell.Logs.RefreshSourcesAsync();
+        Assert.Equal("journal", shell.Logs.Sources[0].Id);
+        Assert.Equal(3, shell.Logs.Sources.Count);
+        Assert.Equal(string.Empty, LogsViewModel.MapTailRequestSource("journal"));
+        Assert.Equal("service", LogsViewModel.MapTailRequestSource("service"));
+
+        shell.Logs.SelectedSourceId = "journal";
+        await shell.Logs.StartTailAsync();
+        await Task.Delay(50);
+        await shell.Logs.StopTailAsync();
+        Assert.Equal(string.Empty, observedTailSource);
     }
 
     [Fact]

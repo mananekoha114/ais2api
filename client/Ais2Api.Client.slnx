@@ -3,10 +3,12 @@
     <Project Path="src/Ais2Api.Acp/Ais2Api.Acp.csproj" />
     <Project Path="src/Ais2Api.Client.Core/Ais2Api.Client.Core.csproj" />
     <Project Path="src/Ais2Api.Client.UI/Ais2Api.Client.UI.csproj" />
+    <Project Path="src/Ais2Api.Client.Desktop/Ais2Api.Client.Desktop.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Ais2Api.Acp.Tests/Ais2Api.Acp.Tests.csproj" />
     <Project Path="tests/Ais2Api.Client.Core.Tests/Ais2Api.Client.Core.Tests.csproj" />
     <Project Path="tests/Ais2Api.Client.UI.Tests/Ais2Api.Client.UI.Tests.csproj" />
+    <Project Path="tests/Ais2Api.Client.Desktop.Tests/Ais2Api.Client.Desktop.Tests.csproj" />
   </Folder>
 </Solution>

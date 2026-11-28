@@ -68,47 +68,32 @@
           <TextBlock Text="{Binding ActiveRequestSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
           <TextBlock Text="{Binding ActiveRequestMetrics}" IsVisible="{Binding HasActiveRequest}" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
 
-          <DataGrid ItemsSource="{Binding WaitingRequests}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="120">
-            <DataGrid.Columns>
-              <DataGridTemplateColumn Header="请求 ID" Width="*">
-                <DataGridTemplateColumn.CellTemplate>
+          <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+            <StackPanel>
+              <Grid ColumnDefinitions="*,140,*,90,90" Margin="8,6">
+                <TextBlock Grid.Column="0" Text="请求 ID" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="接口" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="2" Text="模型" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="3" Text="等待" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="4" Text="操作" FontWeight="SemiBold" />
+              </Grid>
+              <ListBox ItemsSource="{Binding WaitingRequests}" MinHeight="100">
+                <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
-                    <TextBlock Text="{Binding RequestId}" VerticalAlignment="Center" Margin="6,2" />
+                    <Grid ColumnDefinitions="*,140,*,90,90">
+                      <TextBlock Grid.Column="0" Text="{Binding RequestId}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding EndpointLabel}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="{Binding Model}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="3" Text="{Binding WaitDisplay}" VerticalAlignment="Center" />
+                      <Button Grid.Column="4" Content="取消"
+                              Command="{Binding $parent[UserControl].((vm:DashboardQueueViewModel)DataContext).CancelRequestCommand}"
+                              CommandParameter="{Binding RequestId}" />
+                    </Grid>
                   </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTemplateColumn Header="接口" Width="140">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
-                    <TextBlock Text="{Binding EndpointLabel}" VerticalAlignment="Center" Margin="6,2" />
-                  </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTemplateColumn Header="模型" Width="*">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
-                    <TextBlock Text="{Binding Model}" VerticalAlignment="Center" Margin="6,2" />
-                  </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTemplateColumn Header="等待" Width="90">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
-                    <TextBlock Text="{Binding WaitDisplay}" VerticalAlignment="Center" Margin="6,2" />
-                  </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTemplateColumn Header="操作" Width="90">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
-                    <Button Content="取消"
-                            Command="{Binding $parent[UserControl].((vm:DashboardQueueViewModel)DataContext).CancelRequestCommand}"
-                            CommandParameter="{Binding RequestId}" />
-                  </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-            </DataGrid.Columns>
-          </DataGrid>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </Border>
 
