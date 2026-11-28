@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Ais2Api.Client.Core</AssemblyName>
+    <RootNamespace>Ais2Api.Client.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
+  </ItemGroup>
+</Project>

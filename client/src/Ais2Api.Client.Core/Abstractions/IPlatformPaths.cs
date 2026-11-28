@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+namespace Ais2Api.Client.Core.Abstractions;
+
+/// <summary>
+/// Resolved paths for configuration, gateway data, client state, and rotated service logs.
+/// </summary>
+public sealed record PlatformPaths
+{
+    public const ulong ServiceLogRotateBytes = 8UL * 1024UL * 1024UL;
+
+    public required string AppDir { get; init; }
+    public required bool IsPortable { get; init; }
+    public required string ConfigFile { get; init; }
+    public required string DataDir { get; init; }
+    public required string ClientStateDir { get; init; }
+    public required string ServiceLogFile { get; init; }
+    public required string ServiceLogRotatedFile { get; init; }
+    public required bool SupportsLocalGatewayHost { get; init; }
+}
+
+/// <summary>
+/// Platform-specific path resolution contract for Windows, Linux, macOS (M4), and Android (M5).
+/// </summary>
+public interface IPlatformPaths
+{
+    bool SupportsLocalGatewayHost { get; }
+    PlatformPaths Resolve();
+    string? FindServiceExecutable(string? explicitOverride = null);
+}
+
+/// <summary>
+/// Cross-platform pure rules for portable vs installed directory resolution,
+/// gateway executable discovery order, and local wildcard bind URL normalization.
+/// </summary>
+public static class PathResolutionRules
+{
+    /// <summary>
+    /// Resolves portable (<c>&lt;appDir&gt;/portable.flag</c> or <c>&lt;appDir&gt;/config.json</c>)
+    /// versus installed (<c>&lt;baseDataRoot&gt;/ais2api</c>) directories.
+    /// </summary>
+    public static PlatformPaths ResolveDesktopLayout(
+        string appDir,
+        string installedBaseRoot,
+        bool supportsLocalGatewayHost = true,
+        string? installedConfigRoot = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(appDir);
+        string normalizedAppDir = Path.GetFullPath(appDir);
+
+        bool hasPortableFlag = File.Exists(Path.Combine(normalizedAppDir, "portable.flag"));
+        bool hasLocalConfig = File.Exists(Path.Combine(normalizedAppDir, "config.json"));
+        bool isPortable = supportsLocalGatewayHost && (hasPortableFlag || hasLocalConfig);
+
+        string configFile;
+        string dataDir;
+        string clientStateDir;
+
+        if (isPortable)
+        {
+            configFile = Path.Combine(normalizedAppDir, "config.json");
+            dataDir = Path.Combine(normalizedAppDir, "data");
+            clientStateDir = Path.Combine(dataDir, "client");
+        }
+        else
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(installedBaseRoot);
+            string dataRoot = Path.Combine(Path.GetFullPath(installedBaseRoot), "ais2api");
+            string configRoot = !string.IsNullOrWhiteSpace(installedConfigRoot)
+                ? Path.Combine(Path.GetFullPath(installedConfigRoot), "ais2api")
+                : dataRoot;
+
+            configFile = Path.Combine(configRoot, "config.json");
+            dataDir = Path.Combine(dataRoot, "data");
+            clientStateDir = Path.Combine(dataRoot, "client");
+        }
+
+        return new PlatformPaths
+        {
+            AppDir = normalizedAppDir,
+            IsPortable = isPortable,
+            ConfigFile = Path.GetFullPath(configFile),
+            DataDir = Path.GetFullPath(dataDir),
+            ClientStateDir = Path.GetFullPath(clientStateDir),
+            ServiceLogFile = Path.GetFullPath(Path.Combine(dataDir, "service.log")),
+            ServiceLogRotatedFile = Path.GetFullPath(Path.Combine(dataDir, "service.1.log")),
+            SupportsLocalGatewayHost = supportsLocalGatewayHost,
+        };
+    }
+
+    /// <summary>
+    /// Resolves the macOS remote-only client layout (<c>~/Library/Application Support/ais2api/client</c>).
+    /// </summary>
+    public static PlatformPaths ResolveMacOsRemoteLayout(string appDir, string appSupportDir)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(appDir);
+        ArgumentException.ThrowIfNullOrWhiteSpace(appSupportDir);
+
+        string root = Path.Combine(Path.GetFullPath(appSupportDir), "ais2api");
+        string clientDir = Path.Combine(root, "client");
+        return new PlatformPaths
+        {
+            AppDir = Path.GetFullPath(appDir),
+            IsPortable = false,
+            ConfigFile = Path.Combine(clientDir, "config.json"),
+            DataDir = clientDir,
+            ClientStateDir = clientDir,
+            ServiceLogFile = Path.Combine(clientDir, "service.log"),
+            ServiceLogRotatedFile = Path.Combine(clientDir, "service.1.log"),
+            SupportsLocalGatewayHost = false,
+        };
+    }
+
+    /// <summary>
+    /// Searches for the gateway binary in strict priority order:
+    /// <c>explicitOverride</c> &gt; <c>&lt;appDir&gt;/bin/&lt;exeName&gt;</c> &gt; <c>&lt;appDir&gt;/&lt;exeName&gt;</c>.
+    /// </summary>
+    public static string? FindServiceExecutable(
+        string appDir,
+        string? explicitOverride = null,
+        string? executableName = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitOverride) && File.Exists(explicitOverride))
+        {
+            return Path.GetFullPath(explicitOverride);
+        }
+
+        if (string.IsNullOrWhiteSpace(appDir))
+        {
+            return null;
+        }
+
+        string exe = !string.IsNullOrWhiteSpace(executableName)
+            ? executableName
+            : (OperatingSystem.IsWindows() ? "ais2api.exe" : "ais2api");
+
+        string binCandidate = Path.Combine(appDir, "bin", exe);
+        if (File.Exists(binCandidate))
+        {
+            return Path.GetFullPath(binCandidate);
+        }
+
+        string rootCandidate = Path.Combine(appDir, exe);
+        if (File.Exists(rootCandidate))
+        {
+            return Path.GetFullPath(rootCandidate);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Maps wildcard listen addresses (<c>""</c>, <c>"0.0.0.0"</c>, <c>"::"</c>, <c>"[::]"</c>, <c>"*"</c>)
+    /// to <c>127.0.0.1</c>, wraps bare IPv6 literals in brackets, and returns <c>http://&lt;host&gt;:&lt;port&gt;</c>.
+    /// </summary>
+    public static string BuildLocalBaseUrl(string? bind, ushort port, string scheme = "http")
+    {
+        string trimmed = bind?.Trim() ?? string.Empty;
+        string host;
+        if (trimmed.Length == 0 ||
+            trimmed is "0.0.0.0" or "::" or "[::]" or "*")
+        {
+            host = "127.0.0.1";
+        }
+        else if (trimmed.Contains(':', StringComparison.Ordinal) && !trimmed.StartsWith('['))
+        {
+            host = $"[{trimmed}]";
+        }
+        else
+        {
+            host = trimmed;
+        }
+
+        return $"{scheme}://{host}:{port}";
+    }
+}
