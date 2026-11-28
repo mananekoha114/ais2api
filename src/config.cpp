@@ -168,6 +168,7 @@ json::object Config::to_json(bool portable_paths) const {
           {"port", port},
           {"api_key", api_key},
           {"admin_key", admin_key},
+          {"admin_http_enabled", admin_http_enabled},
           {"admin_origins", admin_origins},
           {"cookie_import_key", cookie_import_key},
           {"cookie_import_max_accounts", cookie_import_max_accounts},
@@ -264,6 +265,7 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
     *backend = "camoufox";
   for (auto pair :
        {std::pair{"AIS2API_PORT", "port"}, {"AIS2API_HEADLESS", "headless"},
+        {"AIS2API_ADMIN_HTTP_ENABLED", "admin_http_enabled"},
         {"AIS2API_BROWSER_PROXY_RELAY", "browser_proxy_relay"},
         {"AIS2API_IGNORE_UNSUPPORTED_PARAMETERS", "ignore_unsupported_parameters"},
         {"AIS2API_SEARCH_MODEL_DROP_FUNCTIONS", "search_model_drop_functions"},
@@ -337,7 +339,7 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
   return result;
 }
 static Config parse_config(Config c, json::object o) {
-  fields(o, {"version", "bind", "port", "api_key", "admin_key", "admin_origins", "cookie_import_key",
+  fields(o, {"version", "bind", "port", "api_key", "admin_key", "admin_http_enabled", "admin_origins", "cookie_import_key",
              "cookie_import_max_accounts", "cookie_import_timeout_seconds", "data_dir", "browser_executable",
              "browser_backend", "proxy", "browser_proxy_relay", "headless", "ignore_unsupported_parameters",
              "search_model_drop_functions", "browser_idle_seconds", "limits", "model_aliases",
@@ -357,6 +359,9 @@ static Config parse_config(Config c, json::object o) {
   c.bind = text("bind");
   c.api_key = text("api_key");
   c.admin_key = text("admin_key");
+  if (!o.at("admin_http_enabled").is_bool())
+    throw Error(400, "invalid_config", "admin_http_enabled must be boolean");
+  c.admin_http_enabled = o.at("admin_http_enabled").as_bool();
   if (!o.at("admin_origins").is_array())
     throw Error(400, "invalid_config", "admin_origins must be an array");
   c.admin_origins = o.at("admin_origins").as_array();

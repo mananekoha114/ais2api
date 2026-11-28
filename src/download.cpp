@@ -17,6 +17,7 @@
 #include <thread>
 #include <charconv>
 #include <cctype>
+#include <cstdlib>
 #include <optional>
 namespace ais2api {
 namespace {
@@ -112,6 +113,13 @@ Curl curl_handle(const download_detail::Options &options) {
     if (!options.ca_file.empty()) {
         auto ca = options.ca_file.string();
         curl_easy_setopt(c.get(), CURLOPT_CAINFO, ca.c_str());
+    } else {
+        const char *env_ca = std::getenv("AIS2API_CA_BUNDLE");
+#ifdef __ANDROID__
+        if (!env_ca || !*env_ca) env_ca = std::getenv("SSL_CERT_FILE");
+        if (!env_ca || !*env_ca) env_ca = std::getenv("CURL_CA_BUNDLE");
+#endif
+        if (env_ca && *env_ca) curl_easy_setopt(c.get(), CURLOPT_CAINFO, env_ca);
     }
     return c;
 }

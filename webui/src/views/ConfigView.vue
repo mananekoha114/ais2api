@@ -103,6 +103,7 @@ const base = ref<Config>({})
 const form = reactive<Record<string, unknown>>({})
 const aliases = ref<{ from: string; to: string }[]>([])
 const origins = ref<string[]>([])
+const adminHttpEnabled = ref(true)
 const configuredModelsText = ref('')
 const modelDefaultsText = ref('')
 const tierQuotasText = ref('')
@@ -124,6 +125,7 @@ function fill(config: Config) {
   for (const group of groups) for (const field of group.fields) form[field.key] = read(config, field.key) ?? (field.type === 'bool' ? false : '')
   aliases.value = Object.entries(config.model_aliases ?? {}).map(([from, to]) => ({ from, to }))
   origins.value = [...(config.admin_origins ?? [])]
+  adminHttpEnabled.value = config.admin_http_enabled ?? true
   configuredModelsText.value = pretty(config.configured_models ?? [])
   modelDefaultsText.value = pretty(config.model_defaults ?? {})
   tierQuotasText.value = pretty(config.tier_quotas ?? {})
@@ -219,6 +221,7 @@ const patch = computed<Config>(() => {
 
   const originList = origins.value.map((o) => o.trim()).filter(Boolean)
   if (JSON.stringify(originList) !== JSON.stringify(base.value.admin_origins ?? [])) out.admin_origins = originList
+  if (adminHttpEnabled.value !== (base.value.admin_http_enabled ?? true)) out.admin_http_enabled = adminHttpEnabled.value
 
   if (!jsonErrors.value.configured_models) {
     const value = JSON.parse(configuredModelsText.value)
@@ -274,10 +277,21 @@ async function save() {
     })
     if (!ok) return
   }
+  const disablingAdminHttp = patch.value.admin_http_enabled === false
+  if (disablingAdminHttp) {
+    const ok = await confirm({
+      title: '关闭 HTTP 管理与 WebUI',
+      message: '关闭后将立即停用内置 WebUI、HTTP 管理 API 和远程 WebSocket ACP，仅保留本机 IPC（桌面客户端 / CLI）管理权限。确定继续？',
+      confirmText: '确认关闭',
+      danger: true,
+    })
+    if (!ok) return
+  }
   saving.value = true
   const newAdminKey = secrets.admin_key
+  const payload = disablingAdminHttp ? { ...patch.value, confirm_remote_lockout: true } : patch.value
   try {
-    const result = await api.patch<ConfigSaved>('/config', patch.value)
+    const result = await api.patch<ConfigSaved>('/config', payload)
     if (newAdminKey && result.applied) signIn(session.baseUrl, newAdminKey, session.remember)
     notify(
       result.restart_required ? 'warning' : 'success',
@@ -383,6 +397,16 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
 
         <section class="settings-group">
           <h3>访问控制</h3>
+          <div class="setting">
+            <FIcon name="shield" :size="20" class="t-secondary" />
+            <div class="setting-text">
+              <div class="label-row">HTTP 管理与 WebUI（admin_http_enabled）</div>
+              <div class="desc">默认开启。关闭后将立即停用内置 WebUI、/api/admin/v1/* 与远程 WebSocket ACP，仅保留本机 IPC 管理权限；保存后立即生效。</div>
+            </div>
+            <div class="setting-control">
+              <FToggle v-model="adminHttpEnabled" label="启用 HTTP 管理与 WebUI" />
+            </div>
+          </div>
           <div class="setting stacked">
             <FIcon name="shield" :size="20" class="t-secondary" />
             <div class="setting-text">

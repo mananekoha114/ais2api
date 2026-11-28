@@ -7,6 +7,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ConfigView from './ConfigView.vue'
 import type { Config } from '../api/types'
+import { confirmState, settleConfirm } from '../stores/ui'
 
 const backend = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), post: vi.fn() }))
 vi.mock('../api/client', () => ({
@@ -156,5 +157,32 @@ it('validates and saves limits.response_header_seconds without requiring a resta
   await flushPromises()
   expect(backend.patch).toHaveBeenLastCalledWith('/config', {
     limits: { response_header_seconds: 180 },
+  })
+})
+
+it('confirms before disabling admin_http_enabled and sends confirm_remote_lockout', async () => {
+  const view = await show()
+  const toggle = () => view.get<HTMLInputElement>('input[aria-label="启用 HTTP 管理与 WebUI"]')
+  expect(toggle().element.checked).toBe(true)
+  expect(view.find('.save-bar').exists()).toBe(false)
+
+  await toggle().setValue(false)
+  expect(view.find('.save-bar').exists()).toBe(true)
+
+  // Cancelling the confirmation aborts the PATCH request.
+  await saveButton().trigger('click')
+  expect(confirmState.open).toBe(true)
+  settleConfirm(false)
+  await flushPromises()
+  expect(backend.patch).not.toHaveBeenCalled()
+
+  // Confirming sends confirm_remote_lockout: true along with admin_http_enabled: false.
+  await saveButton().trigger('click')
+  expect(confirmState.open).toBe(true)
+  settleConfirm(true)
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    admin_http_enabled: false,
+    confirm_remote_lockout: true,
   })
 })

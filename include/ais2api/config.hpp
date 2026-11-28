@@ -29,6 +29,9 @@ struct Config {
     unsigned short port = 18451;
     std::string api_key;
     std::string admin_key;
+    // Enable HTTP WebUI, /api/admin/v1/* and remote WebSocket /api/acp/v1.
+    // Local owner IPC (ACP and CLI control) stays available when false.
+    bool admin_http_enabled = true;
     json::array admin_origins;
     std::string cookie_import_key;
     unsigned cookie_import_max_accounts = 8;

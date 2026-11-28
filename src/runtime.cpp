@@ -31,6 +31,7 @@ std::map<std::string, std::string> child_overrides(const Config &effective) {
                       {"browser_backend", "AIS2API_BROWSER_BACKEND"},
                       {"proxy", "AIS2API_PROXY"},
                       {"browser_proxy_relay", "AIS2API_BROWSER_PROXY_RELAY"},
+                      {"admin_http_enabled", "AIS2API_ADMIN_HTTP_ENABLED"},
                       {"headless", "AIS2API_HEADLESS"},
                       {"continuation_retry_enabled", "AIS2API_CONTINUATION_RETRY_ENABLED"},
                       {"browser_idle_seconds", "AIS2API_BROWSER_IDLE_SECONDS"},

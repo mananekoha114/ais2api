@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ais2api.local/schemas/acp-v2.schema.json",
+  "title": "ais2api Administration & Control Protocol (ACP) v2",
+  "type": "object",
+  "x-acp-wire": {
+    "magic": [162, 65],
+    "version": 2,
+    "header_bytes": 12,
+    "endianness": "little",
+    "max_payload_bytes": 8388608,
+    "max_ping_payload_bytes": 64,
+    "max_vault_chunk_bytes": 262144,
+    "max_sessions_per_transport": 8,
+    "session_event_queue_limit": 256,
+    "auth_window_seconds": 60,
+    "frame_types": {
+      "Hello": 1,
+      "HelloAck": 2,
+      "Auth": 3,
+      "AuthAck": 4,
+      "RpcRequest": 16,
+      "RpcResponse": 17,
+      "StreamChunk": 18,
+      "EventPush": 32,
+      "CancelStream": 48,
+      "Ping": 254,
+      "Pong": 255
+    }
+  },
+  "x-vault-v1": {
+    "magic_ascii": "AIS2VLT\\u0001",
+    "magic_hex": "41495332564c5401",
+    "header_aad_bytes": 40,
+    "salt_bytes": 16,
+    "nonce_bytes": 12,
+    "tag_bytes": 16,
+    "default_iterations": 600000,
+    "min_iterations": 100000,
+    "max_iterations": 5000000,
+    "min_passphrase_bytes": 8,
+    "kdf": "PBKDF2-HMAC-SHA256",
+    "cipher": "AES-256-GCM"
+  },
+  "x-event-topics": [
+    "service.state",
+    "request.live",
+    "account.state",
+    "operation.progress",
+    "config.changed"
+  ],
+  "x-rpc-methods": [
+    "domain.status",
+    "domain.version",
+    "domain.capabilities",
+    "auth.change_password",
+    "service.stop",
+    "domain.accounts.list",
+    "domain.accounts.active",
+    "domain.accounts.import",
+    "domain.accounts.probe_import",
+    "domain.accounts.update",
+    "domain.accounts.select",
+    "domain.accounts.reset",
+    "domain.accounts.delete",
+    "domain.accounts.probe",
+    "domain.accounts.fingerprint",
+    "domain.accounts.fingerprint.update",
+    "domain.accounts.fingerprint.regenerate",
+    "domain.accounts.backend.all",
+    "domain.rotation.next",
+    "domain.rotation.clear",
+    "domain.models.catalog",
+    "domain.models.discover",
+    "domain.operations.get",
+    "domain.keys.list",
+    "domain.keys.create",
+    "domain.keys.rename",
+    "domain.keys.revoke",
+    "domain.usage.summary",
+    "domain.usage.requests",
+    "domain.usage.request",
+    "domain.stats.reset",
+    "domain.pricing.status",
+    "domain.pricing.refresh",
+    "domain.quotas.status",
+    "domain.quotas.refresh",
+    "domain.logs.sources",
+    "domain.logs.read",
+    "logs.tail",
+    "domain.config.get",
+    "domain.config.validate",
+    "domain.config.patch",
+    "domain.config.reload",
+    "domain.diagnostics.summary",
+    "domain.diagnostics.export",
+    "events.subscribe",
+    "events.unsubscribe",
+    "queue.snapshot",
+    "queue.cancel",
+    "queue.drain",
+    "vault.export",
+    "vault.import",
+    "browser.recycle"
+  ],
+  "$defs": {
+    "EndpointMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "transport", "endpoint", "pid"],
+      "properties": {
+        "version": { "const": 2 },
+        "transport": { "enum": ["pipe", "unix"] },
+        "endpoint": { "type": "string", "minLength": 1 },
+        "pid": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "Hello": {
+      "type": "object",
+      "required": ["version"],
+      "properties": {
+        "version": { "const": 2 },
+        "client": { "type": "string" },
+        "client_version": { "type": "string" },
+        "client_nonce": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "HelloAck": {
+      "type": "object",
+      "required": [
+        "version",
+        "server_version",
+        "transport",
+        "auth_required",
+        "authenticated",
+        "local_owner",
+        "password_change_required",
+        "capabilities"
+      ],
+      "properties": {
+        "version": { "const": 2 },
+        "server_version": { "type": "string" },
+        "transport": { "enum": ["ipc", "ws"] },
+        "auth_required": { "type": "boolean" },
+        "authenticated": { "type": "boolean" },
+        "local_owner": { "type": "boolean" },
+        "server_nonce": { "type": "string" },
+        "server_time": { "type": "integer" },
+        "password_change_required": { "type": "boolean" },
+        "capabilities": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "Auth": {
+      "type": "object",
+      "required": ["hmac"],
+      "properties": {
+        "hmac": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "AcpError": {
+      "type": "object",
+      "required": ["status", "code", "message"],
+      "properties": {
+        "status": { "type": "integer" },
+        "code": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "AuthAck": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "authenticated": { "type": "boolean" },
+        "password_change_required": { "type": "boolean" },
+        "error": { "$ref": "#/$defs/AcpError" }
+      }
+    },
+    "RpcRequest": {
+      "type": "object",
+      "required": ["method"],
+      "properties": {
+        "method": { "type": "string", "minLength": 1 },
+        "params": { "type": "object" }
+      }
+    },
+    "RpcResponse": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "data": {},
+        "error": { "$ref": "#/$defs/AcpError" }
+      }
+    },
+    "EventPush": {
+      "type": "object",
+      "required": ["topic", "seq", "timestamp_ms", "data"],
+      "properties": {
+        "topic": {
+          "enum": [
+            "service.state",
+            "request.live",
+            "account.state",
+            "operation.progress",
+            "config.changed"
+          ]
+        },
+        "seq": { "type": "integer", "minimum": 1 },
+        "timestamp_ms": { "type": "integer", "minimum": 0 },
+        "data": { "type": "object" }
+      }
+    },
+    "QueueActive": {
+      "type": "object",
+      "required": [
+        "request_id",
+        "kind",
+        "endpoint",
+        "model",
+        "stream",
+        "account_id",
+        "backend",
+        "attempt",
+        "round",
+        "queued_ms",
+        "elapsed_ms",
+        "first_token_ms",
+        "produced_tokens",
+        "tokens_per_second",
+        "produced_bytes"
+      ],
+      "properties": {
+        "request_id": { "type": "string" },
+        "kind": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "model": { "type": "string" },
+        "stream": { "type": "boolean" },
+        "account_id": { "type": "string" },
+        "backend": { "type": "string" },
+        "attempt": { "type": "integer", "minimum": 0 },
+        "round": { "type": "integer", "minimum": 0 },
+        "queued_ms": { "type": "integer", "minimum": 0 },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "first_token_ms": { "type": ["integer", "null"] },
+        "produced_tokens": { "type": "integer", "minimum": 0 },
+        "tokens_per_second": { "type": "number", "minimum": 0 },
+        "produced_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "QueueWaiting": {
+      "type": "object",
+      "required": ["request_id", "kind", "endpoint", "model", "stream", "wait_ms"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "kind": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "model": { "type": "string" },
+        "stream": { "type": "boolean" },
+        "wait_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "QueueSnapshot": {
+      "type": "object",
+      "required": ["active", "queued"],
+      "properties": {
+        "active": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/QueueActive" }]
+        },
+        "queued": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QueueWaiting" }
+        }
+      }
+    },
+    "UsageSummaryParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": { "enum": ["lifetime", "filtered"] },
+        "from": { "type": ["integer", "null"], "minimum": 0 },
+        "from_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "to": { "type": ["integer", "null"], "minimum": 0 },
+        "to_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "model": { "type": ["string", "null"] },
+        "account": { "type": ["string", "null"] },
+        "status": { "type": ["string", "null"] },
+        "id": { "type": ["string", "null"] }
+      }
+    },
+    "UsageRequestsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": { "type": ["integer", "null"], "minimum": 0 },
+        "from_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "to": { "type": ["integer", "null"], "minimum": 0 },
+        "to_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "before": { "type": ["integer", "null"], "minimum": 0 },
+        "cursor": { "type": ["integer", "null"], "minimum": 0 },
+        "snapshot": { "type": ["integer", "null"], "minimum": 0 },
+        "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 500 },
+        "model": { "type": ["string", "null"] },
+        "account": { "type": ["string", "null"] },
+        "status": { "type": ["string", "null"] },
+        "id": { "type": ["string", "null"] }
+      }
+    },
+    "ConfigPatchShared": {
+      "type": "object",
+      "properties": {
+        "version": { "const": 1 },
+        "bind": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "api_key": { "type": "string" },
+        "admin_key": { "type": "string" },
+        "admin_http_enabled": { "type": "boolean", "default": true },
+        "admin_origins": { "type": "array", "items": { "type": "string" } },
+        "cookie_import_key": { "type": "string" },
+        "cookie_import_max_accounts": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "cookie_import_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 240 },
+        "data_dir": { "type": "string" },
+        "browser_executable": { "type": "string" },
+        "proxy": { "type": "string" },
+        "headless": { "type": "boolean" },
+        "ignore_unsupported_parameters": { "type": "boolean" },
+        "search_model_drop_functions": { "type": "boolean" },
+        "continuation_retry_enabled": { "type": "boolean" },
+        "nonstream_keepalive_seconds": { "type": "integer", "minimum": 0, "maximum": 120 },
+        "model_aliases": { "type": "object" },
+        "configured_models": { "type": "array" },
+        "model_defaults": { "type": "object" },
+        "tier_quotas": { "type": "object" },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "request_bytes": { "type": "integer" },
+            "object_bytes": { "type": "integer" },
+            "relay_bytes": { "type": "integer" },
+            "queue_size": { "type": "integer" },
+            "queue_seconds": { "type": "integer" },
+            "response_header_seconds": { "type": "integer" },
+            "generation_seconds": { "type": "integer" },
+            "stream_idle_seconds": { "type": "integer" },
+            "max_attempts": { "type": "integer" },
+            "max_continuation_retries": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "VaultPayloadV1": {
+      "type": "object",
+      "required": ["version", "exported_at", "accounts"],
+      "properties": {
+        "version": { "const": 1 },
+        "exported_at": { "type": "integer" },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "storage_state"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "email": { "type": "string" },
+              "auth_user": { "type": "string" },
+              "disabled": { "type": "boolean" },
+              "benefit_tier": { "type": "string" },
+              "storage_state": { "type": "object" },
+              "fingerprint": {
+                "type": "object",
+                "properties": {
+                  "seed": { "type": "integer", "minimum": 10000, "maximum": 99999 },
+                  "timezone": { "type": "string" },
+                  "locale": { "type": "string" },
+                  "backend": { "enum": ["auto", "camoufox", "spidermonkey", ""] }
+                }
+              },
+              "firefox_identity": { "type": ["object", "null"] }
+            }
+          }
+        },
+        "model_catalog": { "type": ["object", "null"] }
+      }
+    }
+  }
+}

@@ -338,6 +338,7 @@ export interface Config {
   tier_quotas?: Record<string, Partial<Record<BenefitTier, TierLimit | null>>>
   limits?: Limits
   admin_key?: string
+  admin_http_enabled?: boolean
   admin_origins?: string[]
 }
 

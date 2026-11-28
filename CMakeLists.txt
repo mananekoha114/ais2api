@@ -58,6 +58,7 @@ option(AIS2API_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer"
 # A developer bundle (scripts/build-dev.ps1) embeds the fpgen model and may
 # carry Camoufox. Release archives never come from one.
 option(AIS2API_DEV_BUNDLE "Build a developer bundle instead of a release build" OFF)
+option(AIS2API_EMBED_FPGEN "Embed the fpgen model and runtime manifest into the binary" ${AIS2API_DEV_BUNDLE})
 include(CTest)
 find_package(Boost CONFIG REQUIRED COMPONENTS json)
 find_package(OpenSSL REQUIRED)
@@ -115,7 +116,7 @@ endif()
 add_library(ais2api_bidi INTERFACE)
 target_link_libraries(ais2api_bidi INTERFACE ais2api_common)
 add_subdirectory(waa)
-add_library(ais2api_core src/config.cpp src/store.cpp src/pricing.cpp src/cookie_import.cpp src/schema.cpp src/protocol.cpp src/responses.cpp src/browser.cpp src/browser_process.cpp src/camoufox.cpp src/backend_router.cpp src/fpgen.cpp src/firefox_identity.cpp src/runtime.cpp src/setup.cpp src/download.cpp src/server.cpp src/control.cpp src/management.cpp src/diagnostics.cpp src/logs.cpp src/console.cpp src/log_sources.cpp src/webui.cpp src/region.cpp)
+add_library(ais2api_core src/config.cpp src/store.cpp src/pricing.cpp src/cookie_import.cpp src/schema.cpp src/protocol.cpp src/responses.cpp src/browser.cpp src/browser_process.cpp src/camoufox.cpp src/backend_router.cpp src/fpgen.cpp src/firefox_identity.cpp src/runtime.cpp src/setup.cpp src/download.cpp src/server.cpp src/control.cpp src/management.cpp src/diagnostics.cpp src/logs.cpp src/console.cpp src/log_sources.cpp src/webui.cpp src/region.cpp src/vault.cpp src/acp_server.cpp)
 set(browser_bridge_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/browser_bridge.inc")
 target_sources(ais2api_core PRIVATE src/price_service.cpp src/usage.cpp src/continuation.cpp src/browser_generation.cpp src/firefox_http.cpp src/spidermonkey_page.cpp
   src/tokenizer.cpp src/anthropic.cpp src/tier_quota.cpp src/quota_service.cpp)
@@ -154,10 +155,10 @@ add_custom_command(OUTPUT "${camoufox_catalog_inc}"
     "-DOUTPUT=${camoufox_catalog_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed-camoufox.cmake"
   DEPENDS ${camoufox_catalog_files} scripts/embed-camoufox.cmake VERBATIM)
 target_sources(ais2api_core PRIVATE "${camoufox_catalog_inc}")
-if(AIS2API_DEV_BUNDLE)
-  set(AIS2API_FPGEN_MODEL_DIR "" CACHE PATH "The fpgen model files runtime-manifest.json pins, embedded in a dev bundle")
+if(AIS2API_EMBED_FPGEN)
+  set(AIS2API_FPGEN_MODEL_DIR "" CACHE PATH "The fpgen model files runtime-manifest.json pins, embedded when AIS2API_EMBED_FPGEN is ON")
   if(NOT AIS2API_FPGEN_MODEL_DIR)
-    message(FATAL_ERROR "A dev bundle embeds the fpgen model: set AIS2API_FPGEN_MODEL_DIR (scripts/build-dev.ps1 does)")
+    message(FATAL_ERROR "AIS2API_EMBED_FPGEN embeds the fpgen model: set AIS2API_FPGEN_MODEL_DIR (scripts/build-dev.ps1 does)")
   endif()
   get_filename_component(fpgen_model_dir "${AIS2API_FPGEN_MODEL_DIR}" ABSOLUTE)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS runtime-manifest.json)
@@ -176,10 +177,20 @@ if(AIS2API_DEV_BUNDLE)
       "-DOUTPUT=${fpgen_model_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed-fpgen.cmake"
     DEPENDS ${fpgen_model_files} runtime-manifest.json scripts/embed-fpgen.cmake VERBATIM)
   target_sources(ais2api_core PRIVATE "${fpgen_model_inc}")
+  set(runtime_manifest_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime_manifest.inc")
+  add_custom_command(OUTPUT "${runtime_manifest_inc}"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime-manifest.json"
+      "-DOUTPUT=${runtime_manifest_inc}" "-DSYMBOL=embedded_runtime_manifest_bytes"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed-pricing.cmake"
+    DEPENDS runtime-manifest.json scripts/embed-pricing.cmake VERBATIM)
+  target_sources(ais2api_core PRIVATE "${runtime_manifest_inc}")
 endif()
 target_include_directories(ais2api_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 include(scripts/webui.cmake)
 target_compile_definitions(ais2api_core PRIVATE AIS2API_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(AIS2API_EMBED_FPGEN)
+  target_compile_definitions(ais2api_core PUBLIC AIS2API_EMBED_FPGEN)
+endif()
 if(AIS2API_DEV_BUNDLE)
   target_compile_definitions(ais2api_core PUBLIC AIS2API_DEV_BUNDLE)
 endif()

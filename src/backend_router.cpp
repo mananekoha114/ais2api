@@ -58,7 +58,8 @@ bool spidermonkey_available() {
 #endif
 }
 std::string_view default_firefox_backend(std::string_view platform) {
-    if (platform == "termux-arm64" && spidermonkey_available()) return "spidermonkey";
+    if ((platform == "termux-arm64" || platform == "android-arm64") && spidermonkey_available())
+        return "spidermonkey";
     return default_desktop_firefox_backend;
 }
 std::string_view default_firefox_backend() {
