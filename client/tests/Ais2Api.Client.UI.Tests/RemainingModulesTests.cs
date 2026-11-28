@@ -1,0 +1,305 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Text;
+using System.Text.Json;
+using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
+using Ais2Api.Acp.Serialization;
+using Ais2Api.Acp.Transports;
+using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.ViewModels;
+using Xunit;
+
+namespace Ais2Api.Client.UI.Tests;
+
+public sealed class RemainingModulesTests
+{
+    [Fact]
+    public async Task ModelsAndKeysViewModels_HandleZeroPollingDiscoverySnippetsAndLocalHotRestart()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+
+        await using var server = new MockAcpServer(serverT, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.ModelsCatalog)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new ModelCatalogDto
+                {
+                    Source = "saved",
+                    Models = [new ModelDto { Name = "models/gemini-3.1-flash-lite", DisplayName = "Flash Lite", InputTokenLimit = 1048576 }],
+                }, AcpJsonContext.Default.ModelCatalogDto));
+            }
+
+            if (method == AcpMethods.ModelsDiscover)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new OperationDto { OperationId = "op-disc-1", Status = "queued" },
+                    AcpJsonContext.Default.OperationDto));
+            }
+
+            if (method == AcpMethods.KeysList)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new KeyListDto
+                {
+                    ConfigKeyConfigured = true,
+                    Keys = [new KeyDto { Id = "k1", Name = "CI Key", Source = "managed", Created = 1800000000 }],
+                }, AcpJsonContext.Default.KeyListDto));
+            }
+
+            if (method == AcpMethods.KeysCreate)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new KeyCreatedDto { Id = "k2", Name = "App Key", Secret = "sk-ais-secret-demo", Created = 1800000100 },
+                    AcpJsonContext.Default.KeyCreatedDto));
+            }
+
+            if (method == AcpMethods.ConfigGet)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new ConfigViewDto
+                {
+                    Config = new GatewayConfigDto
+                    {
+                        Bind = "0.0.0.0",
+                        Port = 18451,
+                        ModelAliases = new() { ["fast"] = "gemini-3.1-flash-lite" },
+                    },
+                    RestartRequired = true,
+                }, AcpJsonContext.Default.ConfigViewDto));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await server.StartAsync();
+
+        var (ctx, _, _, _, sys, host) = TestContextFactory.Create((_, _) => clientT);
+        await using var shell = new MainShellViewModel(ctx);
+        await shell.WorkspaceConnect.AttachLocalIpcAsync();
+
+        // Models: load, copy stripped ID, start discovery, complete via operation.progress push event.
+        await shell.Models.RefreshAsync();
+        Assert.Single(shell.Models.Models);
+        Assert.Equal("gemini-3.1-flash-lite", shell.Models.Models[0].StrippedId);
+        Assert.Single(shell.Models.Aliases);
+
+        await shell.Models.CopyModelIdAsync(shell.Models.Models[0].StrippedId);
+        Assert.Equal("gemini-3.1-flash-lite", sys.LastCopiedText);
+
+        await shell.Models.DiscoverModelsAsync();
+        Assert.True(shell.Models.IsDiscovering);
+        shell.Models.HandleOperationProgressEvent(new AcpEventPushEnvelope
+        {
+            Topic = AcpTopics.OperationProgress,
+            Seq = 1,
+            Data = JsonDocument.Parse("{\"operation_id\":\"op-disc-1\",\"status\":\"done\"}").RootElement.Clone(),
+        });
+        Assert.False(shell.Models.IsDiscovering);
+
+        // Keys: snippets (including Anthropic /v1/messages), create key, hot restart.
+        await shell.Keys.RefreshAsync();
+        Assert.Equal(4, shell.Keys.Snippets.Count);
+        Assert.Contains(shell.Keys.Snippets, s => s.EndpointPath.EndsWith("/v1/messages", StringComparison.Ordinal));
+        Assert.True(shell.Keys.CanLocalHotRestart);
+
+        shell.Keys.NewKeyName = "App Key";
+        await shell.Keys.CreateKeyAsync();
+        Assert.Equal("sk-ais-secret-demo", shell.Keys.LastCreatedSecret);
+
+        await shell.Keys.LocalHotRestartAsync();
+        Assert.Equal(1, host.RestartCount);
+    }
+
+    [Fact]
+    public async Task StatsAndLogsViewModels_SupportCsvBomExport_MultiAttemptDetail_And20KRingBuffer()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+
+        await using var server = new MockAcpServer(serverT, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.UsageSummary)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new UsageSummaryDto
+                {
+                    Totals = new UsageTotalDto { Success = 5, Failure = 1, Priced = 5, Unpriced = 1, AmountNano = 1_250_000_000L, Usage = new() { ["totalTokenCount"] = 50000 } },
+                    Records =
+                    [
+                        new UsageGroupDto { Account = "a1", Model = "models/gemini-3.1-flash-lite", Success = 3, Priced = 3, AmountNano = 750_000_000L, Usage = new() { ["totalTokenCount"] = 30000 } },
+                        new UsageGroupDto { Account = "a2", Model = "models/gemini-3.1-flash-lite", Success = 2, Priced = 2, AmountNano = 500_000_000L, Usage = new() { ["totalTokenCount"] = 20000 } },
+                    ],
+                }, AcpJsonContext.Default.UsageSummaryDto));
+            }
+
+            if (method == AcpMethods.UsageRequests)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new RequestPageDto
+                {
+                    Total = 1,
+                    Snapshot = 1,
+                    Records = [new RequestRecordDto { Id = "r1", Endpoint = "messages", Model = "models/gemini-3.1-flash-lite", Account = "a1", Status = "succeeded", CreatedAt = 1800000000000L, AttemptCount = 2, Cost = new RequestEstimateDto { Status = "priced", AmountNano = 1000 } }],
+                }, AcpJsonContext.Default.RequestPageDto));
+            }
+
+            if (method == AcpMethods.UsageRequest)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new RequestDetailDto
+                {
+                    Id = "r1",
+                    Endpoint = "messages",
+                    Model = "models/gemini-3.1-flash-lite",
+                    Status = "succeeded",
+                    Cost = new RequestEstimateDto { Status = "priced", AmountNano = 1000 },
+                    Attempts =
+                    [
+                        new RequestAttemptDto { Kind = "initial", Account = "a1", FinishReason = "MAX_TOKENS", Cost = new RequestCostDto { Status = "priced", AmountNano = 500 } },
+                        new RequestAttemptDto { Kind = "continuation", Account = "a1", FinishReason = "STOP", Cost = new RequestCostDto { Status = "priced", AmountNano = 500 } },
+                    ],
+                }, AcpJsonContext.Default.RequestDetailDto));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await server.StartAsync();
+
+        var (ctx, _, files, _, _, _) = TestContextFactory.Create((_, _) => clientT);
+        await using var shell = new MainShellViewModel(ctx);
+        await shell.WorkspaceConnect.AttachLocalIpcAsync();
+
+        // Stats aggregation & UTF-8 BOM CSV export.
+        shell.Stats.SelectedRange = UsageRange.All;
+        await shell.Stats.RefreshAsync();
+        Assert.True(string.IsNullOrEmpty(shell.Stats.ErrorMessage), $"Stats error: {shell.Stats.LastException}");
+        Assert.Equal("$1.25", shell.Stats.TotalAmountText);
+        Assert.Single(shell.Stats.AggregateRows); // Grouped by Model -> 1 combined row
+
+        shell.Stats.SelectedDimension = StatsGroupingDimension.AccountAndModel;
+        Assert.Equal(2, shell.Stats.AggregateRows.Count);
+
+        await shell.Stats.InspectRequestAsync(shell.Stats.Requests[0]);
+        Assert.Equal(2, shell.Stats.SelectedRequestAttempts.Count);
+        Assert.Contains("自动续接", shell.Stats.SelectedRequestAttemptsSummary);
+
+        await shell.Stats.ExportCsvAsync();
+        Assert.NotNull(files.LastSavedBytes);
+        Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, files.LastSavedBytes[0..3]);
+
+        // Logs ring buffer cap (20,000 lines), ANSI strip, keyword filter, JSON expand.
+        var smallRing = new LogRingBuffer<int>(3);
+        Assert.False(smallRing.Add(1));
+        Assert.False(smallRing.Add(2));
+        Assert.False(smallRing.Add(3));
+        Assert.True(smallRing.Add(4));
+        Assert.Equal([2, 3, 4], smallRing.Snapshot());
+
+        shell.Logs.IngestStreamChunk(Encoding.UTF8.GetBytes("\x1b[31m[ERROR] upstream boom\x1b[0m\ninfo healthy line\n"));
+        Assert.Equal(2, shell.Logs.VisibleLines.Count);
+        Assert.Equal("[ERROR] upstream boom", shell.Logs.VisibleLines[0].SummaryText);
+        Assert.Equal(SemanticTone.Critical, shell.Logs.VisibleLines[0].Tone);
+
+        shell.Logs.KeywordFilter = "boom";
+        Assert.Single(shell.Logs.VisibleLines);
+    }
+
+    [Fact]
+    public async Task ConfigDiagnosticsAndSettingsViewModels_EnforceRemoteLockoutGuard_RecycleBrowser_AndApplyTheme()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ws");
+        bool? observedConfirmLockout = null;
+        bool recycledCalled = false;
+
+        await using var server = new MockAcpServer(serverT, (method, p, _, _) =>
+        {
+            if (method == AcpMethods.ConfigGet)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new ConfigViewDto
+                {
+                    ConfigFile = "/etc/ais2api/config.json",
+                    Config = new GatewayConfigDto
+                    {
+                        Bind = "127.0.0.1",
+                        Port = 18451,
+                        DataDir = "/var/lib/ais2api",
+                        AdminHttpEnabled = true,
+                    },
+                }, AcpJsonContext.Default.ConfigViewDto));
+            }
+
+            if (method == AcpMethods.ConfigValidate)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{\"valid\":true}"));
+            }
+
+            if (method == AcpMethods.ConfigPatch)
+            {
+                if (p!.Value.TryGetProperty("confirm_remote_lockout", out JsonElement cEl))
+                {
+                    observedConfirmLockout = cEl.GetBoolean();
+                }
+
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new ConfigSavedDto { Saved = true, Applied = true, RestartRequired = false },
+                    AcpJsonContext.Default.ConfigSavedDto));
+            }
+
+            if (method == AcpMethods.DiagnosticsSummary)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new DiagnosticsSummaryDto
+                {
+                    Browser = new BrowserDiagnosticsDto { Status = "gateway_ready", Phase = "ready", Proxy = new BrowserProxyDiagnosticsDto { Mode = "relay" } },
+                    Events = new BackendEventsDto
+                    {
+                        Since = 1800000000,
+                        Backends = new() { ["spidermonkey"] = new() { ["permission_denied"] = new BackendEventCountDto { Total = 4, Last7Days = 2, Today = 1, LastAt = 1800001000 } } },
+                    },
+                }, AcpJsonContext.Default.DiagnosticsSummaryDto));
+            }
+
+            if (method == AcpMethods.BrowserRecycle)
+            {
+                recycledCalled = true;
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new BrowserRecycleResponse { Recycled = true, Busy = false },
+                    AcpJsonContext.Default.BrowserRecycleResponse));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        }, transportKind: "ws");
+        await server.StartAsync();
+
+        var (ctx, dialogs, _, theme, sys, _) = TestContextFactory.Create((_, _) => clientT);
+        ctx.Workspace.AddProfile(new GatewayProfile { Id = "r1", Name = "Remote", Kind = GatewayProfileKind.RemoteWss, RemoteEndpoint = "wss://gw.example.com/api/acp/v1" });
+        await ctx.Workspace.ConnectAsync("r1");
+
+        await using var shell = new MainShellViewModel(ctx);
+
+        // Config: disabling admin_http_enabled over remote WSS prompts confirmation and sets confirm_remote_lockout=true!
+        await shell.Config.RefreshAsync();
+        shell.Config.AdminHttpEnabled = false;
+        dialogs.ConfirmResult = true;
+        await shell.Config.SaveAsync();
+        Assert.Equal(true, observedConfirmLockout);
+        Assert.Contains(dialogs.ConfirmTitles, t => t.Contains("关闭远程网页"));
+        Assert.False(shell.Config.RestartRequired);
+
+        // Diagnostics: dual-backend counters + browser.recycle.
+        await shell.Diagnostics.RefreshAsync();
+        Assert.Equal("适配器就绪", shell.Diagnostics.BrowserStatusText);
+        Assert.Single(shell.Diagnostics.EventCounters);
+        Assert.Equal("403（Code 7）", shell.Diagnostics.EventCounters[0].EventLabel);
+
+        await shell.Diagnostics.RecycleBrowserAsync();
+        Assert.True(recycledCalled);
+
+        // Settings: theme, autostart, vault clear, OSS notices.
+        await shell.Settings.SetThemeModeAsync(ClientThemeMode.Dark);
+        Assert.Equal(ClientThemeMode.Dark, theme.CurrentMode);
+        shell.Settings.AutoStartEnabled = true;
+        await shell.Settings.ToggleAutoStartAsync();
+        Assert.True(sys.AutoStartValue);
+        Assert.NotEmpty(shell.Settings.OssNotices);
+    }
+}

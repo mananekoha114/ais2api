@@ -1,0 +1,156 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             x:Class="Ais2Api.Client.UI.Views.StatsView"
+             x:DataType="vm:StatsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+          <Button Content="刷新" Command="{Binding RefreshCommand}" />
+          <Button Content="刷新价表" Command="{Binding RefreshPricingCommand}" />
+          <Button Content="刷新额度" Command="{Binding RefreshQuotasCommand}" />
+          <Button Content="导出 CSV (UTF-8 BOM)" Command="{Binding ExportCsvCommand}" />
+          <Button Content="清空统计" Command="{Binding ResetStatsCommand}" />
+        </StackPanel>
+        <TextBlock Text="用量统计与纳美元账单" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding QuotaSourceSummary}" FontSize="12" Opacity="0.8" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <WrapPanel Orientation="Horizontal">
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="170" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="请求总数" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding TotalRequestsText}" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Tokens 总量" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding TotalTokensText}" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="160" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="估算金额（USD）" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding TotalAmountText}" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="240" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="计价覆盖" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding PricingCoverageText}" FontSize="12" />
+          </StackPanel>
+        </Border>
+      </WrapPanel>
+
+      <!-- Multi-dimensional aggregate table -->
+      <DataGrid ItemsSource="{Binding AggregateRows}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="160">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Header="分组（模型 / 账号）" Width="*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
+                <TextBlock Text="{Binding GroupKey}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="成功" Width="70">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
+                <TextBlock Text="{Binding Success}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="Tokens" Width="110">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
+                <TextBlock Text="{Binding TotalTokensText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="金额" Width="120">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
+                <TextBlock Text="{Binding AmountText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+
+      <!-- Cursor-paginated request history -->
+      <TextBlock Text="请求明细历史" FontWeight="SemiBold" />
+      <DataGrid ItemsSource="{Binding Requests}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="180">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Header="时间" Width="160">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
+                <TextBlock Text="{Binding TimeText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="接口" Width="130">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
+                <TextBlock Text="{Binding EndpointText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="模型" Width="*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
+                <TextBlock Text="{Binding Model}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="状态" Width="120">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
+                <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="详情" Width="80">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
+                <Button Content="查看"
+                        Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).InspectRequestCommand}"
+                        CommandParameter="{Binding}" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+
+      <Button Content="加载更多历史记录" Command="{Binding LoadMoreRequestsCommand}" IsVisible="{Binding HasMoreRequests}" />
+
+      <!-- Selected request multi-attempt detail -->
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="6">
+          <TextBlock Text="{Binding SelectedRequestHeader}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding SelectedRequestAttemptsSummary}" FontSize="12" Opacity="0.8" />
+          <ItemsControl ItemsSource="{Binding SelectedRequestAttempts}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:AttemptDetailRowViewModel">
+                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,2">
+                  <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding Account}" />
+                  <TextBlock Text="{Binding FinishText}" />
+                  <TextBlock Text="{Binding TokensText}" />
+                  <TextBlock Text="{Binding CostText}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

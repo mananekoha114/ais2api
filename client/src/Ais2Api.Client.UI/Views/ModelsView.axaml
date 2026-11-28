@@ -1,0 +1,72 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             x:Class="Ais2Api.Client.UI.Views.ModelsView"
+             x:DataType="vm:ModelsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+          <Button Content="刷新" Command="{Binding RefreshCommand}" />
+          <Button Content="实时发现模型（零轮询）" Command="{Binding DiscoverModelsCommand}" IsEnabled="{Binding !IsDiscovering}" />
+        </StackPanel>
+        <TextBlock Text="模型目录与别名" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding CatalogSourceText}" FontSize="12" Opacity="0.8" />
+      <TextBlock Text="{Binding DiscoveryStatusText}" FontSize="12" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <TextBox Width="300" HorizontalAlignment="Left" Watermark="搜索模型 ID 或名称" Text="{Binding SearchQuery}" />
+
+      <DataGrid ItemsSource="{Binding Models}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="240">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Header="模型 ID" Width="*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ModelRowViewModel">
+                <TextBlock Text="{Binding StrippedId}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="显示名" Width="*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ModelRowViewModel">
+                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="输入上限" Width="110">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ModelRowViewModel">
+                <TextBlock Text="{Binding InputLimitText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="操作" Width="90">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ModelRowViewModel">
+                <Button Content="复制 ID"
+                        Command="{Binding $parent[UserControl].((vm:ModelsViewModel)DataContext).CopyModelIdCommand}"
+                        CommandParameter="{Binding StrippedId}" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+
+      <Expander Header="模型别名映射（model_aliases）">
+        <ItemsControl ItemsSource="{Binding Aliases}" Margin="0,6,0,0">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ModelAliasRowViewModel">
+              <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2">
+                <TextBlock Text="{Binding Alias}" FontWeight="SemiBold" />
+                <TextBlock Text="→" />
+                <TextBlock Text="{Binding Target}" />
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Expander>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

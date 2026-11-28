@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Ais2Api.Client.UI.ViewModels;
+using Ais2Api.Client.UI.Views;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
+
+namespace Ais2Api.Client.UI;
+
+/// <summary>
+/// Shared cross-platform Avalonia <see cref="Application"/> shell consumed by Desktop (M4) and Android (M5).
+/// </summary>
+public partial class Ais2ApiApp : Application
+{
+    public Func<MainShellViewModel>? ShellFactory { get; set; }
+    public Action<Window, MainShellViewModel>? ConfigureDesktopWindow { get; set; }
+
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ShellFactory is not null)
+        {
+            MainShellViewModel shellVm = ShellFactory();
+            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                var window = new Window
+                {
+                    Title = "ais2api",
+                    Width = 1180,
+                    Height = 760,
+                    MinWidth = 420,
+                    MinHeight = 520,
+                    Content = new MainShellView { DataContext = shellVm },
+                };
+                ConfigureDesktopWindow?.Invoke(window, shellVm);
+                desktop.MainWindow = window;
+            }
+            else if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
+            {
+                singleView.MainView = new MainShellView { DataContext = shellVm };
+            }
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+}

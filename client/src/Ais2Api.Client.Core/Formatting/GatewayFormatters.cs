@@ -749,7 +749,7 @@ public static class GatewayFormatters
             return status.Error;
         }
 
-        return status.Source.Error;
+        return status.Source?.Error ?? string.Empty;
     }
 
     public static long? ParseIso8601Unix(string? iso)
@@ -770,12 +770,11 @@ public static class GatewayFormatters
 
     public static string QuotaSourceText(QuotaStatusDto? status, TimeZoneInfo? timeZone = null)
     {
-        if (status is null)
+        if (status?.Source is not QuotaSourceDto src)
         {
             return "正在读取额度数据…";
         }
 
-        QuotaSourceDto src = status.Source;
         string versionPart = "暂无额度数据";
         if (!string.IsNullOrEmpty(src.PublishedAt))
         {

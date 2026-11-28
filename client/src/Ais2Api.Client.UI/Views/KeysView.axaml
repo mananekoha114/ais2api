@@ -1,0 +1,108 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             x:Class="Ais2Api.Client.UI.Views.KeysView"
+             x:DataType="vm:KeysViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+          <Button Content="刷新" Command="{Binding RefreshCommand}" />
+          <Button Content="本机一键热重启生效"
+                  IsVisible="{Binding CanLocalHotRestart}"
+                  Command="{Binding LocalHotRestartCommand}" />
+        </StackPanel>
+        <TextBlock Text="API 密钥与接入代码" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding ConfigKeySummary}" FontSize="12" Opacity="0.8" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <TextBox Width="240" Watermark="新托管密钥名称" Text="{Binding NewKeyName}" />
+        <Button Content="创建密钥" Command="{Binding CreateKeyCommand}" IsEnabled="{Binding !IsBusy}" />
+      </StackPanel>
+
+      <Border IsVisible="{Binding HasCreatedSecret}"
+              Padding="12"
+              BorderThickness="1"
+              CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <DockPanel LastChildFill="True">
+          <Button DockPanel.Dock="Right"
+                  Content="复制明文密钥"
+                  Command="{Binding CopyTextCommand}"
+                  CommandParameter="{Binding LastCreatedSecret}" />
+          <StackPanel Spacing="4">
+            <TextBlock Text="新创建的明文密钥（仅显示一次）：" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding LastCreatedSecret}" FontFamily="Consolas, monospace" TextWrapping="Wrap" />
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <DataGrid ItemsSource="{Binding Keys}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="160">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Header="名称" Width="*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ApiKeyRowViewModel">
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="来源" Width="110">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ApiKeyRowViewModel">
+                <TextBlock Text="{Binding SourceLabel}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="创建时间" Width="170">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ApiKeyRowViewModel">
+                <TextBlock Text="{Binding CreatedText}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="操作" Width="160">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:ApiKeyRowViewModel">
+                <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsManaged}">
+                  <Button Content="重命名"
+                          Command="{Binding $parent[UserControl].((vm:KeysViewModel)DataContext).RenameKeyCommand}"
+                          CommandParameter="{Binding}" />
+                  <Button Content="吊销"
+                          Command="{Binding $parent[UserControl].((vm:KeysViewModel)DataContext).RevokeKeyCommand}"
+                          CommandParameter="{Binding}" />
+                </StackPanel>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+
+      <TextBlock Text="接入代码预设（OpenAI / Anthropic / Responses / Gemini）" FontWeight="SemiBold" />
+      <ItemsControl ItemsSource="{Binding Snippets}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:IntegrationSnippetViewModel">
+            <Border Padding="10" Margin="0,0,0,8" BorderThickness="1" CornerRadius="4"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              <StackPanel Spacing="6">
+                <DockPanel LastChildFill="True">
+                  <Button DockPanel.Dock="Right"
+                          Content="复制代码"
+                          Command="{Binding $parent[UserControl].((vm:KeysViewModel)DataContext).CopyTextCommand}"
+                          CommandParameter="{Binding Snippet}" />
+                  <StackPanel>
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding EndpointPath}" FontSize="12" Opacity="0.75" />
+                  </StackPanel>
+                </DockPanel>
+                <TextBox IsReadOnly="True" AcceptsReturn="True" Text="{Binding Snippet}" FontFamily="Consolas, monospace" FontSize="12" />
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

@@ -1,0 +1,121 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             x:Class="Ais2Api.Client.UI.Views.AccountsView"
+             x:DataType="vm:AccountsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+          <Button Content="刷新" Command="{Binding RefreshCommand}" />
+          <Button Content="轮换下一账号" Command="{Binding RotateNextCommand}" />
+          <Button Content="清除全部冷却" Command="{Binding ClearCooldownsCommand}" />
+        </StackPanel>
+        <TextBlock Text="账号池与加密同步" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding QuotaResetSummary}" FontSize="12" Opacity="0.8" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <TextBox Width="260" Watermark="按名称 / 邮箱 / ID / 等级搜索" Text="{Binding SearchQuery}" />
+        <Button Content="全部切换自动" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="auto" />
+        <Button Content="全部切换 SpiderMonkey" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="spidermonkey" />
+        <Button Content="全部切换 Camoufox" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="camoufox" />
+      </StackPanel>
+
+      <!-- Account list with collapsible Pacific daily quotas -->
+      <ListBox ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount}" MinHeight="180">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:AccountRowViewModel">
+            <StackPanel Spacing="6" Margin="4">
+              <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+                  <Button Content="设为优先"
+                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).SelectActiveAccountCommand}"
+                          CommandParameter="{Binding}" />
+                  <Button Content="清冷却"
+                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).ClearCooldownsCommand}"
+                          CommandParameter="{Binding}" />
+                  <Button Content="启/禁用"
+                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).ToggleDisableAccountCommand}"
+                          CommandParameter="{Binding}" />
+                  <Button Content="删除"
+                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).DeleteAccountCommand}"
+                          CommandParameter="{Binding}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <CheckBox IsChecked="{Binding IsSelectedForSync}" />
+                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding StateText}" FontSize="12" />
+                  <TextBlock Text="{Binding TierText}" ToolTip.Tip="{Binding TierTitle}" FontSize="12" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding BackendText}" ToolTip.Tip="{Binding BackendTitle}" FontSize="12" Opacity="0.8" />
+                </StackPanel>
+              </DockPanel>
+
+              <Expander Header="太平洋每日额度明细" IsVisible="{Binding HasDailyQuotas}" IsExpanded="{Binding IsQuotaExpanded}">
+                <ItemsControl ItemsSource="{Binding DailyQuotas}" Margin="0,4,0,0">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:DailyQuotaRowViewModel">
+                      <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,2">
+                        <TextBlock Text="{Binding Model}" Width="220" />
+                        <TextBlock Text="{Binding RequestsCell}" Width="110" />
+                        <TextBlock Text="{Binding TokensCell}" Width="160" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Expander>
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+
+      <!-- Selected account fingerprint & backend editor -->
+      <Expander Header="选中账号指纹与后端配置">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBox Width="180" Watermark="时区（留空跟随宿主机）" Text="{Binding FingerprintTimezone}" />
+            <TextBox Width="150" Watermark="语言区域（如 en-US）" Text="{Binding FingerprintLocale}" />
+            <TextBox Width="150" Watermark="auto / camoufox / spidermonkey" Text="{Binding FingerprintBackend}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="保存指纹设置" Command="{Binding UpdateFingerprintCommand}" />
+            <Button Content="重新生成随机指纹" Command="{Binding RegenerateFingerprintCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Expander>
+
+      <!-- Paste / file Cookie import -->
+      <Expander Header="导入账号 Cookie（粘贴或文件）">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <TextBox Watermark="备注名称（可选）" Text="{Binding ImportAccountName}" />
+          <TextBox AcceptsReturn="True" Height="80" Watermark="粘贴 Cookie JSON 或 Netscape 文本" Text="{Binding ImportCookieText}" />
+          <CheckBox Content="导入后自动探测账号可用性（probe_import）" IsChecked="{Binding ProbeOnImport}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="从文件读取" Command="{Binding ImportCookieFromFileCommand}" />
+            <Button Content="执行导入" Command="{Binding ImportCookieFromTextCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Expander>
+
+      <!-- ACP Exclusive .ais2vault & Cross-Gateway Sync -->
+      <Border Padding="14" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <TextBlock Text=".ais2vault 加密账号包与跨网关一键直推同步（ACP v2 独占）" FontWeight="SemiBold" />
+          <TextBox PasswordChar="●" Watermark="加密/解密口令（>= 8 字节，用于文件导出/导入）" Text="{Binding VaultPassphrase}" />
+          <CheckBox Content="导出时包含模型目录（model_catalog）" IsChecked="{Binding VaultIncludeModels}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="导出 .ais2vault 文件" Command="{Binding ExportVaultToFileCommand}" />
+            <Button Content="导入 .ais2vault 文件" Command="{Binding ImportVaultFromFileCommand}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ComboBox Width="220" ItemsSource="{Binding SyncTargetGatewayIds}" SelectedItem="{Binding SelectedSyncTargetGatewayId}" />
+            <Button Content="同步选中账号到目标网关（内存直推）" Command="{Binding SyncAccountsToTargetGatewayCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

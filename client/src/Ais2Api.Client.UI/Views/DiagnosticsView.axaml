@@ -1,0 +1,88 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             x:Class="Ais2Api.Client.UI.Views.DiagnosticsView"
+             x:DataType="vm:DiagnosticsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+          <Button Content="刷新" Command="{Binding RefreshCommand}" />
+          <Button Content="导出脱敏诊断包" Command="{Binding ExportDiagnosticsCommand}" />
+        </StackPanel>
+        <TextBlock Text="诊断与浏览器维护" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="6">
+          <TextBlock Text="浏览器适配器状态" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding BrowserStatusText}" />
+          <TextBlock Text="{Binding BrowserPhaseText}" FontSize="12" />
+          <TextBlock Text="{Binding ProxyModeText}" FontSize="12" />
+          <TextBlock Text="{Binding CookieRefreshText}" FontSize="12" />
+          <TextBlock Text="{Binding ModelDiscoveryText}" FontSize="12" />
+
+          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+            <CheckBox Content="强制回收（force）" IsChecked="{Binding ForceRecycle}" />
+            <Button Content="一键安全回收浏览器内存（browser.recycle）" Command="{Binding RecycleBrowserCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <TextBlock Text="{Binding EventsSinceText}" FontSize="12" Opacity="0.8" />
+
+      <DataGrid ItemsSource="{Binding EventCounters}" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="200">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Header="后端" Width="130">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
+                <TextBlock Text="{Binding BackendLabel}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="事件" Width="*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
+                <TextBlock Text="{Binding EventLabel}" ToolTip.Tip="{Binding EventHint}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="累计" Width="80">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
+                <TextBlock Text="{Binding Total}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="近 7 天" Width="80">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
+                <TextBlock Text="{Binding Last7Days}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="今日" Width="70">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
+                <TextBlock Text="{Binding Today}" VerticalAlignment="Center" Margin="6,2" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+
+      <Expander Header="本机运行时诊断与 Camoufox 维护" IsVisible="{Binding HasLocalGatewayHost}">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="运行本机 doctor" Command="{Binding RunLocalDoctorCommand}" />
+            <Button Content="维护 / 更新 Camoufox 运行时" Command="{Binding MaintainCamoufoxRuntimeCommand}" />
+          </StackPanel>
+          <TextBox IsReadOnly="True" AcceptsReturn="True" Height="80" Text="{Binding DoctorSummaryText}" FontFamily="Consolas, monospace" FontSize="12" />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

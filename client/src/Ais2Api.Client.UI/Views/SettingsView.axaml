@@ -1,0 +1,65 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             x:Class="Ais2Api.Client.UI.Views.SettingsView"
+             x:DataType="vm:SettingsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <TextBlock Text="客户端设置与开源许可" FontSize="20" FontWeight="SemiBold" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <TextBlock Text="基础外观（内置 FluentTheme）" FontWeight="SemiBold" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="跟随系统" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.System}" />
+            <Button Content="浅色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Light}" />
+            <Button Content="深色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Dark}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <TextBlock Text="系统行为与凭据库" FontWeight="SemiBold" />
+          <CheckBox Content="关闭主窗口时最小化到系统托盘"
+                    IsEnabled="{Binding SupportsTray}"
+                    IsChecked="{Binding CloseToTray}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <CheckBox Content="随系统登录自动启动"
+                      IsEnabled="{Binding SupportsAutoStart}"
+                      IsChecked="{Binding AutoStartEnabled}" />
+            <Button Content="应用自启设置"
+                    IsEnabled="{Binding SupportsAutoStart}"
+                    Command="{Binding ToggleAutoStartCommand}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="打开客户端状态目录" Command="{Binding OpenClientStateDirectoryCommand}" />
+            <Button Content="清空本地凭据库" Command="{Binding ClearCredentialVaultCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="8">
+          <TextBlock Text="开源许可声明" FontWeight="SemiBold" />
+          <ItemsControl ItemsSource="{Binding OssNotices}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:OssLicenseNotice">
+                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,2">
+                  <TextBlock Text="{Binding Component}" FontWeight="SemiBold" Width="180" />
+                  <TextBlock Text="{Binding License}" Width="90" />
+                  <TextBlock Text="{Binding Notes}" Opacity="0.8" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
