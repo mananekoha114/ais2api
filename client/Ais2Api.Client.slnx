@@ -12,4 +12,7 @@
     <Project Path="tests/Ais2Api.Client.Desktop.Tests/Ais2Api.Client.Desktop.Tests.csproj" />
     <Project Path="tests/Ais2Api.Client.Android.Tests/Ais2Api.Client.Android.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Ais2Api.Client.Shots/Ais2Api.Client.Shots.csproj" />
+  </Folder>
 </Solution>

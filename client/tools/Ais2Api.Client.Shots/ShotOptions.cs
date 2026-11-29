@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Globalization;
+using Ais2Api.Client.UI.Services;
+
+namespace Ais2Api.Client.Shots;
+
+internal sealed record ShotPage(string Name, NavigationModule Module);
+
+internal readonly record struct ShotSize(int Width, int Height)
+{
+    public override string ToString() => $"{Width}x{Height}";
+}
+
+/// <summary>Command-line options of the screenshot tool.</summary>
+internal sealed class ShotOptions
+{
+    public const string Usage = """
+        Usage: ais2api-client-shots --out <dir> [options]
+
+          --out <dir>        Output directory for PNG files (created if missing). Required.
+          --pages <list>     Comma-separated pages (default: all). Known pages:
+                             workspace, dashboard, accounts, models, keys, usage, logs,
+                             config, diagnostics, settings, password
+          --themes <list>    Comma-separated themes: light, dark (default: light,dark)
+          --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
+                             (default: 1280x800,900x700,412x915)
+          --scale <factor>   Render scaling, for example 2 for HiDPI images (default: 1)
+          -h, --help         Show this help.
+
+        Files are named <page>-<theme>-<width>x<height>.png. The tool renders the real
+        MainShellView against an in-memory synthetic gateway; it never contacts a real gateway.
+        """;
+
+    public static IReadOnlyList<ShotPage> AllPages { get; } =
+    [
+        new("workspace", NavigationModule.WorkspaceConnect),
+        new("dashboard", NavigationModule.DashboardQueue),
+        new("accounts", NavigationModule.Accounts),
+        new("models", NavigationModule.Models),
+        new("keys", NavigationModule.Keys),
+        new("usage", NavigationModule.Stats),
+        new("logs", NavigationModule.Logs),
+        new("config", NavigationModule.Config),
+        new("diagnostics", NavigationModule.Diagnostics),
+        new("settings", NavigationModule.Settings),
+        new("password", NavigationModule.ChangePassword),
+    ];
+
+    public static IReadOnlyList<string> AllThemes { get; } = ["light", "dark"];
+
+    public static IReadOnlyList<ShotSize> DefaultSizes { get; } = [new(1280, 800), new(900, 700), new(412, 915)];
+
+    public string OutputDirectory { get; private init; } = string.Empty;
+    public IReadOnlyList<ShotPage> Pages { get; private init; } = AllPages;
+    public IReadOnlyList<string> Themes { get; private init; } = AllThemes;
+    public IReadOnlyList<ShotSize> Sizes { get; private init; } = DefaultSizes;
+    public double Scale { get; private init; } = 1.0;
+    public bool ShowHelp { get; private init; }
+
+    /// <exception cref="ArgumentException">The arguments are invalid.</exception>
+    public static ShotOptions Parse(IReadOnlyList<string> args)
+    {
+        string? output = null;
+        IReadOnlyList<ShotPage> pages = AllPages;
+        IReadOnlyList<string> themes = AllThemes;
+        IReadOnlyList<ShotSize> sizes = DefaultSizes;
+        double scale = 1.0;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "-h":
+                case "--help":
+                    return new ShotOptions { ShowHelp = true };
+                case "--out":
+                    output = Value(args, ref i, arg);
+                    break;
+                case "--pages":
+                    pages = [.. SplitList(Value(args, ref i, arg)).Select(ParsePage)];
+                    break;
+                case "--themes":
+                    themes = [.. SplitList(Value(args, ref i, arg)).Select(ParseTheme)];
+                    break;
+                case "--sizes":
+                    sizes = [.. SplitList(Value(args, ref i, arg)).Select(ParseSize)];
+                    break;
+                case "--scale":
+                    string rawScale = Value(args, ref i, arg);
+                    if (!double.TryParse(rawScale, NumberStyles.Float, CultureInfo.InvariantCulture, out scale) || scale is < 0.5 or > 4.0)
+                    {
+                        throw new ArgumentException($"--scale must be a number between 0.5 and 4, got '{rawScale}'.");
+                    }
+
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown argument '{arg}'.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            throw new ArgumentException("--out is required.");
+        }
+
+        return new ShotOptions
+        {
+            OutputDirectory = Path.GetFullPath(output),
+            Pages = pages,
+            Themes = themes,
+            Sizes = sizes,
+            Scale = scale,
+        };
+    }
+
+    private static string Value(IReadOnlyList<string> args, ref int index, string name)
+    {
+        if (index + 1 >= args.Count || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"{name} needs a value.");
+        }
+
+        index++;
+        return args[index];
+    }
+
+    private static IEnumerable<string> SplitList(string value)
+    {
+        string[] items = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (items.Length == 0)
+        {
+            throw new ArgumentException("A list option needs at least one item.");
+        }
+
+        return items.Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static ShotPage ParsePage(string name) =>
+        AllPages.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
+        ?? (string.Equals(name, "stats", StringComparison.OrdinalIgnoreCase) ? AllPages.First(p => p.Module == NavigationModule.Stats) : null)
+        ?? throw new ArgumentException($"Unknown page '{name}'. Known pages: {string.Join(", ", AllPages.Select(p => p.Name))}.");
+
+    private static string ParseTheme(string name) =>
+        AllThemes.FirstOrDefault(t => string.Equals(t, name, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ArgumentException($"Unknown theme '{name}'. Use light or dark.");
+
+    private static ShotSize ParseSize(string value)
+    {
+        string[] parts = value.Split('x', 'X');
+        if (parts.Length == 2 &&
+            int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int width) &&
+            int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int height) &&
+            width is >= 320 and <= 3840 &&
+            height is >= 320 and <= 2160)
+        {
+            return new ShotSize(width, height);
+        }
+
+        throw new ArgumentException($"Invalid size '{value}'. Use WIDTHxHEIGHT between 320x320 and 3840x2160.");
+    }
+}

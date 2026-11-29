@@ -14,8 +14,9 @@
          0.94.1 is the minimum required by Avalonia.FreeDesktop 12.2.0. -->
     <PackageVersion Include="Tmds.DBus.Protocol" Version="0.94.1" />
 
-    <!-- Testing (MIT / Apache-2.0); never shipped in client packages -->
+    <!-- Testing and screenshot tooling (MIT / Apache-2.0); never shipped in client packages -->
     <PackageVersion Include="Avalonia.Headless" Version="12.2.0" />
+    <PackageVersion Include="Avalonia.Skia" Version="12.2.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.1" />
