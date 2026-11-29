@@ -1039,6 +1039,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     {"build_mode", build_mode()},
                     {"status", server.host_.control({{"command", "status"}})},
                     {"browser", server.host_.control({{"command", "browser.diagnostics"}})},
+                    {"runtime", server.host_.control({{"command", "runtime.summary"}})},
                     {"config", server.host_.control({{"command", "config.show"}})},
                     {"stats", server.host_.control({{"command", "stats"}})},
                     {"events", server.host_.control({{"command", "diagnostics.events"}})},

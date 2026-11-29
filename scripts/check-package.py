@@ -310,7 +310,7 @@ def check(path: Path, target='desktop', dev=False) -> int:
             raise ValueError('archive_must_have_one_root')
         executable = 'bin/ais2api.exe' if path.suffix == '.zip' else 'bin/ais2api'
         launcher = 'start.cmd' if path.suffix == '.zip' else 'start.sh'
-        required = {executable, launcher, *(['share/ais2api/start-messages.txt'] if launcher == 'start.cmd' else []), 'bin/browser/bridge.js', 'bin/runtime-manifest.json', 'bin/userscript/ais2api-cookie.user.js', 'share/doc/ais2api/LICENSE', 'share/doc/ais2api/platforms.md', 'share/doc/ais2api/NOTICE', 'share/doc/ais2api/THIRD_PARTY_NOTICES.md'}
+        required = {executable, launcher, *(['share/ais2api/start-messages.txt'] if launcher == 'start.cmd' else []), 'bin/browser/bridge.js', 'bin/runtime-manifest.json', 'bin/userscript/ais2api-cookie.user.js', 'share/doc/ais2api/LICENSE', 'share/doc/ais2api/platforms.md', 'share/doc/ais2api/NOTICE', 'share/doc/ais2api/SOURCE_OFFER.md', 'share/doc/ais2api/THIRD_PARTY_NOTICES.md'}
         if not required.issubset(relative):
             raise ValueError('missing_runtime_assets')
         if launcher == 'start.sh' and not names[original[launcher]].mode & 0o100:

@@ -75,6 +75,7 @@ internal sealed class FakePlatformPaths : IPlatformPaths
     }
 
     public bool SupportsLocalGatewayHost { get; }
+    public string? BundledNoticesDirectory { get; set; }
 
     public PlatformPaths Resolve() => new()
     {
@@ -89,6 +90,8 @@ internal sealed class FakePlatformPaths : IPlatformPaths
     };
 
     public string? FindServiceExecutable(string? explicitOverride = null) => "/tmp/ais2api-ui-test/bin/ais2api";
+
+    public string? FindBundledNoticesDirectory() => BundledNoticesDirectory;
 }
 
 internal sealed class FakeSystemIntegration : ISystemIntegration
@@ -130,6 +133,7 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public PlatformPaths Paths => new FakePlatformPaths().Resolve();
     public GatewayHostState CurrentState { get; private set; } = new() { Running = false };
     public int RestartCount { get; private set; }
+    public string? LastSetupBackend { get; private set; } = "unset";
 
     public event Action<GatewayHostState>? StateChanged;
 
@@ -141,6 +145,7 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 
     public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default)
     {
+        LastSetupBackend = backend;
         onProgressLine?.Invoke($"setup stage: {backend ?? "auto"}");
         return Task.FromResult(JsonDocument.Parse("{\"ok\":true}").RootElement.Clone());
     }

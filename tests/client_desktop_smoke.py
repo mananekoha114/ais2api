@@ -906,6 +906,42 @@ def make_short_temp_dir(prefix: str = "a2s-") -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Diagnostics Runtime Summary Validation
+# ---------------------------------------------------------------------------
+
+def validate_diagnostics_runtime_summary(
+    diag_data: object,
+    *,
+    require_spidermonkey_available: bool = True,
+) -> bool:
+    if not isinstance(diag_data, dict):
+        return False
+    runtime = diag_data.get("runtime")
+    if not isinstance(runtime, dict):
+        return False
+    if not isinstance(runtime.get("browser_configured"), bool):
+        return False
+    if not isinstance(runtime.get("browser_exists"), bool):
+        return False
+    sm = runtime.get("spidermonkey")
+    if not isinstance(sm, dict):
+        return False
+    if not isinstance(sm.get("available"), bool) or not isinstance(sm.get("state"), str):
+        return False
+    if require_spidermonkey_available and sm.get("available") is not True:
+        return False
+    fpgen = runtime.get("fpgen_model")
+    if not isinstance(fpgen, dict):
+        return False
+    if not isinstance(fpgen.get("source"), str) or not isinstance(fpgen.get("state"), str):
+        return False
+    cam = runtime.get("camoufox")
+    if not isinstance(cam, dict) or not isinstance(cam.get("source"), str):
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Offline Self-Test (--selftest)
 # ---------------------------------------------------------------------------
 
@@ -1045,6 +1081,50 @@ def run_selftest() -> list[str]:
     assert_check(
         "ws_frame_encode_decode",
         fin is True and opcode == 0x02 and decoded_ws == sample_ws_payload and pos[0] == len(encoded_ws),
+    )
+
+    # 6. Mock domain.diagnostics.summary runtime payload round-trip & schema check
+    mock_diag_resp = {
+        "ok": True,
+        "data": {
+            "version": "0.2.0",
+            "build_mode": "release",
+            "runtime": {
+                "build_mode": "release",
+                "browser_configured": True,
+                "browser_exists": True,
+                "backends_needed": [],
+                "fpgen_model": {
+                    "tag": "model-2/2026",
+                    "source": "embedded",
+                    "state": "installed",
+                },
+                "camoufox": {
+                    "source": "bundle",
+                    "pinned": "158.0.1-beta.41",
+                    "state": "installed",
+                    "setup_needed": False,
+                },
+                "spidermonkey": {
+                    "available": True,
+                    "state": "ready",
+                    "setup_needed": False,
+                },
+            },
+        },
+    }
+    diag_frame = encode_json_frame(FrameType.RPC_RESPONSE, 3, mock_diag_resp)
+    d_ftype, d_sid, d_plen = decode_header(diag_frame[:ACP_HEADER_BYTES])
+    decoded_diag = json.loads(diag_frame[ACP_HEADER_BYTES : ACP_HEADER_BYTES + d_plen].decode("utf-8"))
+    assert_check(
+        "acp_diagnostics_runtime_schema",
+        d_ftype == FrameType.RPC_RESPONSE
+        and d_sid == 3
+        and decoded_diag.get("ok") is True
+        and validate_diagnostics_runtime_summary(
+            decoded_diag.get("data"),
+            require_spidermonkey_available=True,
+        ),
     )
 
     return checks
@@ -1358,6 +1438,17 @@ class ClientDesktopSmoke:
                 and ver_res.get("data", {}).get("acp_version") == 2
                 and isinstance(ver_res.get("data", {}).get("version"), str)
                 and bool(ver_res["data"]["version"]),
+            )
+
+            self.current = "ipc_domain_diagnostics_runtime"
+            diag_res = ipc_a.rpc("domain.diagnostics.summary")
+            self.check(
+                "ipc_domain_diagnostics_runtime",
+                diag_res.get("ok") is True
+                and validate_diagnostics_runtime_summary(
+                    diag_res.get("data"),
+                    require_spidermonkey_available=True,
+                ),
             )
 
             # 4a. Zero-HTTP Admin Mode (admin_http_enabled = false over local IPC)

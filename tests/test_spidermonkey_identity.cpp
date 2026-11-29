@@ -208,7 +208,7 @@ TEST_CASE("SpiderMonkey refuses missing fpgen models directly without asking for
     SpiderMonkeyGateway gateway(config, store);
     const auto account = sample_account("acc_missing_model");
 
-#ifndef AIS2API_DEV_BUNDLE
+#ifndef AIS2API_EMBED_FPGEN
     const auto [code_name, message] = catch_error([&] { gateway.probe(account); });
     CHECK(code_name == "browser_not_configured");
     CHECK(message.starts_with("fpgen model is not installed"));

@@ -153,6 +153,15 @@ public sealed class ValidationAndPathsTests
             File.WriteAllText(overrideExe, "stub");
             Assert.Equal(Path.GetFullPath(overrideExe), PathResolutionRules.FindServiceExecutable(appDir, overrideExe, "ais2api.exe"));
 
+            // Bundled notices directory discovery priority: share/doc/ais2api > licenses > null.
+            Assert.Null(PathResolutionRules.FindBundledNoticesDirectory(appDir));
+            string licensesDir = Path.Combine(appDir, "licenses");
+            Directory.CreateDirectory(licensesDir);
+            Assert.Equal(Path.GetFullPath(licensesDir), PathResolutionRules.FindBundledNoticesDirectory(appDir));
+            string shareDocDir = Path.Combine(appDir, "share", "doc", "ais2api");
+            Directory.CreateDirectory(shareDocDir);
+            Assert.Equal(Path.GetFullPath(shareDocDir), PathResolutionRules.FindBundledNoticesDirectory(appDir));
+
             // Wildcard listen URL normalization.
             Assert.Equal("http://127.0.0.1:18451", PathResolutionRules.BuildLocalBaseUrl("0.0.0.0", 18451));
             Assert.Equal("http://127.0.0.1:18451", PathResolutionRules.BuildLocalBaseUrl("::", 18451));

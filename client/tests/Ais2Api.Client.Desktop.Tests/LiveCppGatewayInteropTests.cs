@@ -202,6 +202,10 @@ public sealed class LiveCppGatewayInteropTests
             // 9. Diagnostics summary, queue snapshot, browser recycle.
             DiagnosticsSummaryDto diag = await clientA.GetDiagnosticsSummaryAsync();
             Assert.NotNull(diag);
+            Assert.NotNull(diag.Runtime);
+            Assert.NotNull(diag.Runtime.FpgenModel);
+            Assert.NotNull(diag.Runtime.Camoufox);
+            Assert.NotNull(diag.Runtime.Spidermonkey);
 
             QueueSnapshotDto queueSnap = await clientA.GetQueueSnapshotAsync();
             Assert.NotNull(queueSnap.Queued);

@@ -5,23 +5,11 @@ import FInfoBar from '../components/FInfoBar.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import { api, describeError } from '../api/client'
-import type { BackendEvents, BrowserDiagnostics, Capabilities, ConfigView, LogSource, Status } from '../api/types'
+import type { Capabilities, DiagnosticsResponse } from '../api/types'
 import { refreshStatus } from '../stores/service'
 import { confirm, copyText, downloadFile, notify, notifyError } from '../stores/ui'
 import { browserPhase, browserStatus, cookieRefreshLabel, modelDiscoveryLabel, proxyModeLabel } from '../utils/browser'
 import { formatBytes, formatDuration, formatTimestamp } from '../utils/format'
-
-interface Diagnostics {
-  version?: string
-  build_mode?: 'release' | 'dev'
-  status?: Status
-  config?: ConfigView
-  stats?: { records?: unknown[] }
-  logs?: { sources?: LogSource[] }
-  browser?: BrowserDiagnostics
-  events?: BackendEvents
-  google_verified?: boolean
-}
 
 const backendNames: Record<string, string> = { camoufox: 'Camoufox', spidermonkey: 'SpiderMonkey', custom: '其他' }
 const eventNames: Record<string, { label: string; hint: string }> = {
@@ -36,7 +24,7 @@ const eventNames: Record<string, { label: string; hint: string }> = {
   backend_switch: { label: '自动切换后端', hint: '自动后端账号在就地重建会话后仍遇 403，已临时切换到另一 Firefox 后端 6 小时' },
 }
 
-const data = ref<Diagnostics | null>(null)
+const data = ref<DiagnosticsResponse | null>(null)
 const capabilities = ref<Capabilities | null>(null)
 const loading = ref(true)
 const loadError = ref('')
@@ -47,7 +35,7 @@ const stopping = ref(false)
 async function load() {
   loading.value = true
   try {
-    const [d, c] = await Promise.all([api.get<Diagnostics>('/diagnostics'), api.get<Capabilities>('/capabilities').catch(() => null)])
+    const [d, c] = await Promise.all([api.get<DiagnosticsResponse>('/diagnostics'), api.get<Capabilities>('/capabilities').catch(() => null)])
     data.value = d
     capabilities.value = c
     loadError.value = ''
@@ -62,6 +50,42 @@ onMounted(load)
 const json = computed(() => JSON.stringify(data.value, null, 2))
 const sources = computed(() => data.value?.logs?.sources ?? [])
 const browser = computed(() => data.value?.browser)
+const runtime = computed(() => data.value?.runtime)
+const spidermonkeyInfo = computed(() => {
+  const sm = runtime.value?.spidermonkey
+  if (!sm) return { tone: '', text: '—' }
+  if (!sm.available) return { tone: '', text: '未编入' }
+  if (sm.state === 'ready') return { tone: 'success', text: '内置就绪' }
+  return { tone: 'caution', text: sm.setup_needed ? '需准备 fpgen' : sm.state }
+})
+const camoufoxInfo = computed(() => {
+  const cf = runtime.value?.camoufox
+  if (!cf) return { tone: '', text: '—' }
+  if (cf.source === 'bundle') return { tone: 'success', text: cf.pinned ? `随包内置 · ${cf.pinned}` : '随包内置' }
+  if (cf.source === 'setup') {
+    return {
+      tone: cf.setup_needed ? 'caution' : 'success',
+      text: cf.setup_needed ? 'setup（需更新）' : (cf.pinned ? `setup · ${cf.pinned}` : 'setup'),
+    }
+  }
+  if (cf.source === 'browser_executable') {
+    return {
+      tone: cf.state === 'installed' ? 'success' : 'caution',
+      text: cf.state === 'installed' ? '自定义' : '自定义（未找到）',
+    }
+  }
+  if (cf.state === 'unpinned') return { tone: '', text: '当前平台未固定' }
+  return { tone: 'caution', text: cf.setup_needed ? '未安装（需 setup）' : '未安装' }
+})
+const fpgenInfo = computed(() => {
+  const fp = runtime.value?.fpgen_model
+  if (!fp) return { tone: '', text: '—' }
+  if (fp.source === 'embedded') return { tone: 'success', text: fp.tag ? `内嵌 · ${fp.tag}` : '内嵌' }
+  return {
+    tone: fp.state === 'installed' ? 'success' : 'caution',
+    text: fp.state === 'installed' ? (fp.tag ? `setup · ${fp.tag}` : 'setup') : 'setup（未安装）',
+  }
+})
 const browserState = computed(() => browserStatus(browser.value?.status))
 const yesNo = (value: boolean | undefined, yes: string, no: string) => (value === undefined ? '—' : value ? yes : no)
 const logBytes = computed(() => sources.value.reduce((sum, s) => sum + s.bytes, 0))
@@ -163,6 +187,26 @@ const capabilityList = computed(() =>
               </strong>
             </div>
             <div><span class="t-caption t-secondary">统计记录</span><strong>{{ data.stats?.records?.length ?? 0 }} 条</strong></div>
+            <template v-if="runtime">
+              <div>
+                <span class="t-caption t-secondary">SpiderMonkey</span>
+                <strong class="row" style="--gap: 6px">
+                  <span class="dot" :class="spidermonkeyInfo.tone" />{{ spidermonkeyInfo.text }}
+                </strong>
+              </div>
+              <div>
+                <span class="t-caption t-secondary">Camoufox</span>
+                <strong class="row" style="--gap: 6px">
+                  <span class="dot" :class="camoufoxInfo.tone" />{{ camoufoxInfo.text }}
+                </strong>
+              </div>
+              <div>
+                <span class="t-caption t-secondary">fpgen</span>
+                <strong class="row" style="--gap: 6px">
+                  <span class="dot" :class="fpgenInfo.tone" />{{ fpgenInfo.text }}
+                </strong>
+              </div>
+            </template>
             <div class="wide">
               <span class="t-caption t-secondary">配置文件</span>
               <button class="path mono" title="复制路径" @click="copyText(data.config?.config_file ?? '')">

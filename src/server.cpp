@@ -587,6 +587,74 @@ class Service {
         }
         if (action == "rotation.status") return with_quota(store_.rotation_status(config()));
         if (action == "browser.diagnostics") return gateway_->diagnostics();
+        if (action == "runtime.summary") {
+            // Sanitized runtime inventory for management clients (no filesystem paths).
+            const auto cfg = config();
+            const auto program_dir = Config::default_directory();
+            const auto doc = doctor(cfg, program_dir, store_.stored_backends());
+            const auto model = fpgen_model_pin();
+            const bool model_embedded = fpgen_model_embedded(model);
+            const std::string model_state =
+                model_embedded ? std::string("installed")
+                               : fpgen_model_state(fpgen_model_directory(cfg.data_dir, model), model);
+            json::object fpgen{{"tag", model.tag},
+                               {"source", model_embedded ? "embedded" : "setup"},
+                               {"state", model_state}};
+
+            const auto executable = camoufox_executable(cfg, program_dir);
+            const auto selection = camoufox_selection(cfg.data_dir);
+            std::optional<CamoufoxPin> pin;
+            try {
+                pin = camoufox_pin();
+            } catch (const std::exception &) {
+            }
+            std::string camoufox_st;
+            bool camoufox_setup_needed = false;
+            if (executable.source == "bundle") {
+                camoufox_st = "installed";
+                camoufox_setup_needed = false;
+            } else if (executable.source == "browser_executable") {
+                std::error_code ec;
+                camoufox_st = (!executable.path.empty() && fs::is_regular_file(executable.path, ec))
+                                  ? "installed"
+                                  : "missing";
+                camoufox_setup_needed = false;
+            } else if (!pin) {
+                camoufox_st = "unpinned";
+                camoufox_setup_needed = false;
+            } else {
+                const auto pinned_dir = camoufox_directory(cfg.data_dir, *pin);
+                camoufox_st = camoufox_state(pinned_dir, *pin);
+                camoufox_setup_needed = executable.source.empty() ||
+                                        selection.current != path_utf8(pinned_dir.filename()) ||
+                                        camoufox_st != "installed";
+            }
+            json::object camoufox{{"source", executable.source},
+                                  {"pinned", pin ? json::value(pin->version) : json::value(nullptr)},
+                                  {"state", camoufox_st},
+                                  {"setup_needed", camoufox_setup_needed}};
+
+            const bool sm_available = spidermonkey_available();
+            const std::string sm_state =
+                !sm_available ? "unavailable" : (model_state == "installed" ? "ready" : model_state);
+            json::object spidermonkey{{"available", sm_available},
+                                      {"state", sm_state},
+                                      {"setup_needed", sm_available && model_state != "installed"}};
+
+            json::array needed;
+            if (const auto *arr = doc.if_contains("backends_needed"); arr && arr->is_array()) {
+                for (const auto &item : arr->as_array()) {
+                    if (item.is_string()) needed.emplace_back(item.as_string());
+                }
+            }
+            return {{"build_mode", string_or(doc, "build_mode", std::string(build_mode()))},
+                    {"browser_configured", bool_or(doc, "browser_configured")},
+                    {"browser_exists", bool_or(doc, "browser_exists")},
+                    {"backends_needed", std::move(needed)},
+                    {"fpgen_model", std::move(fpgen)},
+                    {"camoufox", std::move(camoufox)},
+                    {"spidermonkey", std::move(spidermonkey)}};
+        }
         if (action == "rotation.next") return {{"preferred_account_id", store_.rotate_account()},
             {"browser_prepared", false}};
         if (action == "rotation.clear") {
@@ -2119,6 +2187,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
     else if (get && path == "/diagnostics") {
         result = {{"version", version()}, {"build_mode", build_mode()}, {"status", service.control({{"command", "status"}})},
             {"browser", service.control({{"command", "browser.diagnostics"}})},
+            {"runtime", service.control({{"command", "runtime.summary"}})},
             {"config", service.control({{"command", "config.show"}})},
             {"stats", service.control({{"command", "stats"}})},
             {"events", service.control({{"command", "diagnostics.events"}})},

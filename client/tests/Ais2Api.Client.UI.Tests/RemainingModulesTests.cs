@@ -333,4 +333,109 @@ public sealed class RemainingModulesTests
         Assert.True(sys.AutoStartValue);
         Assert.NotEmpty(shell.Settings.OssNotices);
     }
+
+    [Fact]
+    public async Task DiagnosticsAndSettings_ReflectBundledRuntime_AndMplSourceOffersWithoutXunit()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await using var server = new MockAcpServer(serverT, (_, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}")));
+        await server.StartAsync();
+
+        var (ctx, _, _, _, sys, _) = TestContextFactory.Create((_, _) => clientT);
+        var fakePaths = (FakePlatformPaths)ctx.PlatformPaths;
+        fakePaths.BundledNoticesDirectory = "/tmp/ais2api-ui-test/share/doc/ais2api";
+
+        await using var shell = new MainShellViewModel(ctx);
+
+        // Diagnostics bundled Camoufox & embedded fpgen state.
+        shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            Version = "0.2.0",
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = true,
+                BrowserExists = true,
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "embedded", State = "installed" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "bundle", Pinned = "158.0.1-beta.41", State = "installed", SetupNeeded = false },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
+            },
+        });
+        Assert.True(shell.Diagnostics.IsCamoufoxBundled);
+        Assert.Equal("校验随包内置 Camoufox（免下载）", shell.Diagnostics.MaintainCamoufoxButtonText);
+        Assert.Equal(
+            "当前运行随客户端一并打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端安装包统一更新，无需联网下载。",
+            shell.Diagnostics.BundledRuntimeNoteText);
+        Assert.Contains("随包内置 (bundle)", shell.Diagnostics.RuntimeSourcesText);
+        Assert.Contains("158.0.1-beta.41", shell.Diagnostics.RuntimeSourcesText);
+        Assert.Contains("二进制内嵌 (embedded)", shell.Diagnostics.RuntimeSourcesText);
+
+        // Non-bundled state resets button & note text, and accurately handles setup/missing, browser_executable, and unpinned.
+        shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = true,
+                BrowserExists = true,
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "setup", State = "missing" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "browser_executable", State = "installed", SetupNeeded = false },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "needs_fpgen", SetupNeeded = true },
+            },
+        });
+        Assert.False(shell.Diagnostics.IsCamoufoxBundled);
+        Assert.Equal("维护 / 更新 Camoufox 运行时", shell.Diagnostics.MaintainCamoufoxButtonText);
+        Assert.Equal(string.Empty, shell.Diagnostics.BundledRuntimeNoteText);
+        Assert.Contains("Camoufox：自定义路径", shell.Diagnostics.RuntimeSourcesText);
+        Assert.Contains("fpgen：setup（未安装）", shell.Diagnostics.RuntimeSourcesText);
+        Assert.Contains("SpiderMonkey：需准备 fpgen", shell.Diagnostics.RuntimeSourcesText);
+
+        shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = false,
+                BrowserExists = false,
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "setup", State = "installed" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "", State = "unpinned", SetupNeeded = false },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
+            },
+        });
+        Assert.Contains("Camoufox：当前平台未固定", shell.Diagnostics.RuntimeSourcesText);
+        Assert.Contains("fpgen：setup 安装", shell.Diagnostics.RuntimeSourcesText);
+
+        shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = true,
+                BrowserExists = true,
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "embedded", State = "installed" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "setup", Pinned = "158.0.1-beta.41", State = "outdated", SetupNeeded = true },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
+            },
+        });
+        Assert.Contains("Camoufox：setup（需更新）", shell.Diagnostics.RuntimeSourcesText);
+
+        // Settings MPL-2.0 source offers + bundled notices directory + complete OSS notices without xUnit.net.
+        Assert.Equal(3, shell.Settings.MplSourceOffers.Count);
+        Assert.Contains(shell.Settings.MplSourceOffers, o => o.RepositoryUrl == "https://github.com/mananekoha114/ais2api");
+        Assert.Contains(shell.Settings.MplSourceOffers, o => o.RepositoryUrl == "https://github.com/mananekoha114/ais2api-spidermonkey");
+        Assert.Contains(shell.Settings.MplSourceOffers, o => o.RepositoryUrl == "https://github.com/daijro/camoufox");
+
+        Assert.True(shell.Settings.HasBundledNoticesDirectory);
+        await shell.Settings.CopyMplSourceOffersAsync();
+        Assert.Contains("https://github.com/daijro/camoufox", sys.LastCopiedText);
+        Assert.Contains("https://github.com/mananekoha114/ais2api-spidermonkey", sys.LastCopiedText);
+
+        await shell.Settings.OpenBundledNoticesDirectoryAsync();
+        Assert.Equal("/tmp/ais2api-ui-test/share/doc/ais2api", sys.LastOpenedDirectory);
+
+        Assert.DoesNotContain(shell.Settings.OssNotices, n => n.Component.Contains("xUnit", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "ais2api & ais2api-client");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "SpiderMonkey 158.0.1 & ICU");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Camoufox 158.0.1-beta.41 & Camoufox Launcher");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "fpgen & Embedded Model (model-2/2026)" && n.License == "Apache-2.0");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "curl-impersonate / BoringSSL / nghttp2 / brotli" && n.License == "curl / MIT / Apache-2.0 / OpenSSL / ISC");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Tmds.DBus.Protocol");
+    }
 }

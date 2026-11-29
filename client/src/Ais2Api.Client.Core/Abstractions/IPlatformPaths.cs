@@ -31,6 +31,7 @@ public interface IPlatformPaths
     bool SupportsLocalGatewayHost { get; }
     PlatformPaths Resolve();
     string? FindServiceExecutable(string? explicitOverride = null);
+    string? FindBundledNoticesDirectory();
 }
 
 /// <summary>
@@ -148,6 +149,32 @@ public static class PathResolutionRules
         if (File.Exists(rootCandidate))
         {
             return Path.GetFullPath(rootCandidate);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Locates the bundled license and source-offer notices directory in priority order:
+    /// <c>&lt;appDir&gt;/share/doc/ais2api</c> &gt; <c>&lt;appDir&gt;/licenses</c>.
+    /// </summary>
+    public static string? FindBundledNoticesDirectory(string appDir)
+    {
+        if (string.IsNullOrWhiteSpace(appDir))
+        {
+            return null;
+        }
+
+        string shareDocCandidate = Path.Combine(appDir, "share", "doc", "ais2api");
+        if (Directory.Exists(shareDocCandidate))
+        {
+            return Path.GetFullPath(shareDocCandidate);
+        }
+
+        string licensesCandidate = Path.Combine(appDir, "licenses");
+        if (Directory.Exists(licensesCandidate))
+        {
+            return Path.GetFullPath(licensesCandidate);
         }
 
         return null;

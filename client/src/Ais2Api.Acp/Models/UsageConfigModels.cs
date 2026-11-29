@@ -421,9 +421,45 @@ public sealed record BrowserDiagnosticsDto
     public BrowserProxyDiagnosticsDto? Proxy { get; init; }
 }
 
+public sealed record RuntimeFpgenDto
+{
+    public string Tag { get; init; } = string.Empty;
+    public string Source { get; init; } = string.Empty;
+    public string State { get; init; } = string.Empty;
+}
+
+public sealed record RuntimeCamoufoxDto
+{
+    public string Source { get; init; } = string.Empty;
+    public string? Pinned { get; init; }
+    public string? State { get; init; }
+    public bool SetupNeeded { get; init; }
+}
+
+public sealed record RuntimeSpidermonkeyDto
+{
+    public bool Available { get; init; }
+    public string State { get; init; } = string.Empty;
+    public bool SetupNeeded { get; init; }
+}
+
+public sealed record RuntimeDiagnosticsDto
+{
+    public string? BuildMode { get; init; }
+    public bool BrowserConfigured { get; init; }
+    public bool BrowserExists { get; init; }
+    public List<string>? BackendsNeeded { get; init; }
+    public RuntimeFpgenDto? FpgenModel { get; init; }
+    public RuntimeCamoufoxDto? Camoufox { get; init; }
+    public RuntimeSpidermonkeyDto? Spidermonkey { get; init; }
+}
+
 public sealed record DiagnosticsSummaryDto
 {
+    public string? Version { get; init; }
+    public string? BuildMode { get; init; }
     public StatusDto? Status { get; init; }
     public BrowserDiagnosticsDto? Browser { get; init; }
     public BackendEventsDto? Events { get; init; }
+    public RuntimeDiagnosticsDto? Runtime { get; init; }
 }

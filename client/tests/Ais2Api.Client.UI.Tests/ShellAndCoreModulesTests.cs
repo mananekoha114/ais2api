@@ -182,6 +182,118 @@ public sealed class ShellAndCoreModulesTests
     }
 
     [Fact]
+    public async Task DashboardQueue_OutOfTheBoxRuntimeAutoCollapsesSetupWizard_AndMapsAutoBackendToNull()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+
+        await using var server = new MockAcpServer(serverT, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.DomainStatus)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(
+                    MockAcpServer.Ok(new StatusDto { Running = true, Ready = true, Version = "0.2.0" }, AcpJsonContext.Default.StatusDto));
+            }
+
+            if (method == AcpMethods.QueueSnapshot)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(
+                    MockAcpServer.Ok(new QueueSnapshotDto(), AcpJsonContext.Default.QueueSnapshotDto));
+            }
+
+            if (method == AcpMethods.DiagnosticsSummary)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(new DiagnosticsSummaryDto
+                {
+                    Version = "0.2.0",
+                    BuildMode = "release",
+                    Runtime = new RuntimeDiagnosticsDto
+                    {
+                        BuildMode = "release",
+                        BrowserConfigured = true,
+                        BrowserExists = true,
+                        BackendsNeeded = [],
+                        FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "embedded", State = "installed" },
+                        Camoufox = new RuntimeCamoufoxDto { Source = "bundle", Pinned = "158.0.1-beta.41", State = "installed", SetupNeeded = false },
+                        Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
+                    },
+                }, AcpJsonContext.Default.DiagnosticsSummaryDto));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await server.StartAsync();
+
+        var (ctx, _, _, _, _, host) = TestContextFactory.Create((_, _) => clientT);
+        await using var shell = new MainShellViewModel(ctx);
+        await shell.WorkspaceConnect.AttachLocalIpcAsync();
+        await shell.DashboardQueue.RefreshAsync();
+
+        Assert.True(shell.DashboardQueue.IsRuntimeOutOfTheBox);
+        Assert.False(shell.DashboardQueue.IsSetupWizardExpanded);
+        Assert.Equal(
+            "开箱即用已就绪：SpiderMonkey 内置就绪 · Camoufox 随包内置 (158.0.1-beta.41) · fpgen 已内嵌",
+            shell.DashboardQueue.RuntimeEnginesSummaryText);
+
+        Assert.Equal(["auto", "camoufox", "spidermonkey"], shell.DashboardQueue.SetupBackendOptions);
+        Assert.Equal("auto", shell.DashboardQueue.SetupBackend);
+
+        await shell.DashboardQueue.RunLocalSetupAsync();
+        Assert.Null(host.LastSetupBackend);
+
+        shell.DashboardQueue.SetupBackend = "camoufox";
+        await shell.DashboardQueue.RunLocalSetupAsync();
+        Assert.Equal("camoufox", host.LastSetupBackend);
+
+        // Auto-expand setup wizard only when runtime reports browser_exists == false.
+        shell.DashboardQueue.ApplyRuntime(new DiagnosticsSummaryDto
+        {
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = false,
+                BrowserExists = false,
+                BackendsNeeded = ["camoufox", "spidermonkey"],
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "setup", State = "missing" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "", State = "missing", SetupNeeded = true },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "needs_fpgen", SetupNeeded = true },
+            },
+        });
+        Assert.False(shell.DashboardQueue.IsRuntimeOutOfTheBox);
+        Assert.True(shell.DashboardQueue.IsSetupWizardExpanded);
+        Assert.StartsWith("需要运行环境初始化：", shell.DashboardQueue.RuntimeEnginesSummaryText);
+        Assert.Contains("fpgen 未安装", shell.DashboardQueue.RuntimeEnginesSummaryText);
+        Assert.Contains("Camoufox 待安装", shell.DashboardQueue.RuntimeEnginesSummaryText);
+
+        // Unpinned Camoufox (source="" + state="unpinned") and browser_executable paths render cleanly without "Camoufox ()".
+        shell.DashboardQueue.ApplyRuntime(new DiagnosticsSummaryDto
+        {
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = true,
+                BrowserExists = true,
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "embedded", State = "installed" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "", State = "unpinned", SetupNeeded = false },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
+            },
+        });
+        Assert.Contains("Camoufox 当前平台未固定", shell.DashboardQueue.RuntimeEnginesSummaryText);
+        Assert.DoesNotContain("Camoufox ()", shell.DashboardQueue.RuntimeEnginesSummaryText);
+
+        shell.DashboardQueue.ApplyRuntime(new DiagnosticsSummaryDto
+        {
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BrowserConfigured = true,
+                BrowserExists = true,
+                FpgenModel = new RuntimeFpgenDto { Tag = "model-2/2026", Source = "setup", State = "installed" },
+                Camoufox = new RuntimeCamoufoxDto { Source = "browser_executable", State = "installed", SetupNeeded = false },
+                Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
+            },
+        });
+        Assert.Contains("Camoufox 自定义路径", shell.DashboardQueue.RuntimeEnginesSummaryText);
+        Assert.Contains("fpgen 已安装", shell.DashboardQueue.RuntimeEnginesSummaryText);
+    }
+
+    [Fact]
     public async Task AccountsViewModel_FiltersAccounts_ExportsVault_AndSyncsAcrossGateways()
     {
         (DuplexPipeAcpTransport srcClientT, DuplexPipeAcpTransport srcServerT) = DuplexPipeAcpTransport.CreatePair("ipc");

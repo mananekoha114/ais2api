@@ -155,6 +155,58 @@ public sealed class AcpSerializationAndAuthTests
         QueueSnapshotDto? decodedQueue = JsonSerializer.Deserialize(queueJson, AcpJsonContext.Default.QueueSnapshotDto);
         Assert.Equal("req-42", decodedQueue!.Active!.RequestId);
         Assert.Single(decodedQueue.Queued);
+
+        // DiagnosticsSummaryDto with snake_case runtime summary roundtrip.
+        var diagnostics = new DiagnosticsSummaryDto
+        {
+            Version = "0.2.0",
+            BuildMode = "release",
+            Runtime = new RuntimeDiagnosticsDto
+            {
+                BuildMode = "release",
+                BrowserConfigured = true,
+                BrowserExists = true,
+                BackendsNeeded = [],
+                FpgenModel = new RuntimeFpgenDto
+                {
+                    Tag = "model-2/2026",
+                    Source = "embedded",
+                    State = "installed",
+                },
+                Camoufox = new RuntimeCamoufoxDto
+                {
+                    Source = "bundle",
+                    Pinned = "158.0.1-beta.41",
+                    State = "installed",
+                    SetupNeeded = false,
+                },
+                Spidermonkey = new RuntimeSpidermonkeyDto
+                {
+                    Available = true,
+                    State = "ready",
+                    SetupNeeded = false,
+                },
+            },
+        };
+
+        string diagJson = JsonSerializer.Serialize(diagnostics, AcpJsonContext.Default.DiagnosticsSummaryDto);
+        Assert.Contains("\"build_mode\":\"release\"", diagJson);
+        Assert.Contains("\"browser_configured\":true", diagJson);
+        Assert.Contains("\"browser_exists\":true", diagJson);
+        Assert.Contains("\"backends_needed\":[]", diagJson);
+        Assert.Contains("\"fpgen_model\":{\"tag\":\"model-2/2026\",\"source\":\"embedded\",\"state\":\"installed\"}", diagJson);
+        Assert.Contains("\"camoufox\":{\"source\":\"bundle\",\"pinned\":\"158.0.1-beta.41\",\"state\":\"installed\",\"setup_needed\":false}", diagJson);
+        Assert.Contains("\"spidermonkey\":{\"available\":true,\"state\":\"ready\",\"setup_needed\":false}", diagJson);
+
+        DiagnosticsSummaryDto? decodedDiag = JsonSerializer.Deserialize(diagJson, AcpJsonContext.Default.DiagnosticsSummaryDto);
+        Assert.NotNull(decodedDiag?.Runtime);
+        Assert.Equal("0.2.0", decodedDiag.Version);
+        Assert.Equal("release", decodedDiag.BuildMode);
+        Assert.True(decodedDiag.Runtime.BrowserExists);
+        Assert.Equal("embedded", decodedDiag.Runtime.FpgenModel!.Source);
+        Assert.Equal("bundle", decodedDiag.Runtime.Camoufox!.Source);
+        Assert.Equal("158.0.1-beta.41", decodedDiag.Runtime.Camoufox.Pinned);
+        Assert.True(decodedDiag.Runtime.Spidermonkey!.Available);
     }
 
     [Fact]

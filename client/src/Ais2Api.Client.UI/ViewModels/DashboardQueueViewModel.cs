@@ -71,7 +71,18 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     private string _activeRequestMetrics = string.Empty;
 
     [ObservableProperty]
-    private string _setupBackend = "spidermonkey";
+    private string _runtimeEnginesSummaryText = "—";
+
+    [ObservableProperty]
+    private bool _isRuntimeOutOfTheBox;
+
+    [ObservableProperty]
+    private bool _isSetupWizardExpanded;
+
+    public IReadOnlyList<string> SetupBackendOptions { get; } = ["auto", "camoufox", "spidermonkey"];
+
+    [ObservableProperty]
+    private string _setupBackend = "auto";
 
     [ObservableProperty]
     private bool _isSetupRunning;
@@ -93,13 +104,131 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
 
         StatusDto status = await session.GetStatusAsync().ConfigureAwait(false);
         QueueSnapshotDto queue = await session.GetQueueSnapshotAsync().ConfigureAwait(false);
+        DiagnosticsSummaryDto? diagnostics = null;
+        try
+        {
+            diagnostics = await session.GetDiagnosticsSummaryAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Keep dashboard refresh resilient when connected to an older gateway or minimal test stub.
+        }
 
         Context.Dispatcher.Post(() =>
         {
             ApplyStatus(status);
             ApplyQueueSnapshot(queue);
+            ApplyRuntime(diagnostics);
         });
     });
+
+    public void ApplyRuntime(DiagnosticsSummaryDto? diagnostics)
+    {
+        RuntimeDiagnosticsDto? runtime = diagnostics?.Runtime;
+        if (runtime is null)
+        {
+            RuntimeEnginesSummaryText = "—";
+            IsRuntimeOutOfTheBox = false;
+            IsSetupWizardExpanded = false;
+            return;
+        }
+
+        bool ready = runtime.BrowserExists;
+        IsRuntimeOutOfTheBox = ready;
+        IsSetupWizardExpanded = !ready;
+
+        List<string> parts = [];
+        if (runtime.Spidermonkey is RuntimeSpidermonkeyDto sm)
+        {
+            if (sm.Available)
+            {
+                bool smReady = string.Equals(sm.State, "ready", StringComparison.OrdinalIgnoreCase) || !sm.SetupNeeded;
+                parts.Add(smReady ? "SpiderMonkey 内置就绪" : "SpiderMonkey 待准备");
+            }
+            else
+            {
+                parts.Add("SpiderMonkey 未编入");
+            }
+        }
+
+        string camoufoxSource = runtime.Camoufox?.Source ?? string.Empty;
+        if (runtime.Camoufox is RuntimeCamoufoxDto cam)
+        {
+            string pinned = !string.IsNullOrWhiteSpace(cam.Pinned) ? $" ({cam.Pinned})" : string.Empty;
+            string camPart;
+            if (string.Equals(camoufoxSource, "bundle", StringComparison.OrdinalIgnoreCase))
+            {
+                camPart = $"Camoufox 随包内置{pinned}";
+            }
+            else if (string.Equals(camoufoxSource, "setup", StringComparison.OrdinalIgnoreCase))
+            {
+                camPart = cam.SetupNeeded ? "Camoufox 待更新" : $"Camoufox 已安装{pinned}";
+            }
+            else if (string.Equals(camoufoxSource, "browser_executable", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(camoufoxSource, "custom", StringComparison.OrdinalIgnoreCase))
+            {
+                camPart = string.Equals(cam.State, "installed", StringComparison.OrdinalIgnoreCase)
+                    ? $"Camoufox 自定义路径{pinned}"
+                    : "Camoufox 自定义路径（未找到）";
+            }
+            else if (string.Equals(cam.State, "unpinned", StringComparison.OrdinalIgnoreCase))
+            {
+                camPart = "Camoufox 当前平台未固定";
+            }
+            else if (string.IsNullOrWhiteSpace(camoufoxSource))
+            {
+                camPart = cam.SetupNeeded ? "Camoufox 待安装" : "Camoufox 未安装";
+            }
+            else
+            {
+                camPart = cam.SetupNeeded ? "Camoufox 待安装" : $"Camoufox ({camoufoxSource}){pinned}";
+            }
+
+            parts.Add(camPart);
+        }
+
+        string fpgenSource = runtime.FpgenModel?.Source ?? string.Empty;
+        if (runtime.FpgenModel is RuntimeFpgenDto fpgen)
+        {
+            string fpgenPart;
+            if (string.Equals(fpgenSource, "embedded", StringComparison.OrdinalIgnoreCase))
+            {
+                fpgenPart = "fpgen 已内嵌";
+            }
+            else if (string.Equals(fpgenSource, "setup", StringComparison.OrdinalIgnoreCase))
+            {
+                fpgenPart = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
+                    ? "fpgen 已安装"
+                    : "fpgen 未安装";
+            }
+            else
+            {
+                fpgenPart = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
+                            && !string.IsNullOrWhiteSpace(fpgenSource)
+                    ? $"fpgen ({fpgenSource})"
+                    : "fpgen 未安装";
+            }
+
+            parts.Add(fpgenPart);
+        }
+
+        string prefix;
+        if (ready)
+        {
+            prefix = string.Equals(camoufoxSource, "bundle", StringComparison.OrdinalIgnoreCase)
+                     && string.Equals(fpgenSource, "embedded", StringComparison.OrdinalIgnoreCase)
+                ? "开箱即用已就绪："
+                : "运行环境已就绪：";
+        }
+        else
+        {
+            prefix = "需要运行环境初始化：";
+        }
+
+        RuntimeEnginesSummaryText = parts.Count > 0
+            ? prefix + string.Join(" · ", parts)
+            : (ready ? "运行环境已就绪" : "需要运行环境初始化");
+    }
 
     public void ApplyStatus(StatusDto status)
     {
@@ -256,8 +385,12 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         try
         {
             await host.InitAsync().ConfigureAwait(false);
+            string? backendArg = string.IsNullOrWhiteSpace(SetupBackend)
+                || string.Equals(SetupBackend, "auto", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : SetupBackend;
             await host.RunSetupAsync(
-                SetupBackend,
+                backendArg,
                 line => Context.Dispatcher.Post(() => SetupProgressLines.Add(GatewayFormatters.StripAnsi(line))))
                 .ConfigureAwait(false);
         }

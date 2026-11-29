@@ -47,6 +47,10 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
     [ObservableProperty] private string _cookieRefreshText = "—";
     [ObservableProperty] private string _modelDiscoveryText = "—";
     [ObservableProperty] private string _eventsSinceText = "—";
+    [ObservableProperty] private string _runtimeSourcesText = "—";
+    [ObservableProperty] private bool _isCamoufoxBundled;
+    [ObservableProperty] private string _maintainCamoufoxButtonText = "维护 / 更新 Camoufox 运行时";
+    [ObservableProperty] private string _bundledRuntimeNoteText = string.Empty;
     [ObservableProperty] private bool _forceRecycle;
     [ObservableProperty] private string _doctorSummaryText = string.Empty;
 
@@ -82,6 +86,8 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
             ? $"统计起点：{GatewayFormatters.FormatTimestamp(summary.Events.Since)}"
             : "统计起点：—";
 
+        ApplyRuntimeSources(summary.Runtime);
+
         EventCounters.Clear();
         if (summary.Events?.Backends is not null)
         {
@@ -100,6 +106,114 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
                         GatewayFormatters.FormatTimestamp(count.LastAt)));
                 }
             }
+        }
+    }
+
+    private void ApplyRuntimeSources(RuntimeDiagnosticsDto? runtime)
+    {
+        if (runtime is null)
+        {
+            RuntimeSourcesText = "—";
+            IsCamoufoxBundled = false;
+            MaintainCamoufoxButtonText = "维护 / 更新 Camoufox 运行时";
+            BundledRuntimeNoteText = string.Empty;
+            return;
+        }
+
+        List<string> parts = [];
+        if (runtime.Spidermonkey is RuntimeSpidermonkeyDto sm)
+        {
+            string smState;
+            if (!sm.Available)
+            {
+                smState = "未编入";
+            }
+            else if (string.Equals(sm.State, "ready", StringComparison.OrdinalIgnoreCase) || !sm.SetupNeeded)
+            {
+                smState = "内置就绪";
+            }
+            else
+            {
+                smState = sm.SetupNeeded ? "需准备 fpgen" : sm.State;
+            }
+
+            parts.Add($"SpiderMonkey：{smState}");
+        }
+
+        string camSource = runtime.Camoufox?.Source ?? string.Empty;
+        if (runtime.Camoufox is RuntimeCamoufoxDto cam)
+        {
+            string pinned = !string.IsNullOrWhiteSpace(cam.Pinned) ? $" ({cam.Pinned})" : string.Empty;
+            string camLabel;
+            if (string.Equals(camSource, "bundle", StringComparison.OrdinalIgnoreCase))
+            {
+                camLabel = $"随包内置 (bundle){pinned}";
+            }
+            else if (string.Equals(camSource, "setup", StringComparison.OrdinalIgnoreCase))
+            {
+                camLabel = cam.SetupNeeded ? "setup（需更新）" : $"setup 安装{pinned}";
+            }
+            else if (string.Equals(camSource, "browser_executable", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(camSource, "custom", StringComparison.OrdinalIgnoreCase))
+            {
+                camLabel = string.Equals(cam.State, "installed", StringComparison.OrdinalIgnoreCase)
+                    ? $"自定义路径{pinned}"
+                    : "自定义路径（未找到）";
+            }
+            else if (string.Equals(cam.State, "unpinned", StringComparison.OrdinalIgnoreCase))
+            {
+                camLabel = "当前平台未固定";
+            }
+            else if (string.IsNullOrWhiteSpace(camSource))
+            {
+                camLabel = cam.SetupNeeded ? "未安装（需 setup）" : "未安装";
+            }
+            else
+            {
+                camLabel = $"{camSource}{pinned}";
+            }
+
+            parts.Add($"Camoufox：{camLabel}");
+        }
+
+        if (runtime.FpgenModel is RuntimeFpgenDto fpgen)
+        {
+            string tag = !string.IsNullOrWhiteSpace(fpgen.Tag) ? $" ({fpgen.Tag})" : string.Empty;
+            string fpgenLabel;
+            if (string.Equals(fpgen.Source, "embedded", StringComparison.OrdinalIgnoreCase))
+            {
+                fpgenLabel = $"二进制内嵌 (embedded){tag}";
+            }
+            else if (string.Equals(fpgen.Source, "setup", StringComparison.OrdinalIgnoreCase))
+            {
+                fpgenLabel = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
+                    ? $"setup 安装{tag}"
+                    : "setup（未安装）";
+            }
+            else
+            {
+                fpgenLabel = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
+                             && !string.IsNullOrWhiteSpace(fpgen.Source)
+                    ? $"{fpgen.Source}{tag}"
+                    : "未安装";
+            }
+
+            parts.Add($"fpgen：{fpgenLabel}");
+        }
+
+        RuntimeSourcesText = parts.Count > 0 ? string.Join(" · ", parts) : "—";
+
+        if (string.Equals(camSource, "bundle", StringComparison.OrdinalIgnoreCase))
+        {
+            IsCamoufoxBundled = true;
+            MaintainCamoufoxButtonText = "校验随包内置 Camoufox（免下载）";
+            BundledRuntimeNoteText = "当前运行随客户端一并打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端安装包统一更新，无需联网下载。";
+        }
+        else
+        {
+            IsCamoufoxBundled = false;
+            MaintainCamoufoxButtonText = "维护 / 更新 Camoufox 运行时";
+            BundledRuntimeNoteText = string.Empty;
         }
     }
 

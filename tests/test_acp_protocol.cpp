@@ -858,4 +858,38 @@ TEST_CASE("ACP v2 queue cancel isolation, events, logs.tail, vault streaming, an
                                            {"limit", 25}});
     CHECK(usage_reqs.at("ok") == true);
     CHECK(usage_reqs.at("data").as_object().contains("records"));
+
+    // Sanitized runtime summary in domain.diagnostics.summary (no filesystem paths)
+    auto diag_sum = ipc.rpc(519, "domain.diagnostics.summary");
+    REQUIRE(diag_sum.at("ok") == true);
+    const auto &diag_data = diag_sum.at("data").as_object();
+    REQUIRE(diag_data.contains("runtime"));
+    const auto &rt = diag_data.at("runtime").as_object();
+    CHECK(rt.at("build_mode").is_string());
+    CHECK(rt.at("browser_configured").is_bool());
+    CHECK(rt.at("browser_exists").is_bool());
+    CHECK(rt.at("backends_needed").is_array());
+    REQUIRE(rt.contains("fpgen_model"));
+    const auto &fpgen = rt.at("fpgen_model").as_object();
+    CHECK_FALSE(string_or(fpgen, "tag").empty());
+    CHECK_FALSE(fpgen.contains("directory"));
+#ifdef AIS2API_EMBED_FPGEN
+    CHECK(string_or(fpgen, "source") == "embedded");
+    CHECK(string_or(fpgen, "state") == "installed");
+#else
+    CHECK(string_or(fpgen, "source") == "setup");
+#endif
+    REQUIRE(rt.contains("camoufox"));
+    const auto &camoufox = rt.at("camoufox").as_object();
+    CHECK(camoufox.contains("source"));
+    CHECK(camoufox.contains("pinned"));
+    CHECK(camoufox.at("state").is_string());
+    CHECK(camoufox.at("setup_needed").is_bool());
+    CHECK_FALSE(camoufox.contains("executable"));
+    CHECK_FALSE(camoufox.contains("bundle"));
+    REQUIRE(rt.contains("spidermonkey"));
+    const auto &sm = rt.at("spidermonkey").as_object();
+    CHECK(sm.at("available").is_bool());
+    CHECK(sm.at("state").is_string());
+    CHECK(sm.at("setup_needed").is_bool());
 }

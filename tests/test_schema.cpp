@@ -113,4 +113,24 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     Config next = prev.patched({{"admin_http_enabled", false}});
     CHECK(next.admin_http_enabled == false);
     CHECK_FALSE(restart_required(prev, next));
+
+    // 7. Verify RuntimeSummary schema is identical across OpenAPI and ACP v2
+    const auto &openapi_runtime = openapi.at("components").at("schemas").at("RuntimeSummary");
+    const auto &acp_runtime = acp_schema.at("$defs").at("RuntimeSummary");
+    CHECK(openapi_runtime == acp_runtime);
+    const auto &openapi_diag_props = openapi.at("paths")
+                                         .at("/diagnostics")
+                                         .at("get")
+                                         .at("responses")
+                                         .at("200")
+                                         .at("content")
+                                         .at("application/json")
+                                         .at("schema")
+                                         .at("properties")
+                                         .as_object();
+    CHECK(openapi_diag_props.at("runtime").as_object().at("$ref") ==
+          "#/components/schemas/RuntimeSummary");
+    const auto &acp_diag_props =
+        acp_schema.at("$defs").at("DiagnosticsSummary").at("properties").as_object();
+    CHECK(acp_diag_props.at("runtime").as_object().at("$ref") == "#/$defs/RuntimeSummary");
 }

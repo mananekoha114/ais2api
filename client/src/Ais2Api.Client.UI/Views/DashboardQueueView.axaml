@@ -50,6 +50,14 @@
         </Border>
       </WrapPanel>
 
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="4">
+          <TextBlock Text="内置运行引擎状态" FontSize="12" Opacity="0.75" />
+          <TextBlock Text="{Binding RuntimeEnginesSummaryText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
       <!-- ACP Exclusive Live Active Queue Panel -->
       <Border Padding="14" BorderThickness="1" CornerRadius="4"
               BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
@@ -98,10 +106,14 @@
       </Border>
 
       <!-- First-run local setup wizard -->
-      <Expander Header="本机首次环境准备向导（init / setup）" IsVisible="{Binding HasLocalGatewayHost}">
+      <Expander Header="本机首次环境准备向导（init / setup）"
+                IsVisible="{Binding HasLocalGatewayHost}"
+                IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
         <StackPanel Spacing="8" Margin="0,8,0,0">
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox Width="180" Text="{Binding SetupBackend}" Watermark="spidermonkey / camoufox" />
+            <ComboBox Width="180"
+                      ItemsSource="{Binding SetupBackendOptions}"
+                      SelectedItem="{Binding SetupBackend}" />
             <Button Content="执行本机环境初始化" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}" />
           </StackPanel>
           <ListBox ItemsSource="{Binding SetupProgressLines}" MaxHeight="160">

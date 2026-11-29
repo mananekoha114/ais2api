@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections.ObjectModel;
+using System.Text;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -13,9 +14,15 @@ namespace Ais2Api.Client.UI.ViewModels;
 
 public sealed record OssLicenseNotice(string Component, string License, string Notes);
 
+public sealed record MplSourceOfferNotice(
+    string Component,
+    string VersionTag,
+    string RepositoryUrl,
+    string Instructions);
+
 /// <summary>
 /// Module 10: Client preferences (theme, minimize-to-tray, auto-start), local credential vault cleanup,
-/// and open-source license notices.
+/// MPL-2.0 source code offers, and open-source license notices.
 /// </summary>
 public sealed partial class SettingsViewModel : ModuleViewModelBase
 {
@@ -25,18 +32,44 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         SelectedThemeMode = context.Theme.CurrentMode;
         CloseToTray = context.SystemIntegration.SupportsTray;
 
-        OssNotices.Add(new OssLicenseNotice("ais2api", "MPL-2.0", "Core gateway & cross-platform Avalonia client."));
+        MplSourceOffers.Add(new MplSourceOfferNotice(
+            "ais2api & ais2api-client",
+            "MPL-2.0 (v0.2.0)",
+            "https://github.com/mananekoha114/ais2api",
+            "克隆仓库并检出与客户端一致的版本标签（或从对应 GitHub Release 下载源码归档）。"));
+        MplSourceOffers.Add(new MplSourceOfferNotice(
+            "SpiderMonkey 158.0.1 (含嵌入补丁)",
+            "MPL-2.0 (spidermonkey-158.0.1-r2)",
+            "https://github.com/mananekoha114/ais2api-spidermonkey",
+            "包含构建脚本与 0001-aistudio2api-embedding.patch（亦同步于主仓 tools/spidermonkey/），配合 Mozilla 官方 Firefox 158.0.1 源码包复现。"));
+        MplSourceOffers.Add(new MplSourceOfferNotice(
+            "Camoufox 浏览器运行时",
+            "MPL-2.0 (v158.0.1-beta.41)",
+            "https://github.com/daijro/camoufox",
+            "桌面端随包置于 bin/camoufox-runtime/（仅解包剔除 addons/UBO 与冗余字体，未修改二进制）；检出官方原仓库对应标签并配合 Firefox 158.0.1 官方源码即可获取完整源码。"));
+
+        OssNotices.Add(new OssLicenseNotice("ais2api & ais2api-client", "MPL-2.0", "Core C++ gateway & cross-platform Avalonia client."));
+        OssNotices.Add(new OssLicenseNotice("SpiderMonkey 158.0.1 & ICU", "MPL-2.0 / Unicode-3.0", "Embedded Firefox JavaScript engine and Unicode runtime."));
+        OssNotices.Add(new OssLicenseNotice("Camoufox 158.0.1-beta.41 & Camoufox Launcher", "MPL-2.0 / MIT", "Bundled anti-fingerprint Firefox browser runtime & launcher."));
+        OssNotices.Add(new OssLicenseNotice("fpgen & Embedded Model (model-2/2026)", "Apache-2.0", "Browser fingerprint generator and embedded statistical model."));
+        OssNotices.Add(new OssLicenseNotice("curl-impersonate / BoringSSL / nghttp2 / brotli", "curl / MIT / Apache-2.0 / OpenSSL / ISC", "Firefox TLS/HTTP2 network fingerprint stack."));
+        OssNotices.Add(new OssLicenseNotice("Gemma 4 Tokenizer", "Apache-2.0", "Local prompt token counting tokenizer."));
+        OssNotices.Add(new OssLicenseNotice("AIStudio2API WAA Port", "MIT", "WAA runtime compatibility layer."));
+        OssNotices.Add(new OssLicenseNotice("Boost / OpenSSL / SQLite / libarchive / zstd / ada-url", "BSL-1.0 / Apache-2.0 / Public Domain / BSD", "Core C++ networking, cryptography, storage, archive, and URL libraries."));
         OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", "Cross-platform .NET UI framework & FluentTheme."));
+        OssNotices.Add(new OssLicenseNotice(".NET 10 Runtime & BCL", "MIT", ".NET 10 NativeAOT runtime, System.IO.Pipelines, System.Text.Json."));
         OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", "Source-generated AOT-compatible MVVM toolkit."));
-        OssNotices.Add(new OssLicenseNotice(".NET Runtime & Libraries", "MIT", ".NET 10 BCL, System.IO.Pipelines, System.Text.Json."));
-        OssNotices.Add(new OssLicenseNotice("xUnit.net", "Apache-2.0", "Unit testing framework (test projects only)."));
+        OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", "2D rendering, text shaping, and OpenGL ES translation layer."));
+        OssNotices.Add(new OssLicenseNotice("Tmds.DBus.Protocol", "MIT", "Linux D-Bus protocol library for desktop integration & Secret Service."));
     }
 
     public bool SupportsTray => Context.SystemIntegration.SupportsTray;
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
     public bool IsPersistentVaultAvailable => Context.CredentialVault.IsPersistentStorageAvailable;
     public string ClientStateDir => Context.PlatformPaths.Resolve().ClientStateDir;
+    public bool HasBundledNoticesDirectory => !string.IsNullOrWhiteSpace(Context.PlatformPaths.FindBundledNoticesDirectory());
 
+    public ObservableCollection<MplSourceOfferNotice> MplSourceOffers { get; } = [];
     public ObservableCollection<OssLicenseNotice> OssNotices { get; } = [];
 
     [ObservableProperty]
@@ -107,5 +140,32 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     public Task OpenClientStateDirectoryAsync() => RunSafelyAsync(async () =>
     {
         await Context.SystemIntegration.OpenDirectoryAsync(ClientStateDir).ConfigureAwait(false);
+    });
+
+    [RelayCommand]
+    public Task CopyMplSourceOffersAsync() => RunSafelyAsync(async () =>
+    {
+        StringBuilder sb = new();
+        sb.AppendLine("MPL-2.0 覆盖软件源代码仓库与获取方式：");
+        foreach (MplSourceOfferNotice offer in MplSourceOffers)
+        {
+            sb.AppendLine($"- {offer.Component} [{offer.VersionTag}]");
+            sb.AppendLine($"  仓库：{offer.RepositoryUrl}");
+            sb.AppendLine($"  说明：{offer.Instructions}");
+        }
+
+        await Context.SystemIntegration.CopyTextAsync(sb.ToString().TrimEnd()).ConfigureAwait(false);
+    }, "已复制 MPL-2.0 源码获取信息");
+
+    [RelayCommand]
+    public Task OpenBundledNoticesDirectoryAsync() => RunSafelyAsync(async () =>
+    {
+        string? dir = Context.PlatformPaths.FindBundledNoticesDirectory();
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            throw new DirectoryNotFoundException("当前运行环境未找到随包许可证与源码声明目录（share/doc/ais2api 或 licenses）。");
+        }
+
+        await Context.SystemIntegration.OpenDirectoryAsync(dir).ConfigureAwait(false);
     });
 }

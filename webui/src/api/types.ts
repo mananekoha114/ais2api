@@ -418,3 +418,41 @@ export interface BrowserDiagnostics {
   /** How the browser reaches the configured proxy, and the relay's latest upstream failure. */
   proxy?: { mode: 'none' | 'direct' | 'relay' | string; relayError?: string }
 }
+
+/** GET /diagnostics → runtime: sanitized engine and model availability (no filesystem paths). */
+export interface RuntimeSummary {
+  build_mode: 'release' | 'dev'
+  browser_configured: boolean
+  browser_exists: boolean
+  backends_needed: Array<'camoufox' | 'spidermonkey' | string>
+  fpgen_model: {
+    tag: string
+    source: 'embedded' | 'setup' | string
+    state: string
+  }
+  camoufox: {
+    source: '' | 'bundle' | 'setup' | 'browser_executable' | string
+    pinned: string | null
+    state: string
+    setup_needed: boolean
+  }
+  spidermonkey: {
+    available: boolean
+    state: string
+    setup_needed: boolean
+  }
+}
+
+/** GET /diagnostics response payload. */
+export interface DiagnosticsResponse {
+  version?: string
+  build_mode?: 'release' | 'dev'
+  status?: Status
+  config?: ConfigView
+  stats?: { records?: unknown[] }
+  logs?: { sources?: LogSource[] }
+  browser?: BrowserDiagnostics
+  runtime?: RuntimeSummary
+  events?: BackendEvents
+  google_verified?: boolean
+}

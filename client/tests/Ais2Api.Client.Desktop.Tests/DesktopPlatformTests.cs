@@ -57,6 +57,13 @@ public sealed class DesktopPlatformTests
             PlatformPaths winPortable = winPaths.Resolve();
             Assert.True(winPortable.IsPortable);
             Assert.Equal(Path.GetFullPath(Path.Combine(appDir, "data")), winPortable.DataDir);
+
+            // Bundled notices directory discovery.
+            Assert.Null(winPaths.FindBundledNoticesDirectory());
+            string bundledDocDir = Path.Combine(appDir, "share", "doc", "ais2api");
+            Directory.CreateDirectory(bundledDocDir);
+            Assert.Equal(Path.GetFullPath(bundledDocDir), winPaths.FindBundledNoticesDirectory());
+            Assert.Equal(Path.GetFullPath(bundledDocDir), macPaths.FindBundledNoticesDirectory());
         }
         finally
         {

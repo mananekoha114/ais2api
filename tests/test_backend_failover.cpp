@@ -323,7 +323,7 @@ TEST_CASE("doctor, setup and safe diagnostics report SpiderMonkey and fpgen read
         const auto &sm = termux_doc.at("spidermonkey").as_object();
         CHECK(sm.at("available") == true);
         CHECK(termux_doc.at("browser_configured") == true);
-#ifdef AIS2API_DEV_BUNDLE
+#ifdef AIS2API_EMBED_FPGEN
         CHECK(string_or(sm, "state") == "ready");
         CHECK(sm.at("setup_needed") == false);
         CHECK(termux_doc.at("browser_exists") == true);
@@ -376,7 +376,7 @@ TEST_CASE("doctor, setup and safe diagnostics report SpiderMonkey and fpgen read
         }
     }
 
-#ifdef AIS2API_DEV_BUNDLE
+#ifdef AIS2API_EMBED_FPGEN
     CHECK(firefox_backend_ready("spidermonkey", config, dir.path) == spidermonkey_available());
 #else
     CHECK_FALSE(firefox_backend_ready("spidermonkey", config, dir.path));

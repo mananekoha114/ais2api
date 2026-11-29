@@ -252,11 +252,7 @@ if(WIN32)
 else()
   install(PROGRAMS launcher/start.sh DESTINATION .)
 endif()
-if(AIS2API_DEV_BUNDLE)
-  include(scripts/camoufox-bundle.cmake)
-elseif(AIS2API_CAMOUFOX_BUNDLE_DIR)
-  message(FATAL_ERROR "Only a dev bundle (AIS2API_DEV_BUNDLE) carries Camoufox")
-endif()
+include(scripts/camoufox-bundle.cmake)
 
 # Optional developer fuzzing. This block does not change normal builds.
 option(AIS2API_BUILD_FUZZER "Build the LLVM libFuzzer wire-parser harness" OFF)
@@ -276,10 +272,11 @@ endif()
 
 # Runtime archives use the same explicitly installed files as `cmake --install`.
 install(FILES LICENSE docs/platforms.md DESTINATION share/doc/ais2api)
-install(FILES NOTICE THIRD_PARTY_NOTICES.md docs/github-publishing.md DESTINATION share/doc/ais2api)
+install(FILES NOTICE THIRD_PARTY_NOTICES.md SOURCE_OFFER.md docs/github-publishing.md DESTINATION share/doc/ais2api)
 install(FILES licenses/fpgen-LICENSE.txt licenses/camoufox-launcher-LICENSE.txt licenses/AIStudio2API-LICENSE.txt
   licenses/gemma4-tokenizer-LICENSE.txt
   DESTINATION share/doc/ais2api/licenses)
+install(DIRECTORY licenses/client DESTINATION share/doc/ais2api/licenses)
 install(FILES docs/README.md docs/getting-started.md docs/clients.md docs/configuration.md docs/troubleshooting.md
               docs/cli.md docs/protocol.md docs/responses.md docs/true-role.md docs/browser.md
               docs/validation.md docs/performance.md docs/roadmap.md docs/security-review.md

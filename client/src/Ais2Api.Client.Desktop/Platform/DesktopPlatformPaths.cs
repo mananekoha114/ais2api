@@ -108,6 +108,9 @@ public sealed class DesktopPlatformPaths : IPlatformPaths
         return PathResolutionRules.FindServiceExecutable(_appDir, explicitOverride, exeName);
     }
 
+    public string? FindBundledNoticesDirectory() =>
+        PathResolutionRules.FindBundledNoticesDirectory(_appDir);
+
     public static DesktopOsKind DetectCurrentOs()
     {
         if (OperatingSystem.IsMacOS()) return DesktopOsKind.MacOs;

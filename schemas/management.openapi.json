@@ -2003,7 +2003,7 @@
     "/diagnostics": {
       "get": {
         "operationId": "get_diagnostics",
-        "summary": "Get the administrator diagnostic view, per-backend event counters and log inventory",
+        "summary": "Get the administrator diagnostic view, sanitized runtime summary, per-backend event counters and log inventory",
         "responses": {
           "200": {
             "description": "Success",
@@ -2011,7 +2011,42 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "additionalProperties": true,
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "build_mode": {
+                      "enum": [
+                        "release",
+                        "dev"
+                      ]
+                    },
+                    "status": {
+                      "type": "object"
+                    },
+                    "browser": {
+                      "type": "object"
+                    },
+                    "runtime": {
+                      "$ref": "#/components/schemas/RuntimeSummary"
+                    },
+                    "config": {
+                      "type": "object"
+                    },
+                    "stats": {
+                      "type": "object"
+                    },
+                    "events": {
+                      "type": "object"
+                    },
+                    "logs": {
+                      "type": "object"
+                    },
+                    "google_verified": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -4797,6 +4832,117 @@
           "source",
           "models"
         ]
+      },
+      "RuntimeSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "build_mode",
+          "browser_configured",
+          "browser_exists",
+          "backends_needed",
+          "fpgen_model",
+          "camoufox",
+          "spidermonkey"
+        ],
+        "properties": {
+          "build_mode": {
+            "enum": [
+              "release",
+              "dev"
+            ]
+          },
+          "browser_configured": {
+            "type": "boolean"
+          },
+          "browser_exists": {
+            "type": "boolean"
+          },
+          "backends_needed": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "camoufox",
+                "spidermonkey"
+              ]
+            }
+          },
+          "fpgen_model": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tag",
+              "source",
+              "state"
+            ],
+            "properties": {
+              "tag": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "embedded",
+                  "setup"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            }
+          },
+          "camoufox": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "pinned",
+              "state",
+              "setup_needed"
+            ],
+            "properties": {
+              "source": {
+                "enum": [
+                  "",
+                  "bundle",
+                  "setup",
+                  "browser_executable"
+                ]
+              },
+              "pinned": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              },
+              "setup_needed": {
+                "type": "boolean"
+              }
+            }
+          },
+          "spidermonkey": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "state",
+              "setup_needed"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "setup_needed": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
       }
     },
     "parameters": {

@@ -1,6 +1,6 @@
 # 第三方软件及参考来源
 
-ais2api 的自有实现采用 [MPL 2.0](LICENSE)。该许可不替换第三方软件已有的许可或版权声明。
+ais2api 的自有实现采用 [MPL 2.0](LICENSE)。该许可不替换第三方软件已有的许可或版权声明。MPL-2.0 覆盖组件（含 `ais2api` / `ais2api-client`、SpiderMonkey 与随客户端分发的 Camoufox 运行时）的源代码获取方式见 [SOURCE_OFFER.md](SOURCE_OFFER.md)。
 
 ## 构建依赖
 
@@ -32,10 +32,10 @@ Termux 后端包保留编入程序的代码（Boost、libc++ 及实验静态归�
 
 Camoufox 后端的身份生成器（`src/fpgen.cpp`、`src/firefox_identity.cpp`）是两个上游项目的 C++ 移植，许可文本保存在 `licenses/`，并随运行包安装到 `share/doc/ais2api/licenses/`：
 
-- [fpgen](https://github.com/scrapfly/fingerprint-generator) 1.3.0（Apache License 2.0，[fpgen-LICENSE.txt](licenses/fpgen-LICENSE.txt)）：`src/fpgen.cpp` 按其 Python 实现移植了贝叶斯网络的读取、beam search 条件分布和采样。fpgen 的模型数据不纳入仓库和正式运行包，由 `ais2api setup` 从其 GitHub Release 下载，并按 `runtime-manifest.json` 中锁定的 SHA-256 校验；[开发版](docs/platforms.md#构建开发版)在构建时按同样的 SHA-256 校验后把这份模型嵌入程序。
+- [fpgen](https://github.com/scrapfly/fingerprint-generator) 1.3.0（Apache License 2.0，[fpgen-LICENSE.txt](licenses/fpgen-LICENSE.txt)）：`src/fpgen.cpp` 按其 Python 实现移植了贝叶斯网络的读取、beam search 条件分布和采样。fpgen 的模型数据不纳入仓库和独立 CLI 轻量运行包（`ais2api`），独立 CLI 包由 `ais2api setup` 从其 GitHub Release 下载，并按 `runtime-manifest.json` 中锁定的 SHA-256 校验；跨平台客户端开箱即用正式发行包（`ais2api-client` 桌面端与 Android APK，构建时开启 `AIS2API_EMBED_FPGEN=ON`）以及[开发版](docs/platforms.md#构建开发版)在构建时按同样的 SHA-256 校验后将该模型直接嵌入程序。
 - [Camoufox](https://github.com/daijro/camoufox) Python 启动器 0.5.9（MIT License，Copyright (c) 2024-2026 daijro and the Camoufox contributors，[camoufox-launcher-LICENSE.txt](licenses/camoufox-launcher-LICENSE.txt)）：`src/firefox_identity.cpp` 移植了启动器组装身份、修正几何与核数、抽取字体、语音、媒体设备和 WebGL、检查身份一致性的逻辑。`browser/camoufox/` 中的 JSON 目录数据是该启动器安装包中的原文件，未作修改，`catalog.json` 记录其版本和 SHA-256，构建时嵌入程序。
 
-移植部分的许可不因 ais2api 的许可选择而改变。Camoufox 浏览器本身（MPL 2.0）不纳入仓库和正式运行包：`setup` 从官方 GitHub Release 下载锁定版本，跳过自带的字体（保留 emoji 字体）和 uBlock Origin 后安装在数据目录中，其余文件保持原样。开发版运行包在 `bin/camoufox-runtime/` 中附带同一锁定版本，裁剪方式相同，其余文件同样未作修改；其源码见 [Camoufox 仓库](https://github.com/daijro/camoufox) 中与 `runtime-manifest.json` 所锁定版本同名的标签，MPL 2.0 全文与本项目的 [LICENSE](LICENSE) 相同。
+移植部分的许可不因 ais2api 的许可选择而改变。Camoufox 浏览器本身（MPL 2.0）不纳入仓库和独立 CLI 轻量运行包（`ais2api`）：独立 CLI 包由 `ais2api setup` 从官方 GitHub Release 下载锁定版本，跳过自带的无用字体（保留 emoji 字体及目标平台所需字体分组）和 uBlock Origin（`addons/UBO`）后安装在数据目录中，其余文件保持原样。跨平台桌面客户端开箱即用正式发行包（Windows / Linux 版 `ais2api-client`）以及开发版运行包在 `bin/camoufox-runtime/<version>-<platform>/` 中附带经过同一 SHA-256 校验、按相同规则裁剪的 Camoufox 构建（裁剪规则记于目录内 `.ais2api-runtime.json`，Android APK 则内嵌 `fpgen` 模型与静态 SpiderMonkey 引擎而不附带 Camoufox），对 Camoufox 可执行文件与库未作任何修改；其源代码获取方式与对应标签（与 `runtime-manifest.json` 中 `camoufox.version` 一致）见 [SOURCE_OFFER.md](SOURCE_OFFER.md)，MPL 2.0 全文与本项目的 [LICENSE](LICENSE) 相同。
 
 ## Gemma 4 分词器
 
@@ -77,6 +77,22 @@ Google 的 WAA 解释器和 challenge program 不纳入仓库。上述许可不�
 
 - **许可文件**：静态归档附带的 `LICENSE`、`LICENSE_CURL`、`LICENSE_BORINGSSL`、`LICENSE_NGHTTP2` 与 `LICENSE_BROTLI` 随正式运行包和 Termux 后端包安装到 `share/doc/ais2api/licenses/curl-impersonate/`。
 - 这些许可不因 ais2api 的许可选择而改变。
+
+## 跨平台客户端（Avalonia / .NET）
+
+跨平台图形客户端（`client/`，产物为 `ais2api-client`）采用 Avalonia UI 与 .NET 构建。以下随客户端运行包分发的第三方组件许可文本保存在 [`licenses/client/`](licenses/client/)，并随包安装到 `share/doc/ais2api/licenses/client/`：
+
+| 组件 | 许可 | 许可文本 |
+|---|---|---|
+| Avalonia UI | MIT License | [Avalonia-LICENSE.txt](licenses/client/Avalonia-LICENSE.txt) |
+| .NET Runtime & Libraries | MIT License | [dotnet-runtime-LICENSE.txt](licenses/client/dotnet-runtime-LICENSE.txt) |
+| CommunityToolkit.Mvvm | MIT License | [CommunityToolkit-Mvvm-LICENSE.txt](licenses/client/CommunityToolkit-Mvvm-LICENSE.txt) |
+| SkiaSharp | MIT License | [SkiaSharp-LICENSE.txt](licenses/client/SkiaSharp-LICENSE.txt) |
+| HarfBuzzSharp | MIT License | [HarfBuzzSharp-LICENSE.txt](licenses/client/HarfBuzzSharp-LICENSE.txt) |
+| ANGLE (`av_libglesv2`) | BSD-3-Clause License | [ANGLE-LICENSE.txt](licenses/client/ANGLE-LICENSE.txt) |
+| Tmds.DBus.Protocol | MIT License | [Tmds-DBus-Protocol-LICENSE.txt](licenses/client/Tmds-DBus-Protocol-LICENSE.txt) |
+
+仅用于开发与测试的依赖（如单元测试框架）不随客户端发行包分发。上述组件的许可与版权声明不因 ais2api 采用 MPL 2.0 而改变。
 
 ## 原理参考
 
