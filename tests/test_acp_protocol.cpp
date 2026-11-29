@@ -1,0 +1,895 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "ais2api/acp.hpp"
+#include "ais2api/backend.hpp"
+#include "ais2api/backend_router.hpp"
+#include "ais2api/runtime.hpp"
+#include "ais2api/store.hpp"
+#include "ais2api/vault.hpp"
+#include <boost/asio.hpp>
+#include <boost/beast.hpp>
+#include <boost/beast/websocket.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
+using namespace ais2api;
+namespace net = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace ws = beast::websocket;
+using tcp = net::ip::tcp;
+using namespace std::chrono_literals;
+
+namespace {
+
+class ControllableBackend final : public GenerationBackend {
+  public:
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool hold_first = false;
+    bool release_hold = false;
+    std::atomic<int> started_count{0};
+    std::atomic<int> completed_count{0};
+    std::atomic<int> cancelled_count{0};
+    std::atomic<int> close_count{0};
+    std::atomic<int> release_idle_count{0};
+
+    void generate(const Request &req, const Account &, const EventSink &sink,
+                  std::stop_token token) override {
+        const int idx = started_count.fetch_add(1);
+        if (idx == 0) {
+            std::unique_lock lock(mutex);
+            if (hold_first) {
+                while (!release_hold && !token.stop_requested())
+                    cv.wait_for(lock, 10ms);
+            }
+        }
+        if (token.stop_requested()) {
+            cancelled_count.fetch_add(1);
+            throw Error(499, "cancelled", "Request cancelled");
+        }
+        std::string text = "ok-" + std::to_string(idx);
+        if (!req.model.empty()) text += "-" + req.model;
+        json::object chunk{
+            {"candidates",
+             json::array{json::object{
+                 {"content",
+                  json::object{{"role", "model"},
+                               {"parts", json::array{json::object{{"text", text}}}}}},
+                 {"finishReason", "STOP"}}}},
+            {"usageMetadata",
+             json::object{{"promptTokenCount", 5},
+                          {"candidatesTokenCount", 7},
+                          {"totalTokenCount", 12}}}};
+        sink(GenerationEvent{GenerationEvent::Kind::chunk, std::move(chunk)});
+        completed_count.fetch_add(1);
+    }
+
+    json::array models(const Account &, std::stop_token = {}) override {
+        return json::array{json::object{{"name", "models/gemini-2.5-flash"}}};
+    }
+
+    json::object probe(const Account &, std::stop_token = {}) override {
+        return {{"ready", true}, {"email", "probe@example.com"}};
+    }
+
+    json::object diagnostics() override { return {{"synthetic", true}}; }
+
+    bool release_idle() override {
+        release_idle_count.fetch_add(1);
+        return true;
+    }
+
+    void close() override { close_count.fetch_add(1); }
+};
+
+struct AcpTestServer {
+    fs::path directory = fs::temp_directory_path() / ("ais2api-acp-test-" + random_hex(8));
+    Config config;
+    std::string admin = "synthetic-admin-" + random_hex(12);
+    std::string api = "synthetic-api-" + random_hex(12);
+    ControllableBackend *backend_ptr = nullptr;
+    std::jthread thread;
+    std::exception_ptr failure;
+
+    explicit AcpTestServer(bool admin_http_enabled = true, std::string custom_admin_key = "__auto__") {
+        net::io_context io;
+        tcp::acceptor port_probe(io, {tcp::v4(), 0});
+        config.port = port_probe.local_endpoint().port();
+        port_probe.close();
+        config.data_dir = directory / "data";
+        config.config_file = directory / "config.json";
+        config.api_key = api;
+        config.admin_key = custom_admin_key == "__auto__" ? admin : custom_admin_key;
+        config.admin_http_enabled = admin_http_enabled;
+        config.configured_models = {"gemini-2.5-flash"};
+        config.limits.queue_size = 8;
+        fs::create_directories(directory);
+        atomic_write(config.config_file, json::serialize(config.to_json(true)), true);
+
+        auto backend = std::make_unique<ControllableBackend>();
+        backend_ptr = backend.get();
+        thread = std::jthread([this, b = std::move(backend)]() mutable {
+            try {
+                serve_with_backend(config, std::move(b));
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        bool ready = false;
+        for (const auto deadline = Clock::now() + 30s; Clock::now() < deadline;) {
+            try {
+                local_call(config, {{"command", "status"}});
+                if (fs::is_regular_file(acp::endpoint_metadata_path(config))) {
+                    ready = true;
+                    break;
+                }
+            } catch (...) {
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        if (!ready) {
+            try { local_call(config, {{"command", "stop"}}); } catch (...) {}
+            if (thread.joinable()) thread.join();
+            if (failure) std::rethrow_exception(failure);
+            throw std::runtime_error("ACP test server failed to start");
+        }
+    }
+
+    ~AcpTestServer() {
+        if (backend_ptr) {
+            std::lock_guard lock(backend_ptr->mutex);
+            backend_ptr->release_hold = true;
+            backend_ptr->cv.notify_all();
+        }
+        try { local_call(config, {{"command", "stop"}}); } catch (...) {}
+        if (thread.joinable()) thread.join();
+        std::error_code ec;
+        fs::remove_all(directory, ec);
+    }
+
+    http::response<http::string_body> http_call(http::verb method, std::string path,
+                                                std::string body = {}, std::string token = {}) {
+        net::io_context io;
+        tcp::socket socket(io);
+        socket.connect({net::ip::make_address("127.0.0.1"), config.port});
+        http::request<http::string_body> request(method, path, 11);
+        request.set(http::field::host, "127.0.0.1:" + std::to_string(config.port));
+        request.set(http::field::content_type, "application/json");
+        if (!token.empty()) request.set(http::field::authorization, "Bearer " + token);
+        request.body() = std::move(body);
+        request.prepare_payload();
+        http::write(socket, request);
+        beast::flat_buffer input;
+        http::response<http::string_body> response;
+        http::read(socket, input, response);
+        return response;
+    }
+};
+
+struct DecodedFrame {
+    acp::FrameHeader header;
+    std::string payload;
+};
+
+class IpcClient {
+  public:
+    explicit IpcClient(const std::string &endpoint) {
+#ifdef _WIN32
+        std::wstring wide(endpoint.begin(), endpoint.end());
+        for (int i = 0; i < 50; ++i) {
+            handle_ = CreateFileW(wide.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+            if (handle_ != INVALID_HANDLE_VALUE) break;
+            if (GetLastError() == ERROR_PIPE_BUSY) {
+                WaitNamedPipeW(wide.c_str(), 200);
+                continue;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        if (handle_ == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("Cannot open ACP named pipe");
+#else
+        fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd_ < 0) throw std::runtime_error("Cannot create Unix socket");
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, endpoint.c_str(), endpoint.size() + 1);
+        if (::connect(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+            ::close(fd_);
+            fd_ = -1;
+            throw std::runtime_error("Cannot connect ACP Unix socket");
+        }
+#endif
+    }
+
+    ~IpcClient() { close(); }
+
+    void close() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
+    }
+
+    void write_raw(std::string_view data) {
+        std::size_t off = 0;
+        while (off < data.size()) {
+#ifdef _WIN32
+            DWORD written = 0;
+            if (!WriteFile(handle_, data.data() + off, static_cast<DWORD>(data.size() - off),
+                           &written, nullptr) ||
+                written == 0)
+                throw std::runtime_error("IPC write failed");
+            off += written;
+#else
+            ssize_t n = ::send(fd_, data.data() + off, data.size() - off, 0);
+            if (n <= 0) throw std::runtime_error("IPC write failed");
+            off += static_cast<std::size_t>(n);
+#endif
+        }
+    }
+
+    bool read_exact(void *dst, std::size_t len) {
+        auto *p = static_cast<std::uint8_t *>(dst);
+        std::size_t off = 0;
+        while (off < len) {
+#ifdef _WIN32
+            DWORD n = 0;
+            if (!ReadFile(handle_, p + off, static_cast<DWORD>(len - off), &n, nullptr) || n == 0)
+                return false;
+            off += n;
+#else
+            ssize_t n = ::recv(fd_, p + off, len - off, 0);
+            if (n <= 0) return false;
+            off += static_cast<std::size_t>(n);
+#endif
+        }
+        return true;
+    }
+
+    DecodedFrame read_frame() {
+        std::array<std::uint8_t, acp::kHeaderBytes> hdr_bytes{};
+        if (!read_exact(hdr_bytes.data(), hdr_bytes.size()))
+            throw std::runtime_error("IPC closed while reading header");
+        auto hdr = acp::decode_header(hdr_bytes);
+        std::string payload(hdr.payload_length, '\0');
+        if (hdr.payload_length > 0 && !read_exact(payload.data(), payload.size()))
+            throw std::runtime_error("IPC closed while reading payload");
+        return DecodedFrame{hdr, std::move(payload)};
+    }
+
+    json::object hello() {
+        write_raw(acp::encode_json_frame(
+            acp::FrameType::hello, 0,
+            json::object{{"version", 2},
+                         {"client", "ais2api-test"},
+                         {"client_version", "0.2.0"},
+                         {"client_nonce", random_hex(32)}}));
+        auto f = read_frame();
+        REQUIRE(f.header.type == acp::FrameType::hello_ack);
+        REQUIRE(f.header.stream_id == 0);
+        return json::parse(f.payload).as_object();
+    }
+
+    json::object rpc(std::uint32_t sid, std::string_view method, json::object params = {}) {
+        write_raw(acp::encode_json_frame(
+            acp::FrameType::rpc_request, sid,
+            json::object{{"method", method}, {"params", std::move(params)}}));
+        for (;;) {
+            auto f = read_frame();
+            if (f.header.type == acp::FrameType::event_push) continue;
+            REQUIRE(f.header.type == acp::FrameType::rpc_response);
+            REQUIRE(f.header.stream_id == sid);
+            return json::parse(f.payload).as_object();
+        }
+    }
+
+  private:
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+};
+
+class WsAcpClient {
+  public:
+    net::io_context io;
+    ws::stream<tcp::socket> stream{io};
+
+    explicit WsAcpClient(unsigned short port) {
+        stream.next_layer().connect({net::ip::make_address("127.0.0.1"), port});
+        stream.binary(true);
+        stream.handshake("127.0.0.1:" + std::to_string(port), "/api/acp/v1");
+    }
+
+    void write_raw(std::string_view data) {
+        stream.binary(true);
+        stream.write(net::buffer(data.data(), data.size()));
+    }
+
+    DecodedFrame read_frame() {
+        beast::flat_buffer buf;
+        stream.read(buf);
+        const std::string raw = beast::buffers_to_string(buf.data());
+        REQUIRE(raw.size() >= acp::kHeaderBytes);
+        std::array<std::uint8_t, acp::kHeaderBytes> hdr_bytes{};
+        std::memcpy(hdr_bytes.data(), raw.data(), acp::kHeaderBytes);
+        auto hdr = acp::decode_header(hdr_bytes);
+        REQUIRE(raw.size() == acp::kHeaderBytes + hdr.payload_length);
+        return DecodedFrame{hdr, raw.substr(acp::kHeaderBytes)};
+    }
+
+    json::object rpc(std::uint32_t sid, std::string_view method, json::object params = {}) {
+        write_raw(acp::encode_json_frame(
+            acp::FrameType::rpc_request, sid,
+            json::object{{"method", method}, {"params", std::move(params)}}));
+        auto f = read_frame();
+        REQUIRE(f.header.type == acp::FrameType::rpc_response);
+        REQUIRE(f.header.stream_id == sid);
+        return json::parse(f.payload).as_object();
+    }
+};
+
+json::object sample_cookies() {
+    return json::object{
+        {"cookies",
+         json::array{json::object{{"name", "SAPISID"},
+                                  {"value", "synthetic-cookie-value"},
+                                  {"domain", ".google.com"},
+                                  {"path", "/"}}}}};
+}
+
+} // namespace
+
+TEST_CASE("ACP v2 binary frame header codec and HMAC-SHA256 verification", "[acp][wire]") {
+    const acp::FrameHeader orig{acp::FrameType::rpc_request, 0x01020305u, 0x00001234u};
+    const auto raw = acp::encode_header(orig);
+    CHECK(raw[0] == 0xA2);
+    CHECK(raw[1] == 0x41);
+    CHECK(raw[2] == 0x02);
+    CHECK(raw[3] == 0x10);
+    // Little-endian stream_id 0x01020305
+    CHECK(raw[4] == 0x05);
+    CHECK(raw[5] == 0x03);
+    CHECK(raw[6] == 0x02);
+    CHECK(raw[7] == 0x01);
+    // Little-endian payload_length 0x00001234
+    CHECK(raw[8] == 0x34);
+    CHECK(raw[9] == 0x12);
+    CHECK(raw[10] == 0x00);
+    CHECK(raw[11] == 0x00);
+
+    const auto decoded = acp::decode_header(raw);
+    CHECK(decoded.type == orig.type);
+    CHECK(decoded.stream_id == orig.stream_id);
+    CHECK(decoded.payload_length == orig.payload_length);
+
+    // Reject oversized frame (> 8 MiB)
+    auto huge = raw;
+    const std::uint32_t over = acp::kMaxPayloadBytes + 1;
+    huge[8] = static_cast<std::uint8_t>(over & 0xFFu);
+    huge[9] = static_cast<std::uint8_t>((over >> 8) & 0xFFu);
+    huge[10] = static_cast<std::uint8_t>((over >> 16) & 0xFFu);
+    huge[11] = static_cast<std::uint8_t>((over >> 24) & 0xFFu);
+    CHECK_THROWS_AS(acp::decode_header(huge), Error);
+
+    // Reject bad magic / version / type
+    auto bad_magic = raw;
+    bad_magic[0] = 0x00;
+    CHECK_THROWS_AS(acp::decode_header(bad_magic), Error);
+    auto bad_ver = raw;
+    bad_ver[2] = 0x01;
+    CHECK_THROWS_AS(acp::decode_header(bad_ver), Error);
+    auto bad_type = raw;
+    bad_type[3] = 0x99;
+    CHECK_THROWS_AS(acp::decode_header(bad_type), Error);
+
+    // Deterministic HMAC-SHA256 verification
+    const std::string sig = acp::compute_auth_hmac("secret-key", "srv_nonce_hex", 1764345600, "cli_nonce_hex");
+    CHECK(sig.size() == 64);
+    CHECK(acp::verify_auth_hmac("secret-key", "srv_nonce_hex", 1764345600, "cli_nonce_hex", sig));
+    CHECK_FALSE(acp::verify_auth_hmac("wrong-key", "srv_nonce_hex", 1764345600, "cli_nonce_hex", sig));
+    CHECK_FALSE(acp::verify_auth_hmac("secret-key", "srv_nonce_hex", 1764345601, "cli_nonce_hex", sig));
+}
+
+TEST_CASE("Vault v1 deterministic crypto vector and Store round-trip", "[acp][vault]") {
+    const std::array<std::uint8_t, 16> salt{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                            0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+    const std::array<std::uint8_t, 12> nonce{0x10, 0x11, 0x12, 0x13, 0x14, 0x15,
+                                             0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B};
+    const std::string plaintext = "{\"version\":1,\"accounts\":[]}";
+    const std::string sealed = vault::seal_bytes(plaintext, "correct-horse-battery", 100000, salt, nonce);
+
+    REQUIRE(sealed.size() == vault::kMinVaultBytes + plaintext.size());
+    CHECK(std::memcmp(sealed.data(), "AIS2VLT\x01", 8) == 0);
+    // Iterations 100000 = 0x000186A0 LE -> A0 86 01 00
+    CHECK(static_cast<std::uint8_t>(sealed[8]) == 0xA0);
+    CHECK(static_cast<std::uint8_t>(sealed[9]) == 0x86);
+    CHECK(static_cast<std::uint8_t>(sealed[10]) == 0x01);
+    CHECK(static_cast<std::uint8_t>(sealed[11]) == 0x00);
+    CHECK(std::memcmp(sealed.data() + 12, salt.data(), 16) == 0);
+    CHECK(std::memcmp(sealed.data() + 28, nonce.data(), 12) == 0);
+
+    CHECK(vault::open_bytes(sealed, "correct-horse-battery") == plaintext);
+    CHECK_THROWS_AS(vault::open_bytes(sealed, "wrong-passphrase-123"), Error);
+    CHECK_THROWS_AS(vault::seal_bytes(plaintext, "short", 100000), Error);
+    CHECK_THROWS_AS(vault::seal_bytes(plaintext, "valid-passphrase", 50000), Error);
+
+    // Tampering with AAD header (byte 8..39) must fail GCM authentication
+    std::string tampered_aad = sealed;
+    tampered_aad[12] ^= 0x01;
+    CHECK_THROWS_AS(vault::open_bytes(tampered_aad, "correct-horse-battery"), Error);
+
+    // Tampering with ciphertext must fail GCM authentication
+    std::string tampered_ct = sealed;
+    tampered_ct.back() ^= 0xFF;
+    CHECK_THROWS_AS(vault::open_bytes(tampered_ct, "correct-horse-battery"), Error);
+
+    // Full Store export -> import round-trip preserving custom seed & firefox_identity
+    const fs::path src_dir = fs::temp_directory_path() / ("ais2api-vault-src-" + random_hex(8));
+    const fs::path dst_dir = fs::temp_directory_path() / ("ais2api-vault-dst-" + random_hex(8));
+    struct Cleanup {
+        fs::path a, b;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(a, ec);
+            fs::remove_all(b, ec);
+        }
+    } cleanup{src_dir, dst_dir};
+
+    Config src_cfg;
+    src_cfg.data_dir = src_dir;
+    Store src_store(src_dir);
+    Account acc;
+    acc.id = "acc_vault_test_1";
+    acc.name = "Vault Test";
+    acc.email = "vault@example.com";
+    acc.auth_user = "0";
+    acc.storage_state = sample_cookies();
+    src_store.put_account(acc);
+    auto regenerated = src_store.regenerate_fingerprint(acc.id);
+    src_store.set_fingerprint_region(acc.id, std::string("Asia/Tokyo"), std::string("en-US"));
+    src_store.set_backend(acc.id, "camoufox");
+    src_store.set_benefit_tier(acc.id, "pro");
+    json::object ff_id{{"seed", regenerated.seed}, {"os", "win"}, {"ua", "Firefox/158.0"}};
+    src_store.save_firefox_identity(acc.id, ff_id);
+    src_store.save_models(acc.id, json::array{json::object{{"name", "models/gemini-2.5-flash"}}});
+
+    vault::ExportOptions opts;
+    opts.iterations = 100000;
+    opts.include_models = true;
+    auto exported = vault::export_store(src_store, src_cfg, "vault-pass-2026", opts);
+    CHECK(exported.accounts_exported == 1);
+    CHECK(exported.sha256_hex == sha256(exported.bytes));
+
+    Config dst_cfg;
+    dst_cfg.data_dir = dst_dir;
+    Store dst_store(dst_dir);
+    auto imported = vault::import_store(dst_store, dst_cfg, exported.bytes, "vault-pass-2026");
+    CHECK(imported.at("imported") == 1);
+    auto restored_fp = dst_store.fingerprint(acc.id);
+    CHECK(restored_fp.seed == regenerated.seed);
+    CHECK(restored_fp.timezone == "Asia/Tokyo");
+    CHECK(restored_fp.locale == "en-US");
+    CHECK(restored_fp.backend == "camoufox");
+    CHECK(dst_store.benefit_tier(acc.id) == "pro");
+    auto restored_ff = dst_store.firefox_identity(acc.id);
+    REQUIRE(restored_ff.has_value());
+    CHECK(restored_ff->at("ua") == "Firefox/158.0");
+    CHECK(dst_store.model_catalog().models.size() == 1);
+}
+
+TEST_CASE("ACP v2 IPC fragmentation, zero-HTTP-admin lockout guard, and Android routing", "[acp][ipc]") {
+    if (spidermonkey_available()) {
+        CHECK(default_firefox_backend("android-arm64") == "spidermonkey");
+    }
+
+    AcpTestServer server(true);
+
+    // Endpoint metadata file exists and matches deterministic local address
+    const auto meta_path = acp::endpoint_metadata_path(server.config);
+    REQUIRE(fs::is_regular_file(meta_path));
+    const auto meta = json::parse(read_file(meta_path)).as_object();
+    CHECK(meta.at("version") == 2);
+    CHECK(std::string(meta.at("endpoint").as_string()) == acp::local_endpoint_address(server.config));
+
+    IpcClient ipc(std::string(meta.at("endpoint").as_string()));
+
+    // Test half-packet (1-byte fragmented write) + coalesced (2 frames in 1 write)
+    const std::string hello_frame = acp::encode_json_frame(
+        acp::FrameType::hello, 0,
+        json::object{{"version", 2},
+                     {"client", "ais2api-test"},
+                     {"client_version", "0.2.0"},
+                     {"client_nonce", random_hex(32)}});
+    for (char ch : hello_frame) ipc.write_raw(std::string_view(&ch, 1));
+    auto hello_ack = ipc.read_frame();
+    REQUIRE(hello_ack.header.type == acp::FrameType::hello_ack);
+    const auto ack_obj = json::parse(hello_ack.payload).as_object();
+    CHECK(ack_obj.at("transport") == "ipc");
+    CHECK(ack_obj.at("auth_required") == false);
+    CHECK(ack_obj.at("authenticated") == true);
+    CHECK(ack_obj.at("local_owner") == true);
+
+    // Coalesce Ping + domain.status in a single write
+    const std::string coalesced =
+        acp::encode_frame(acp::FrameType::ping, 0, "hello-ping") +
+        acp::encode_json_frame(acp::FrameType::rpc_request, 1,
+                               json::object{{"method", "domain.status"}, {"params", json::object{}}});
+    ipc.write_raw(coalesced);
+    auto pong = ipc.read_frame();
+    CHECK(pong.header.type == acp::FrameType::pong);
+    CHECK(pong.payload == "hello-ping");
+    auto status_frame = ipc.read_frame();
+    CHECK(status_frame.header.type == acp::FrameType::rpc_response);
+    CHECK(status_frame.header.stream_id == 1);
+    const auto status_json = json::parse(status_frame.payload).as_object();
+    CHECK(status_json.at("ok") == true);
+    CHECK(status_json.at("data").as_object().at("running") == true);
+
+    // Remote HTTP PATCH disabling admin_http_enabled without confirm_remote_lockout -> 409
+    auto lockout_res = server.http_call(http::verb::patch, "/api/admin/v1/config",
+                                        json::serialize(json::object{{"admin_http_enabled", false}}),
+                                        server.admin);
+    CHECK(lockout_res.result_int() == 409);
+    CHECK(json::parse(lockout_res.body()).as_object().at("error").as_object().at("reason") ==
+          "remote_admin_lockout");
+
+    // Local IPC disables admin_http_enabled without confirmation (hot-reload, no restart!)
+    auto disable_res = ipc.rpc(3, "domain.config.patch",
+                               json::object{{"patch", json::object{{"admin_http_enabled", false}}}});
+    CHECK(disable_res.at("ok") == true);
+    CHECK(disable_res.at("data").as_object().at("applied") == true);
+    CHECK(disable_res.at("data").as_object().at("restart_required") == false);
+
+    // Verify HTTP WebUI (404), /api/admin/v1/* (403 admin_http_disabled), /api/acp/v1 (403)
+    CHECK(server.http_call(http::verb::get, "/").result_int() == 404);
+    auto adm_blocked = server.http_call(http::verb::get, "/api/admin/v1/status", {}, server.admin);
+    CHECK(adm_blocked.result_int() == 403);
+    CHECK(json::parse(adm_blocked.body()).as_object().at("error").as_object().at("reason") ==
+          "admin_http_disabled");
+    auto ws_blocked = server.http_call(http::verb::get, "/api/acp/v1");
+    CHECK(ws_blocked.result_int() == 403);
+    // /health stays open
+    CHECK(server.http_call(http::verb::get, "/health").result_int() == 200);
+    // Local IPC still has full access even with admin_http_enabled=false and admin_key=""
+    auto clear_key = ipc.rpc(5, "domain.config.patch",
+                             json::object{{"patch", json::object{{"admin_key", ""}}}});
+    CHECK(clear_key.at("ok") == true);
+    auto still_ok = ipc.rpc(7, "domain.version");
+    CHECK(still_ok.at("ok") == true);
+
+    // Oversized frame on a separate IPC client causes immediate disconnect
+    IpcClient bad_client(std::string(meta.at("endpoint").as_string()));
+    std::array<std::uint8_t, 12> bad_hdr{0xA2, 0x41, 0x02, 0x10, 1, 0, 0, 0, 0x01, 0x00, 0x80, 0x00};
+    bad_client.write_raw(std::string_view(reinterpret_cast<const char *>(bad_hdr.data()), 12));
+    std::uint8_t dummy = 0;
+    CHECK_FALSE(bad_client.read_exact(&dummy, 1));
+}
+
+TEST_CASE("ACP v2 remote WebSocket HMAC handshake, replay defense, and default password policy",
+          "[acp][ws]") {
+    AcpTestServer server(true, std::string(default_admin_key));
+
+    // 1. Bad HMAC rejected
+    {
+        WsAcpClient client(server.config.port);
+        const std::string cnonce = random_hex(32);
+        client.write_raw(acp::encode_json_frame(
+            acp::FrameType::hello, 0,
+            json::object{{"version", 2}, {"client", "test"}, {"client_nonce", cnonce}}));
+        auto hack = client.read_frame();
+        REQUIRE(hack.header.type == acp::FrameType::hello_ack);
+        const auto hobj = json::parse(hack.payload).as_object();
+        CHECK(hobj.at("transport") == "ws");
+        CHECK(hobj.at("auth_required") == true);
+
+        client.write_raw(acp::encode_json_frame(
+            acp::FrameType::auth, 0, json::object{{"hmac", std::string(64, '0')}}));
+        auto aack = client.read_frame();
+        REQUIRE(aack.header.type == acp::FrameType::auth_ack);
+        const auto aobj = json::parse(aack.payload).as_object();
+        CHECK(aobj.at("ok") == false);
+        CHECK(aobj.at("error").as_object().at("code") == "acp_auth_failed");
+    }
+
+    // 2. Valid HMAC with default password "admin" -> restricted until auth.change_password
+    {
+        WsAcpClient client(server.config.port);
+        const std::string cnonce = random_hex(32);
+        client.write_raw(acp::encode_json_frame(
+            acp::FrameType::hello, 0,
+            json::object{{"version", 2}, {"client", "test"}, {"client_nonce", cnonce}}));
+        auto hack = client.read_frame();
+        const auto hobj = json::parse(hack.payload).as_object();
+        const std::string snonce(hobj.at("server_nonce").as_string());
+        const std::int64_t stime = hobj.at("server_time").as_int64();
+        const std::string hmac = acp::compute_auth_hmac("admin", snonce, stime, cnonce);
+
+        client.write_raw(acp::encode_json_frame(acp::FrameType::auth, 0, json::object{{"hmac", hmac}}));
+        auto aack = client.read_frame();
+        REQUIRE(aack.header.type == acp::FrameType::auth_ack);
+        const auto aobj = json::parse(aack.payload).as_object();
+        CHECK(aobj.at("ok") == true);
+        CHECK(aobj.at("authenticated") == true);
+        CHECK(aobj.at("password_change_required") == true);
+
+        // domain.version allowed, domain.status blocked until password changed
+        CHECK(client.rpc(1, "domain.version").at("ok") == true);
+        auto blocked = client.rpc(3, "domain.status");
+        CHECK(blocked.at("ok") == false);
+        CHECK(blocked.at("error").as_object().at("code") == "admin_password_change_required");
+
+        // Change password and verify domain.status now works
+        auto changed = client.rpc(5, "auth.change_password",
+                                  json::object{{"password", "new-strong-password-123"}});
+        CHECK(changed.at("ok") == true);
+        CHECK(client.rpc(7, "domain.status").at("ok") == true);
+
+        // Remote WSS lockout guard returns 409 without confirm_remote_lockout
+        auto lockout = client.rpc(9, "domain.config.patch",
+                                  json::object{{"patch", json::object{{"admin_http_enabled", false}}}});
+        CHECK(lockout.at("ok") == false);
+        CHECK(lockout.at("error").as_object().at("code") == "remote_admin_lockout");
+
+        // Duplicate Auth frame on same connection is rejected (replay defense)
+        client.write_raw(acp::encode_json_frame(acp::FrameType::auth, 0, json::object{{"hmac", hmac}}));
+        auto replay = client.read_frame();
+        CHECK(replay.header.type == acp::FrameType::auth_ack);
+        CHECK(json::parse(replay.payload).as_object().at("ok") == false);
+    }
+}
+
+TEST_CASE("ACP v2 queue cancel isolation, events, logs.tail, vault streaming, and browser.recycle",
+          "[acp][queue][stream]") {
+    AcpTestServer server(true);
+    const auto meta = json::parse(read_file(acp::endpoint_metadata_path(server.config))).as_object();
+    IpcClient ipc(std::string(meta.at("endpoint").as_string()));
+    (void)ipc.hello();
+
+    // Seed one account via ACP domain.accounts.import
+    auto imp = ipc.rpc(1, "domain.accounts.import",
+                       json::object{{"input", sample_cookies()}, {"name", "QueueAcc"}});
+    REQUIRE(imp.at("ok") == true);
+    CHECK(imp.at("data").as_object().at("imported") == 1);
+
+    // Subscribe to request.live events
+    auto sub = ipc.rpc(3, "events.subscribe",
+                       json::object{{"topics", json::array{"request.live", "account.state"}}});
+    REQUIRE(sub.at("ok") == true);
+
+    // Hold first generation request so a second & third enter the queue
+    {
+        std::lock_guard lock(server.backend_ptr->mutex);
+        server.backend_ptr->hold_first = true;
+    }
+
+    const std::string gen_body = json::serialize(json::object{
+        {"model", "gemini-2.5-flash"},
+        {"messages", json::array{json::object{{"role", "user"}, {"content", "hi"}}}}});
+
+    std::atomic<int> status1{0}, status2{0}, status3{0};
+    std::jthread req1([&] {
+        try {
+            status1 = server.http_call(http::verb::post, "/v1/chat/completions", gen_body, server.api)
+                          .result_int();
+        } catch (...) {
+            status1 = -1;
+        }
+    });
+    // Wait until req1 is active on backend
+    for (int i = 0; i < 200 && server.backend_ptr->started_count.load() == 0; ++i)
+        std::this_thread::sleep_for(10ms);
+    REQUIRE(server.backend_ptr->started_count.load() == 1);
+
+    // Enqueue req2 and req3 while req1 is active
+    std::jthread req2([&] {
+        try {
+            status2 = server.http_call(http::verb::post, "/v1/chat/completions", gen_body, server.api)
+                          .result_int();
+        } catch (...) {
+            status2 = -1;
+        }
+    });
+    std::jthread req3([&] {
+        try {
+            status3 = server.http_call(http::verb::post, "/v1/chat/completions", gen_body, server.api)
+                          .result_int();
+        } catch (...) {
+            status3 = -1;
+        }
+    });
+
+    // Poll queue.snapshot until 1 active and 2 queued
+    json::object snap;
+    for (int i = 0; i < 200; ++i) {
+        auto r = ipc.rpc(5 + static_cast<std::uint32_t>(i * 2), "queue.snapshot");
+        REQUIRE(r.at("ok") == true);
+        snap = r.at("data").as_object();
+        if (!snap.at("active").is_null() && snap.at("queued").as_array().size() == 2) break;
+        std::this_thread::sleep_for(15ms);
+    }
+    REQUIRE(!snap.at("active").is_null());
+    REQUIRE(snap.at("queued").as_array().size() == 2);
+
+    // browser.recycle with force=false reports busy=true while active
+    auto busy_recycle = ipc.rpc(501, "browser.recycle", json::object{{"force", false}});
+    CHECK(busy_recycle.at("ok") == true);
+    CHECK(busy_recycle.at("data").as_object().at("busy") == true);
+    CHECK(busy_recycle.at("data").as_object().at("recycled") == false);
+
+    // Surgically cancel ONLY the first queued request; req1 and the other queued request must finish!
+    const std::string victim_id(
+        snap.at("queued").as_array()[0].as_object().at("request_id").as_string());
+    auto cancel_res = ipc.rpc(503, "queue.cancel", json::object{{"request_id", victim_id}});
+    CHECK(cancel_res.at("ok") == true);
+    CHECK(cancel_res.at("data").as_object().at("cancelled") == true);
+    CHECK(cancel_res.at("data").as_object().at("state") == "queued");
+
+    // Release req1 so active + surviving queued request both complete with 200
+    {
+        std::lock_guard lock(server.backend_ptr->mutex);
+        server.backend_ptr->release_hold = true;
+        server.backend_ptr->cv.notify_all();
+    }
+    req1.join();
+    req2.join();
+    req3.join();
+    CHECK(status1.load() == 200);
+    const int ok_queued = (status2.load() == 200 ? 1 : 0) + (status3.load() == 200 ? 1 : 0);
+    CHECK(ok_queued == 1);
+    CHECK(server.backend_ptr->completed_count.load() == 2);
+
+    // browser.recycle when idle succeeds
+    auto idle_recycle = ipc.rpc(505, "browser.recycle", json::object{{"force", false}});
+    CHECK(idle_recycle.at("ok") == true);
+    CHECK(idle_recycle.at("data").as_object().at("busy") == false);
+    CHECK(idle_recycle.at("data").as_object().at("recycled") == true);
+    CHECK(server.backend_ptr->release_idle_count.load() >= 1);
+
+    // logs.tail streaming + CancelStream
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 507,
+        json::object{{"method", "logs.tail"},
+                     {"params", json::object{{"cursor", "0"}, {"limit", 50}}}}));
+    bool got_log_chunk = false;
+    bool got_live_event = false;
+    for (int i = 0; i < 40 && !got_log_chunk; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::event_push) {
+            got_live_event = true;
+            continue;
+        }
+        if (f.header.type == acp::FrameType::stream_chunk && f.header.stream_id == 507) {
+            got_log_chunk = true;
+            break;
+        }
+    }
+    CHECK(got_log_chunk);
+    (void)got_live_event;
+
+    ipc.write_raw(acp::encode_frame(acp::FrameType::cancel_stream, 507, "{}"));
+    bool tail_cancelled = false;
+    for (int i = 0; i < 40; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 507) {
+            auto obj = json::parse(f.payload).as_object();
+            CHECK(obj.at("ok") == true);
+            CHECK(obj.at("data").as_object().at("cancelled") == true);
+            tail_cancelled = true;
+            break;
+        }
+    }
+    CHECK(tail_cancelled);
+
+    // vault.export streaming binary chunks + sha256 verification + vault.import
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 509,
+        json::object{{"method", "vault.export"},
+                     {"params",
+                      json::object{{"passphrase", "stream-vault-pass"},
+                                   {"iterations", 100000},
+                                   {"inline", false}}}}));
+    std::string streamed_vault;
+    json::object export_summary;
+    for (;;) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::event_push) continue;
+        if (f.header.type == acp::FrameType::stream_chunk && f.header.stream_id == 509) {
+            streamed_vault.append(f.payload);
+            continue;
+        }
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 509) {
+            export_summary = json::parse(f.payload).as_object();
+            break;
+        }
+    }
+    REQUIRE(export_summary.at("ok") == true);
+    const auto &edata = export_summary.at("data").as_object();
+    CHECK(edata.at("accounts_exported") == 1);
+    CHECK(edata.at("total_bytes") == streamed_vault.size());
+    CHECK(std::string(edata.at("sha256").as_string()) == sha256(streamed_vault));
+
+    // Re-import the streamed vault via vault.import
+    auto reimport = ipc.rpc(511, "vault.import",
+                            json::object{{"passphrase", "stream-vault-pass"},
+                                         {"vault_base64", vault::base64_encode(streamed_vault)}});
+    CHECK(reimport.at("ok") == true);
+    CHECK(reimport.at("data").as_object().at("imported") == 1);
+
+    // Usage query aliases (from_ms, to_ms, cursor) for C# Ais2Api.Acp interop
+    auto usage_sum = ipc.rpc(513, "domain.usage.summary",
+                             json::object{{"from_ms", 0}, {"to_ms", 9999999999999LL}});
+    CHECK(usage_sum.at("ok") == true);
+    auto usage_sum_bad = ipc.rpc(515, "domain.usage.summary", json::object{{"cursor", 10}});
+    CHECK(usage_sum_bad.at("ok") == false);
+    CHECK(usage_sum_bad.at("error").as_object().at("code") == "invalid_request_query");
+    auto usage_reqs = ipc.rpc(517, "domain.usage.requests",
+                              json::object{{"from_ms", 0},
+                                           {"to_ms", 9999999999999LL},
+                                           {"cursor", 0},
+                                           {"limit", 25}});
+    CHECK(usage_reqs.at("ok") == true);
+    CHECK(usage_reqs.at("data").as_object().contains("records"));
+
+    // Sanitized runtime summary in domain.diagnostics.summary (no filesystem paths)
+    auto diag_sum = ipc.rpc(519, "domain.diagnostics.summary");
+    REQUIRE(diag_sum.at("ok") == true);
+    const auto &diag_data = diag_sum.at("data").as_object();
+    REQUIRE(diag_data.contains("runtime"));
+    const auto &rt = diag_data.at("runtime").as_object();
+    CHECK(rt.at("build_mode").is_string());
+    CHECK(rt.at("browser_configured").is_bool());
+    CHECK(rt.at("browser_exists").is_bool());
+    CHECK(rt.at("backends_needed").is_array());
+    REQUIRE(rt.contains("fpgen_model"));
+    const auto &fpgen = rt.at("fpgen_model").as_object();
+    CHECK_FALSE(string_or(fpgen, "tag").empty());
+    CHECK_FALSE(fpgen.contains("directory"));
+#ifdef AIS2API_EMBED_FPGEN
+    CHECK(string_or(fpgen, "source") == "embedded");
+    CHECK(string_or(fpgen, "state") == "installed");
+#else
+    CHECK(string_or(fpgen, "source") == "setup");
+#endif
+    REQUIRE(rt.contains("camoufox"));
+    const auto &camoufox = rt.at("camoufox").as_object();
+    CHECK(camoufox.contains("source"));
+    CHECK(camoufox.contains("pinned"));
+    CHECK(camoufox.at("state").is_string());
+    CHECK(camoufox.at("setup_needed").is_bool());
+    CHECK_FALSE(camoufox.contains("executable"));
+    CHECK_FALSE(camoufox.contains("bundle"));
+    REQUIRE(rt.contains("spidermonkey"));
+    const auto &sm = rt.at("spidermonkey").as_object();
+    CHECK(sm.at("available").is_bool());
+    CHECK(sm.at("state").is_string());
+    CHECK(sm.at("setup_needed").is_bool());
+}

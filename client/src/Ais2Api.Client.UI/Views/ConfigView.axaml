@@ -1,0 +1,124 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:val="using:Ais2Api.Client.Core.Validation"
+             x:Class="Ais2Api.Client.UI.Views.ConfigView"
+             x:DataType="vm:ConfigViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+          <Button Content="打开配置目录" Command="{Binding OpenConfigDirectoryCommand}" />
+          <Button Content="校验" Command="{Binding RunLocalValidationCommand}" />
+          <Button Content="重载" Command="{Binding ReloadCommand}" />
+          <Button Content="保存配置" Command="{Binding SaveCommand}" />
+          <Button Content="保存并热重启"
+                  IsVisible="{Binding CanLocalHotRestart}"
+                  Command="{Binding SaveAndHotRestartCommand}" />
+        </StackPanel>
+        <TextBlock Text="服务配置（7 大配置组）" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding ConfigFilePath}" FontSize="12" Opacity="0.75" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <!-- Validation issues list -->
+      <Border IsVisible="{Binding HasValidationIssues}" Padding="10" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <ItemsControl ItemsSource="{Binding ValidationIssues}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="val:ConfigValidationIssue">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="{Binding Field}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Border>
+
+      <!-- Group 1: Network & Paths -->
+      <Expander Header="1. 网络监听与数据目录" IsExpanded="True">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBox Width="200" Watermark="bind（如 127.0.0.1）" Text="{Binding Bind}" />
+            <NumericUpDown Width="150" Minimum="1" Maximum="65535" Value="{Binding Port}" />
+          </StackPanel>
+          <TextBox Watermark="data_dir" Text="{Binding DataDir}" />
+          <TextBox AcceptsReturn="True" Height="64" Watermark="admin_origins（每行一个精确 HTTP(S) Origin）" Text="{Binding AdminOriginsText}" />
+        </StackPanel>
+      </Expander>
+
+      <!-- Group 2: Security & Zero-HTTP Admin -->
+      <Expander Header="2. 安全与零 HTTP 管理端口暴露（admin_http_enabled）" IsExpanded="True">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <ToggleSwitch Content="开放网页管理端口（HTTP WebUI、/api/admin/v1 与远程 /api/acp/v1；关闭后仅允许本机客户端通过系统管道免密管理，热生效免重启）"
+                        IsChecked="{Binding AdminHttpEnabled}" />
+          <TextBox PasswordChar="●" Watermark="api_key（留空保持不变或禁用）" Text="{Binding ApiKey}" />
+          <TextBox PasswordChar="●" Watermark="cookie_import_key" Text="{Binding CookieImportKey}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Width="160" Minimum="1" Maximum="32" Value="{Binding CookieImportMaxAccounts}" />
+            <NumericUpDown Width="160" Minimum="1" Maximum="240" Value="{Binding CookieImportTimeoutSeconds}" />
+          </StackPanel>
+        </StackPanel>
+      </Expander>
+
+      <!-- Group 3: Browser & Proxy -->
+      <Expander Header="3. 浏览器与代理">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <TextBox Watermark="browser_executable（留空自动查找）" Text="{Binding BrowserExecutable}" />
+          <TextBox Watermark="proxy（http:// 或 socks5://）" Text="{Binding Proxy}" />
+          <CheckBox Content="启用本机代理转发器（browser_proxy_relay）" IsChecked="{Binding BrowserProxyRelay}" />
+          <CheckBox Content="无头模式（headless）" IsChecked="{Binding Headless}" />
+          <NumericUpDown Width="180" Minimum="0" Maximum="86400" Value="{Binding BrowserIdleSeconds}" />
+        </StackPanel>
+      </Expander>
+
+      <!-- Group 4: Compatibility & Reliability -->
+      <Expander Header="4. 兼容性、保活与留存">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <CheckBox Content="忽略不支持的参数（ignore_unsupported_parameters）" IsChecked="{Binding IgnoreUnsupportedParameters}" />
+          <CheckBox Content="搜索模型丢弃工具函数（search_model_drop_functions）" IsChecked="{Binding SearchModelDropFunctions}" />
+          <CheckBox Content="启用自动续接重试（continuation_retry_enabled）" IsChecked="{Binding ContinuationRetryEnabled}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Width="180" Minimum="0" Maximum="120" Value="{Binding NonstreamKeepaliveSeconds}" />
+            <NumericUpDown Width="180" Minimum="1" Maximum="3650" Value="{Binding RequestRetentionDays}" />
+          </StackPanel>
+        </StackPanel>
+      </Expander>
+
+      <!-- Group 5: Limits & Timeouts -->
+      <Expander Header="5. 资源上限与超时（64 MiB 请求体、response_header_seconds）">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Width="180" Minimum="1" Maximum="67108864" Value="{Binding RequestBytes}" />
+            <NumericUpDown Width="180" Minimum="1" Maximum="4096" Value="{Binding QueueSize}" />
+            <NumericUpDown Width="180" Minimum="1" Maximum="3600" Value="{Binding ResponseHeaderSeconds}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Width="180" Minimum="1" Maximum="3600" Value="{Binding GenerationSeconds}" />
+            <NumericUpDown Width="180" Minimum="1" Maximum="16" Value="{Binding MaxAttempts}" />
+            <NumericUpDown Width="180" Minimum="1" Maximum="16" Value="{Binding MaxContinuationRetries}" />
+          </StackPanel>
+        </StackPanel>
+      </Expander>
+
+      <!-- Group 6: Model Aliases & Configured Models -->
+      <Expander Header="6. 模型别名与自定义模型（JSON）">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <TextBlock Text="model_aliases JSON：" FontSize="12" />
+          <TextBox AcceptsReturn="True" Height="80" Text="{Binding ModelAliasesJson}" FontFamily="Consolas, monospace" />
+          <TextBlock Text="configured_models JSON：" FontSize="12" />
+          <TextBox AcceptsReturn="True" Height="80" Text="{Binding ConfiguredModelsJson}" FontFamily="Consolas, monospace" />
+        </StackPanel>
+      </Expander>
+
+      <!-- Group 7: Tier Quotas -->
+      <Expander Header="7. 订阅等级每日额度覆写（tier_quotas JSON）">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <TextBox AcceptsReturn="True" Height="90" Text="{Binding TierQuotasJson}" FontFamily="Consolas, monospace" />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

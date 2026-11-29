@@ -17,6 +17,7 @@
 #include <thread>
 #include <charconv>
 #include <cctype>
+#include <cstdlib>
 #include <optional>
 namespace ais2api {
 namespace {
@@ -33,6 +34,17 @@ void ensure_curl_initialized() {
     static std::once_flag once;
     std::call_once(once, [] { static CurlGlobalGuard guard; });
 }
+
+namespace download_detail {
+std::string resolve_env_ca_bundle(bool allow_android_fallbacks) {
+    const char *env_ca = std::getenv("AIS2API_CA_BUNDLE");
+    if (allow_android_fallbacks) {
+        if (!env_ca || !*env_ca) env_ca = std::getenv("SSL_CERT_FILE");
+        if (!env_ca || !*env_ca) env_ca = std::getenv("CURL_CA_BUNDLE");
+    }
+    return (env_ca && *env_ca) ? std::string(env_ca) : std::string{};
+}
+} // namespace download_detail
 
 std::string fetch_small_https(std::string_view url, const std::string &proxy, std::stop_token token,
                               std::size_t limit, std::string_view error_prefix) {
@@ -55,6 +67,8 @@ std::string fetch_small_https(std::string_view url, const std::string &proxy, st
     curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 30L);
+    if (auto env_ca = download_detail::resolve_env_ca_bundle(); !env_ca.empty())
+        curl_easy_setopt(curl.get(), CURLOPT_CAINFO, env_ca.c_str());
     if (!proxy.empty())
         curl_easy_setopt(curl.get(), CURLOPT_PROXY, proxy.c_str());
     curl_easy_setopt(
@@ -112,6 +126,8 @@ Curl curl_handle(const download_detail::Options &options) {
     if (!options.ca_file.empty()) {
         auto ca = options.ca_file.string();
         curl_easy_setopt(c.get(), CURLOPT_CAINFO, ca.c_str());
+    } else if (auto env_ca = download_detail::resolve_env_ca_bundle(); !env_ca.empty()) {
+        curl_easy_setopt(c.get(), CURLOPT_CAINFO, env_ca.c_str());
     }
     return c;
 }

@@ -1,0 +1,109 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             x:Class="Ais2Api.Client.UI.Views.SettingsView"
+             x:DataType="vm:SettingsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="14">
+      <TextBlock Text="客户端设置与开源许可" FontSize="20" FontWeight="SemiBold" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <TextBlock Text="基础外观（内置 FluentTheme）" FontWeight="SemiBold" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="跟随系统" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.System}" />
+            <Button Content="浅色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Light}" />
+            <Button Content="深色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Dark}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <TextBlock Text="系统行为与凭据库" FontWeight="SemiBold" />
+          <CheckBox Content="关闭主窗口时最小化到系统托盘"
+                    IsEnabled="{Binding SupportsTray}"
+                    IsChecked="{Binding CloseToTray}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <CheckBox Content="随系统登录自动启动"
+                      IsEnabled="{Binding SupportsAutoStart}"
+                      IsChecked="{Binding AutoStartEnabled}" />
+            <Button Content="应用自启设置"
+                    IsEnabled="{Binding SupportsAutoStart}"
+                    Command="{Binding ToggleAutoStartCommand}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="打开客户端状态目录" Command="{Binding OpenClientStateDirectoryCommand}" />
+            <Button Content="清空本地凭据库" Command="{Binding ClearCredentialVaultCommand}" />
+          </StackPanel>
+          <Border IsVisible="{Binding SupportsBatteryOptimizationGuide}"
+                  Padding="10"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Android 后台常驻保活" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding BatteryOptimizationStatusText}" FontSize="12" TextWrapping="Wrap" />
+              <Button Content="请求忽略电池优化（后台常驻保活）"
+                      Command="{Binding RequestIgnoreBatteryOptimizationsCommand}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+              <Button Content="复制源码仓库与获取说明" Command="{Binding CopyMplSourceOffersCommand}" />
+              <Button Content="打开本地随包许可证目录"
+                      Command="{Binding OpenBundledNoticesDirectoryCommand}"
+                      IsEnabled="{Binding HasBundledNoticesDirectory}" />
+            </StackPanel>
+            <TextBlock Text="MPL-2.0 覆盖软件源代码仓库与获取方式" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </DockPanel>
+          <ItemsControl ItemsSource="{Binding MplSourceOffers}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:MplSourceOfferNotice">
+                <Border Padding="8" Margin="0,4" BorderThickness="1" CornerRadius="4"
+                        BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+                  <StackPanel Spacing="3">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Text="{Binding Component}" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding VersionTag}" FontSize="12" Opacity="0.8" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding RepositoryUrl}" FontSize="12" FontFamily="Consolas, monospace" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Instructions}" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="8">
+          <TextBlock Text="开源许可声明" FontWeight="SemiBold" />
+          <ItemsControl ItemsSource="{Binding OssNotices}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:OssLicenseNotice">
+                <Grid ColumnDefinitions="260,160,*" Margin="0,3">
+                  <TextBlock Grid.Column="0" Text="{Binding Component}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,8,0" />
+                  <TextBlock Grid.Column="1" Text="{Binding License}" FontSize="12" TextWrapping="Wrap" Margin="0,0,8,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding Notes}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

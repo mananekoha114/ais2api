@@ -131,8 +131,38 @@ TEST_CASE("management HTTP authentication origins and disabled configuration", "
     CHECK(server.get("/status").result_int() == 200);
     auto diagnostics = server.get("/diagnostics");
     REQUIRE(diagnostics.result_int() == 200);
-    CHECK(object(diagnostics).at("browser").as_object().at("synthetic") == true);
-    CHECK(object(diagnostics).at("events").as_object().contains("backends"));
+    const auto diag_obj = object(diagnostics);
+    CHECK(diag_obj.at("browser").as_object().at("synthetic") == true);
+    CHECK(diag_obj.at("events").as_object().contains("backends"));
+    REQUIRE(diag_obj.contains("runtime"));
+    const auto &rt = diag_obj.at("runtime").as_object();
+    CHECK(rt.at("build_mode").is_string());
+    CHECK(rt.at("browser_configured").is_bool());
+    CHECK(rt.at("browser_exists").is_bool());
+    CHECK(rt.at("backends_needed").is_array());
+    REQUIRE(rt.contains("fpgen_model"));
+    const auto &fpgen = rt.at("fpgen_model").as_object();
+    CHECK_FALSE(string_or(fpgen, "tag").empty());
+    CHECK_FALSE(fpgen.contains("directory"));
+#ifdef AIS2API_EMBED_FPGEN
+    CHECK(string_or(fpgen, "source") == "embedded");
+    CHECK(string_or(fpgen, "state") == "installed");
+#else
+    CHECK(string_or(fpgen, "source") == "setup");
+#endif
+    REQUIRE(rt.contains("camoufox"));
+    const auto &camoufox = rt.at("camoufox").as_object();
+    CHECK(camoufox.contains("source"));
+    CHECK(camoufox.contains("pinned"));
+    CHECK(camoufox.at("state").is_string());
+    CHECK(camoufox.at("setup_needed").is_bool());
+    CHECK_FALSE(camoufox.contains("executable"));
+    CHECK_FALSE(camoufox.contains("bundle"));
+    REQUIRE(rt.contains("spidermonkey"));
+    const auto &sm = rt.at("spidermonkey").as_object();
+    CHECK(sm.at("available").is_bool());
+    CHECK(sm.at("state").is_string());
+    CHECK(sm.at("setup_needed").is_bool());
     // The export is the allowlisted report, not the administrator's snapshot.
     auto report = server.send(http::verb::post, "/diagnostics/export");
     REQUIRE(report.result_int() == 200);

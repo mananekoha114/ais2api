@@ -1,0 +1,329 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Text.Json;
+using Ais2Api.Acp.Models;
+using Ais2Api.Client.Core.Formatting;
+using Xunit;
+
+namespace Ais2Api.Client.Core.Tests;
+
+public sealed class FormattersTests
+{
+    [Fact]
+    public void NumbersBytesDurationIndefinite_MatchArchivedEdgeCases()
+    {
+        const long forever = long.MaxValue;
+        const long now = 1800000000L;
+
+        Assert.Equal("—", GatewayFormatters.FormatNumber((long?)null));
+        Assert.Equal("1,284", GatewayFormatters.FormatNumber(1284));
+        Assert.Equal("-1,234,567", GatewayFormatters.FormatNumber(-1234567));
+
+        Assert.Equal("9,999", GatewayFormatters.FormatCompact(9999));
+        Assert.Equal("1万", GatewayFormatters.FormatCompact(10000));
+        Assert.Equal("1.3万", GatewayFormatters.FormatCompact(12840));
+        Assert.Equal("1亿", GatewayFormatters.FormatCompact(100000000));
+
+        Assert.Equal("—", GatewayFormatters.FormatBytes((ulong?)null));
+        Assert.Equal("512 B", GatewayFormatters.FormatBytes(512UL));
+        Assert.Equal("1.00 KiB", GatewayFormatters.FormatBytes(1024UL));
+        Assert.Equal("10.0 KiB", GatewayFormatters.FormatBytes(10240UL));
+
+        Assert.Equal("—", GatewayFormatters.FormatDuration((long?)null));
+        Assert.Equal("45 秒", GatewayFormatters.FormatDuration(45));
+        Assert.Equal("2 分 5 秒", GatewayFormatters.FormatDuration(125));
+        Assert.Equal("1 小时 2 分", GatewayFormatters.FormatDuration(3720));
+        Assert.Equal("1 天 1 小时", GatewayFormatters.FormatDuration(90000));
+
+        Assert.False(GatewayFormatters.IsIndefinite(253402300799L));
+        Assert.True(GatewayFormatters.IsIndefinite(253402300800L));
+        Assert.True(GatewayFormatters.IsIndefinite(forever));
+
+        Assert.Equal("—", GatewayFormatters.FormatTimestamp(0));
+        Assert.Equal("—", GatewayFormatters.FormatTimestamp(null));
+        Assert.Equal("无限期", GatewayFormatters.FormatTimestamp(forever));
+        Assert.Equal("无限期", GatewayFormatters.FormatTime(forever));
+        Assert.Equal("无限期", GatewayFormatters.FormatRelative(forever, now));
+        Assert.Equal("30 秒后", GatewayFormatters.FormatRelative(now + 30, now));
+        Assert.Equal("2 分钟前", GatewayFormatters.FormatRelative(now - 120, now));
+
+        Assert.Equal("0%", GatewayFormatters.FormatPercent(0.0));
+        Assert.Equal("100%", GatewayFormatters.FormatPercent(1.0));
+        Assert.Equal("50.0%", GatewayFormatters.FormatPercent(0.5));
+        Assert.Equal("gemini-2.5-pro", GatewayFormatters.ModelId("models/gemini-2.5-pro"));
+    }
+
+    [Fact]
+    public void AccountsStateAnd6HourFailover_MatchArchivedEdgeCases()
+    {
+        const long forever = long.MaxValue;
+        const long now = 1800000000L;
+
+        var perm = new AccountDto
+        {
+            Id = "a",
+            Failures = [new CooldownDto { Model = "*", Until = forever, Count = 1 }],
+        };
+        AccountStateDisplay permState = GatewayFormatters.GetAccountState(perm, now);
+        Assert.Equal(SemanticTone.Critical, permState.Tone);
+        Assert.False(permState.Available);
+        Assert.Equal("权限受限", permState.Text);
+
+        var timed = new AccountDto
+        {
+            Id = "a",
+            Failures = [new CooldownDto { Model = "*", Until = now + 3600, Count = 0 }],
+        };
+        AccountStateDisplay timedState = GatewayFormatters.GetAccountState(timed, now);
+        Assert.Equal(SemanticTone.Caution, timedState.Tone);
+        Assert.False(timedState.Available);
+        Assert.Equal("冷却中", timedState.Text);
+
+        var modelCool = new AccountDto
+        {
+            Id = "a",
+            Failures = [new CooldownDto { Model = "gemini-pro", Until = now + 60, Count = 0 }],
+        };
+        AccountStateDisplay mcState = GatewayFormatters.GetAccountState(modelCool, now);
+        Assert.True(mcState.Available);
+        Assert.Equal("1 个模型冷却", mcState.Text);
+
+        var expiredCool = new AccountDto
+        {
+            Id = "a",
+            Failures = [new CooldownDto { Model = "*", Until = now - 1, Count = 2 }],
+        };
+        Assert.True(GatewayFormatters.GetAccountState(expiredCool, now).Available);
+
+        var terms = new AccountDto
+        {
+            Id = "a",
+            Failures = [new CooldownDto { Model = "*", Until = now + 3600, Count = 1, Kind = "terms_required" }],
+        };
+        AccountStateDisplay termsState = GatewayFormatters.GetAccountState(terms, now);
+        Assert.Equal(SemanticTone.Critical, termsState.Tone);
+        Assert.False(termsState.Available);
+        Assert.Equal("需同意条款", termsState.Text);
+        Assert.Equal("需同意条款", GatewayFormatters.CooldownReason("terms_required"));
+        Assert.Equal("something_new", GatewayFormatters.CooldownReason("something_new"));
+
+        var b1 = new AccountDto { Id = "a", Backend = "camoufox", EffectiveBackend = "camoufox" };
+        Assert.Equal("Camoufox", GatewayFormatters.GetAccountBackendSummary(b1, now).Text);
+
+        var b2 = new AccountDto { Id = "a", Backend = "auto", EffectiveBackend = "camoufox" };
+        Assert.Equal("自动（Firefox）（Camoufox）", GatewayFormatters.GetAccountBackendSummary(b2, now).Text);
+
+        var b3 = new AccountDto
+        {
+            Id = "a",
+            Backend = "auto",
+            EffectiveBackend = "spidermonkey",
+            BackendSwitchedUntil = now + 3600,
+        };
+        AccountBackendSummary switched = GatewayFormatters.GetAccountBackendSummary(b3, now);
+        Assert.Equal("自动（Firefox） → SpiderMonkey", switched.Text);
+        Assert.Contains("已临时切换至 SpiderMonkey", switched.Title);
+
+        var b4 = new AccountDto
+        {
+            Id = "a",
+            Backend = "auto",
+            EffectiveBackend = "camoufox",
+            BackendSwitchedUntil = now - 1,
+        };
+        Assert.Equal("自动（Firefox）（Camoufox）", GatewayFormatters.GetAccountBackendSummary(b4, now).Text);
+    }
+
+    [Fact]
+    public void UsageDollarsCoverageAttemptsAndDstCalendarBounds_MatchArchivedEdgeCases()
+    {
+        Assert.Equal("未完整计价", GatewayFormatters.FormatDollars(null));
+        Assert.Equal("$0", GatewayFormatters.FormatDollars(0));
+        Assert.Equal("$0.000000001", GatewayFormatters.FormatDollars(1));
+        Assert.Equal("$1.25", GatewayFormatters.FormatDollars(1250000000L));
+        Assert.Equal("$1", GatewayFormatters.FormatDollars(1000000000L));
+        Assert.Equal("缺价", GatewayFormatters.FormatRateDollars(null));
+        Assert.Equal("$0.15 / 百万 Tokens", GatewayFormatters.FormatRateDollars(150000L));
+
+        var total = new UsageTotalDto { Priced = 10, PartiallyPriced = 3, Unpriced = 7 };
+        Assert.Equal("完整 10 次 · 部分 3 次 · 未知 4 次", GatewayFormatters.PricingCoverage(total));
+
+        var est = new RequestEstimateDto
+        {
+            Status = "unpriced",
+            Reason = "incomplete_attempts",
+            KnownAmountNano = 500000000L,
+            UnpricedAttempts = 2,
+        };
+        Assert.Equal("已知 $0.5", GatewayFormatters.EstimateDollars(est));
+        Assert.Equal("部分计价 · 2 轮未完整计价", GatewayFormatters.EstimateCoverage(est));
+
+        var est0 = est with { UnpricedAttempts = 0 };
+        Assert.Equal("部分计价 · 部分轮次未完整计价", GatewayFormatters.EstimateCoverage(est0));
+
+        List<RequestAttemptDto> modern =
+        [
+            new RequestAttemptDto { Kind = "initial", Error = "permission_denied" },
+            new RequestAttemptDto { Kind = "retry", Error = "" },
+            new RequestAttemptDto { Kind = "continuation", Error = "" },
+        ];
+        Assert.Equal("共 3 次执行 · 1 次失败重试 · 1 次自动续接", GatewayFormatters.AttemptsSummary(modern));
+        Assert.Equal("第 3 次执行 · 自动续接", GatewayFormatters.AttemptLabel("continuation", 2));
+        Assert.Equal("第 4 次执行 · 续接重试", GatewayFormatters.AttemptLabel("continuation_retry", 3));
+
+        List<RequestAttemptDto> legacy =
+        [
+            new RequestAttemptDto { Kind = "", Error = "permission_denied" },
+            new RequestAttemptDto { Kind = "", Error = "" },
+        ];
+        Assert.Equal("尝试 1", GatewayFormatters.AttemptLabel("", 0));
+        Assert.Equal("共 2 次尝试 · 首次权限错误，随后再次执行", GatewayFormatters.AttemptsSummary(legacy));
+
+        var rec = new RequestRecordDto { Status = "failed", Error = "content_filter" };
+        Assert.Equal("失败 · 上游内容拦截", GatewayFormatters.RequestStatusLabel(rec));
+
+        // DST transition calendar arithmetic (23h spring forward, 25h fall back) in US Eastern/Pacific.
+        TimeZoneInfo pacific = PacificQuotaClock.PacificTimeZone;
+        UsageBounds spring = GatewayFormatters.ComputeUsageBounds(UsageRange.Today, new DateOnly(2026, 3, 8), pacific);
+        UsageBounds fall = GatewayFormatters.ComputeUsageBounds(UsageRange.Today, new DateOnly(2026, 11, 1), pacific);
+        Assert.Equal(23L * 3600L * 1000L, spring.ToMs!.Value - spring.FromMs!.Value);
+        Assert.Equal(25L * 3600L * 1000L, fall.ToMs!.Value - fall.FromMs!.Value);
+
+        UsageBounds before = GatewayFormatters.ComputeUsageBounds(UsageRange.Today, new DateOnly(2026, 10, 29), pacific);
+        UsageBounds after = GatewayFormatters.ComputeUsageBounds(UsageRange.Today, new DateOnly(2026, 10, 30), pacific);
+        Assert.Equal(before.ToMs, after.FromMs);
+        UsageBounds yest = GatewayFormatters.ComputeUsageBounds(UsageRange.Yesterday, new DateOnly(2026, 10, 30), pacific);
+        Assert.Equal(before.FromMs, yest.FromMs);
+        Assert.Equal(before.ToMs, yest.ToMs);
+
+        UsageBounds custom = GatewayFormatters.ComputeUsageBounds(UsageRange.Custom, null, pacific, "2026-10-29", "2026-10-29");
+        Assert.Equal(before.FromMs, custom.FromMs);
+        Assert.Equal(before.ToMs, custom.ToMs);
+
+        UsageBounds all = GatewayFormatters.ComputeUsageBounds(UsageRange.All);
+        Assert.Null(all.FromMs);
+        Assert.Null(all.ToMs);
+
+        Assert.Throws<ArgumentException>(() =>
+            GatewayFormatters.ComputeUsageBounds(UsageRange.Custom, null, pacific, "2026-02-30", "2026-03-01"));
+        Assert.Throws<ArgumentException>(() =>
+            GatewayFormatters.ComputeUsageBounds(UsageRange.Custom, null, pacific, "2026-03-02", "2026-03-01"));
+    }
+
+    [Fact]
+    public void ErrorsBrowserLogsSettingsTiersAndQuotas_MatchArchivedEdgeCases()
+    {
+        Assert.Equal("管理密钥无效。", GatewayFormatters.DescribeError(401, "admin_authentication", "bad"));
+        Assert.Equal("当前仍在使用默认管理密码，请先修改密码。", GatewayFormatters.DescribeError(403, "admin_password_change_required", ""));
+        Assert.Contains("关闭网页", GatewayFormatters.DescribeError(403, "admin_http_disabled", ""));
+        Assert.Contains("远程连接关闭网页管理端口", GatewayFormatters.DescribeError(409, "remote_admin_lockout", ""));
+        Assert.Equal("无法连接", GatewayFormatters.DescribeError(0, "network", "无法连接"));
+        Assert.Equal("请求已取消", GatewayFormatters.DescribeError(499, "cancelled", ""));
+        Assert.Equal("网关错误（HTTP 502 · custom_reason）", GatewayFormatters.DescribeError(502, "custom_reason", "网关错误"));
+        Assert.Equal("HTTP 500", GatewayFormatters.DescribeError(500, "", ""));
+
+        Assert.Equal("引导：捕获请求模板", GatewayFormatters.BrowserPhase("bootstrap_capture"));
+        Assert.Equal(SemanticTone.Success, GatewayFormatters.BrowserStatus("gateway_ready").Tone);
+        Assert.Equal(SemanticTone.Critical, GatewayFormatters.BrowserStatus("something_missing").Tone);
+        Assert.Equal("本机转发代理", GatewayFormatters.ProxyModeLabel("relay"));
+        Assert.Equal("写回失败（沿用已保存的 Cookie）", GatewayFormatters.CookieRefreshLabel("failed"));
+        Assert.Equal("已完成实时发现", GatewayFormatters.ModelDiscoveryLabel("live_rpc"));
+
+        Assert.Equal("服务开始监听", GatewayFormatters.EventLabel("listening"));
+        Assert.Equal("仍在使用已弃用的浏览器后端", GatewayFormatters.EventLabel("backend_deprecated"));
+
+        var jAccFail = ParseDict("""{"event":"account_failure","status":500}""");
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(jAccFail));
+
+        var jErr = ParseDict("""{"timestamp":1800000000,"event":"browser_failure","id":"req-1","code":"code7","empty":"","nil":null,"status":502}""");
+        Assert.Equal(SemanticTone.Critical, GatewayFormatters.JournalTone(jErr));
+        Assert.Equal("code=code7  status=502", GatewayFormatters.SummarizeJournal(jErr));
+
+        Assert.Equal("Error: failed", GatewayFormatters.StripAnsi("\x1b[31mError\x1b[0m: failed"));
+        Assert.Equal(SemanticTone.Critical, GatewayFormatters.RawTone("2026-11-16 [ERROR] request failed"));
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.RawTone("2026-11-16 [Warning] retry soon"));
+        Assert.Equal(SemanticTone.Neutral, GatewayFormatters.RawTone("2026-11-16 errors_count=0"));
+
+        var settings = ParseDict("""{"temperature":0.7,"maxOutputTokens":4096,"responseMimeType":"application/json","thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}""");
+        List<SettingDisplayItem> formattedSettings = GatewayFormatters.FormatGenerationSettings(settings);
+        Assert.Equal(5, formattedSettings.Count);
+        Assert.Contains(formattedSettings, item => item.Key == "maxOutputTokens" && item.Label == "最大输出 Tokens" && item.Value == "4,096");
+        Assert.Contains(formattedSettings, item => item.Key == "thinkingConfig.thinkingLevel" && item.Label == "思考等级" && item.Value == "超高");
+
+        Assert.Equal("Anthropic Messages", GatewayFormatters.EndpointLabel("messages"));
+        Assert.Equal("响应格式错误", GatewayFormatters.FinishLabel("MALFORMED_RESPONSE"));
+        Assert.Equal("响应格式错误", GatewayFormatters.FinishLabel("18"));
+        Assert.Equal("上游内容拦截", GatewayFormatters.FinishLabel("19"));
+        Assert.Equal("提示词被上游拦截", GatewayFormatters.FinishLabel("PROMPT_FEEDBACK"));
+
+        var tierAcc = new AccountDto { Id = "test-tier" };
+        Assert.False(GatewayFormatters.GetTierBadge(tierAcc).Known);
+        Assert.Equal("等级未知", GatewayFormatters.GetTierBadge(tierAcc).Text);
+
+        var plusAcc = tierAcc with
+        {
+            BenefitTier = "plus",
+            DailyUsage =
+            [
+                new DailyUsageDto { Model = "gemini-pro", Requests = 50, Tokens = 15000000, RequestLimit = 50, TokenLimit = 15000000, Exhausted = true },
+                new DailyUsageDto { Model = "gemini-3.1-flash-lite", Requests = 5, Tokens = 9500, Exhausted = false },
+            ],
+        };
+        TierBadgeDisplay badge = GatewayFormatters.GetTierBadge(plusAcc);
+        Assert.True(badge.Known);
+        Assert.Equal("Plus", badge.Text);
+        Assert.Contains("额度与 Free 相同", badge.Title);
+        Assert.Single(GatewayFormatters.ExhaustedModels(plusAcc));
+
+        Assert.Equal("9,500", GatewayFormatters.FormatTokensWan(9500));
+        Assert.Equal("1.3 万", GatewayFormatters.FormatTokensWan(12500));
+        Assert.Equal("1,500 万", GatewayFormatters.FormatTokensWan(15000000));
+        Assert.Equal("12 / 50", GatewayFormatters.QuotaRequestsCell(12, 50));
+        Assert.Equal("12", GatewayFormatters.QuotaRequestsCell(12, null));
+        Assert.Equal("25 万 / 1,500 万", GatewayFormatters.QuotaTokensCell(250000, 15000000));
+        Assert.Equal(1795392000L, GatewayFormatters.ParseIso8601Unix("2026-11-23T00:00:00Z"));
+        Assert.Equal("正在读取额度数据…", GatewayFormatters.QuotaSourceText(null));
+
+        var qs = new QuotaStatusDto
+        {
+            Source = new QuotaSourceDto
+            {
+                PublishedAt = "2026-11-23T00:00:00Z",
+                Models = 12,
+                Embedded = true,
+            },
+        };
+        Assert.Contains("12 个模型 · 内置快照 · 尚未联网检查", GatewayFormatters.QuotaSourceText(qs));
+        Assert.Equal("网络超时", GatewayFormatters.QuotaProblem(qs, "网络超时"));
+        var qsErr = qs with { Source = qs.Source with { Error = "quota_http_404" } };
+        Assert.Equal("quota_http_404", GatewayFormatters.QuotaProblem(qsErr));
+
+        TokenUsageTotals totals = GatewayFormatters.ComputeUsageTotals(new Dictionary<string, long>
+        {
+            ["promptTokenCount"] = 100,
+            ["candidatesTokenCount"] = 50,
+            ["thoughtsTokenCount"] = 20,
+            ["toolUsePromptTokenCount"] = 10,
+        });
+        Assert.Equal(100L, totals.Prompt);
+        Assert.Equal(50L, totals.Output);
+        Assert.Equal(20L, totals.Thoughts);
+        Assert.Equal(160L, totals.Total);
+    }
+
+    private static Dictionary<string, JsonElement> ParseDict(string json)
+    {
+        using JsonDocument doc = JsonDocument.Parse(json);
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+        {
+            result[prop.Name] = prop.Value.Clone();
+        }
+
+        return result;
+    }
+}

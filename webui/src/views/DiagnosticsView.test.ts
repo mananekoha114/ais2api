@@ -70,3 +70,29 @@ it('downloads the safe report and says what it leaves out', async () => {
   expect(backend.download.mock.calls[0][1]).toContain('"ais2api-diagnostics"')
   expect(toasts.at(-1)?.message).toContain('不含 Cookie、邮箱、账号 ID')
 })
+
+it('shows bundled runtime sources for SpiderMonkey, Camoufox and fpgen', async () => {
+  backend.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === '/diagnostics'
+        ? {
+            ...diagnostics,
+            runtime: {
+              build_mode: 'release',
+              browser_configured: true,
+              browser_exists: true,
+              backends_needed: ['camoufox', 'spidermonkey'],
+              fpgen_model: { tag: 'model-2/2026', source: 'embedded', state: 'installed' },
+              camoufox: { source: 'bundle', pinned: '158.0.1-beta.41', state: 'installed', setup_needed: false },
+              spidermonkey: { available: true, state: 'ready', setup_needed: false },
+            },
+          }
+        : {},
+    ),
+  )
+  const view = await show()
+  const text = view.text()
+  expect(text).toContain('内置就绪')
+  expect(text).toContain('随包内置 · 158.0.1-beta.41')
+  expect(text).toContain('内嵌 · model-2/2026')
+})

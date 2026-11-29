@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Ais2Api.Client.Core.Abstractions;
+using Android;
+using Android.App;
+using Android.Content;
+using Android.Content.PM;
+using Android.OS;
+using Android.Provider;
+using AndroidContext = Android.Content.Context;
+using AndroidUri = Android.Net.Uri;
+
+namespace Ais2Api.Client.Android.Platform;
+
+/// <summary>
+/// Android platform system integration providing clipboard access, Android 13+ notification
+/// permission handling, and battery optimization exemption checks/requests.
+/// </summary>
+public sealed class AndroidSystemIntegration : ISystemIntegration
+{
+    public const string AlertsChannelId = "ais2api_alerts";
+    public const int NotificationPermissionRequestCode = 18452;
+
+    private readonly AndroidContext _context;
+    private int _nextNotificationId = 20000;
+
+    public AndroidSystemIntegration(AndroidContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        _context = context.ApplicationContext ?? context;
+    }
+
+    public bool SupportsTray => false;
+    public bool SupportsAutoStart => false;
+    public bool SupportsBatteryOptimizationGuide => true;
+
+    public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(false);
+
+    public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
+        throw new PlatformNotSupportedException("Android 不支持桌面式随登录自启配置。");
+
+    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
+            _context.CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        if (_context.GetSystemService(AndroidContext.NotificationService) is not NotificationManager nm)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        var channel = new NotificationChannel(AlertsChannelId, "客户端通知", NotificationImportance.Default);
+        nm.CreateNotificationChannel(channel);
+
+        using var builder = new Notification.Builder(_context, AlertsChannelId)
+            .SetSmallIcon(Resource.Drawable.ic_stat_gateway)
+            .SetContentTitle(title)
+            .SetContentText(message)
+            .SetAutoCancel(true);
+
+        int id = Interlocked.Increment(ref _nextNotificationId);
+        nm.Notify(id, builder.Build());
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) =>
+        throw new PlatformNotSupportedException("Android 应用私有目录无法直接通过外部文件管理器打开。");
+
+    public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default)
+    {
+        if (_context.GetSystemService(AndroidContext.ClipboardService) is ClipboardManager clipboard)
+        {
+            using ClipData? clip = ClipData.NewPlainText("ais2api", text ?? string.Empty);
+            if (clip is not null)
+            {
+                clipboard.PrimaryClip = clip;
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<bool> IsIgnoringBatteryOptimizationsAsync(CancellationToken cancellationToken = default)
+    {
+        if (_context.GetSystemService(AndroidContext.PowerService) is PowerManager pm &&
+            !string.IsNullOrWhiteSpace(_context.PackageName))
+        {
+            return ValueTask.FromResult(pm.IsIgnoringBatteryOptimizations(_context.PackageName));
+        }
+
+        return ValueTask.FromResult(false);
+    }
+
+    public ValueTask RequestIgnoreBatteryOptimizationsAsync(CancellationToken cancellationToken = default)
+    {
+        string? packageName = _context.PackageName;
+        try
+        {
+            var intent = new Intent(Settings.ActionRequestIgnoreBatteryOptimizations);
+            if (!string.IsNullOrWhiteSpace(packageName))
+            {
+                intent.SetData(AndroidUri.Parse($"package:{packageName}"));
+            }
+
+            intent.AddFlags(ActivityFlags.NewTask);
+            _context.StartActivity(intent);
+        }
+        catch
+        {
+            // Some OEM ROMs block the direct request intent; fall back to the system battery optimization list.
+            var fallback = new Intent(Settings.ActionIgnoreBatteryOptimizationSettings);
+            fallback.AddFlags(ActivityFlags.NewTask);
+            _context.StartActivity(fallback);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public static void RequestNotificationPermissionIfNeeded(Activity activity)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            return;
+        }
+
+        if (activity.CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
+        {
+            activity.RequestPermissions([Manifest.Permission.PostNotifications], NotificationPermissionRequestCode);
+        }
+    }
+}

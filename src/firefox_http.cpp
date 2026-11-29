@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <condition_variable>
+#include <cstdlib>
 #include <curl/curl.h>
 #include <deque>
 #include <map>
@@ -586,7 +587,17 @@ std::shared_ptr<Transfer> HttpSession::Impl::prepare(HttpRequest request, std::c
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 30L);
     if (total.count() > 0) curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, static_cast<long>(total.count()));
-    if (!options.ca_file.empty()) curl_easy_setopt(easy, CURLOPT_CAINFO, options.ca_file.string().c_str());
+    if (!options.ca_file.empty()) {
+        auto ca = options.ca_file.string();
+        curl_easy_setopt(easy, CURLOPT_CAINFO, ca.c_str());
+    } else {
+        const char *env_ca = std::getenv("AIS2API_CA_BUNDLE");
+#ifdef __ANDROID__
+        if (!env_ca || !*env_ca) env_ca = std::getenv("SSL_CERT_FILE");
+        if (!env_ca || !*env_ca) env_ca = std::getenv("CURL_CA_BUNDLE");
+#endif
+        if (env_ca && *env_ca) curl_easy_setopt(easy, CURLOPT_CAINFO, env_ca);
+    }
     curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, transfer->error);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &Transfer::on_header);
     curl_easy_setopt(easy, CURLOPT_HEADERDATA, transfer.get());

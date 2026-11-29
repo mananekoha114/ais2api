@@ -1,0 +1,321 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Ais2Api.Acp.Client;
+using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
+using Ais2Api.Acp.Serialization;
+using Ais2Api.Acp.Transports;
+using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Vault;
+using Ais2Api.Client.Desktop.Platform;
+using Xunit;
+
+namespace Ais2Api.Client.Desktop.Tests;
+
+public sealed class LiveCppGatewayInteropTests
+{
+    private const string EnvVarName = "AIS2API_LIVE_SERVER_EXE";
+
+    [Fact]
+    public async Task LiveCppGateway_EndToEnd_Ipc_Wss_AllDomainDtos_LogsTail_AndVaultSync()
+    {
+        string? serverExe = Environment.GetEnvironmentVariable(EnvVarName);
+        if (string.IsNullOrWhiteSpace(serverExe) || !File.Exists(serverExe))
+        {
+            // Opt-in live integration test; skipped cleanly during normal offline dotnet test runs.
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-live-{Guid.NewGuid():N}"[..24]);
+        string appDirA = Path.Combine(tempRoot, "gwA");
+        string appDirB = Path.Combine(tempRoot, "gwB");
+        Directory.CreateDirectory(appDirA);
+        Directory.CreateDirectory(appDirB);
+
+        int? pidA = null;
+        int? pidB = null;
+
+        try
+        {
+            // Mark both dirs as portable so DesktopPlatformPaths isolates config.json + data/ inside tempRoot.
+            File.WriteAllText(Path.Combine(appDirA, "portable.flag"), string.Empty);
+            File.WriteAllText(Path.Combine(appDirB, "portable.flag"), string.Empty);
+
+            ushort portA = ReserveLoopbackPort();
+            ushort portB = ReserveLoopbackPort();
+
+            var pathsA = new DesktopPlatformPaths(appDirA);
+            var pathsB = new DesktopPlatformPaths(appDirB);
+
+            await using var hostA = new DesktopGatewayProcessHost(pathsA, serverExe, TimeSpan.FromSeconds(15));
+            await using var hostB = new DesktopGatewayProcessHost(pathsB, serverExe, TimeSpan.FromSeconds(15));
+
+            // Initialize both gateways and assign ephemeral loopback ports.
+            await hostA.InitAsync();
+            await hostB.InitAsync();
+            PatchPortInConfig(pathsA.Resolve().ConfigFile, portA);
+            PatchPortInConfig(pathsB.Resolve().ConfigFile, portB);
+
+            GatewayBootstrapResult bootA = await hostA.StartOrAttachAsync();
+            GatewayBootstrapResult bootB = await hostB.StartOrAttachAsync();
+            pidA = hostA.CurrentState.OwnedProcessId;
+            pidB = hostB.CurrentState.OwnedProcessId;
+
+            Assert.True(hostA.CurrentState.Running);
+            Assert.True(hostB.CurrentState.Running);
+            Assert.False(bootA.AttachedExternal);
+            Assert.False(bootB.AttachedExternal);
+            Assert.NotNull(pidA);
+            Assert.NotNull(pidB);
+
+            // 1. Connect via real local IPC transport (NamedPipe on Windows / UnixSocket on POSIX) to both gateways.
+            await using var clientA = new AcpSessionClient(new AcpSessionOptions
+            {
+                TransportFactory = () => CreateLocalIpc(pathsA.Resolve().DataDir),
+                AutoReconnect = false,
+                KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+            });
+            await using var clientB = new AcpSessionClient(new AcpSessionOptions
+            {
+                TransportFactory = () => CreateLocalIpc(pathsB.Resolve().DataDir),
+                AutoReconnect = false,
+                KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+            });
+
+            await clientA.ConnectAsync();
+            await clientB.ConnectAsync();
+            Assert.True(clientA.IsAuthenticated);
+            Assert.True(clientA.ServerInfo!.LocalOwner);
+
+            // 2. Core domain DTOs.
+            StatusDto status = await clientA.GetStatusAsync();
+            Assert.True(status.Running);
+
+            VersionDto version = await clientA.GetVersionAsync();
+            Assert.False(string.IsNullOrWhiteSpace(version.Version));
+
+            CapabilitiesDto caps = await clientA.GetCapabilitiesAsync();
+            Assert.NotNull(caps);
+
+            // 3. Accounts import (synthetic .google.com cookies + example.com email) + list + fingerprint update.
+            string syntheticStorageJson = """
+            {
+              "cookies": [
+                {"name": "SID", "value": "demo-sid-value", "domain": ".google.com", "path": "/", "secure": true, "httpOnly": false},
+                {"name": "SAPISID", "value": "demo-sapisid-value", "domain": ".google.com", "path": "/", "secure": true, "httpOnly": false}
+              ]
+            }
+            """;
+            using JsonDocument cookieDoc = JsonDocument.Parse(syntheticStorageJson);
+            await clientA.ImportAccountAsync(new AccountImportRequest
+            {
+                Input = cookieDoc.RootElement.Clone(),
+                Name = "Interop Test Account",
+            });
+
+            AccountsListResponse accountsA = await clientA.ListAccountsAsync();
+            Assert.Single(accountsA.Accounts);
+            string importedAccountId = accountsA.Accounts[0].Id;
+
+            FingerprintViewDto fp = await clientA.UpdateAccountFingerprintAsync(new FingerprintUpdateRequest
+            {
+                Id = importedAccountId,
+                Timezone = "America/Los_Angeles",
+                Locale = "en-US",
+                Backend = "spidermonkey",
+            });
+            Assert.Equal("America/Los_Angeles", fp.Timezone);
+            Assert.Equal("spidermonkey", fp.Backend);
+
+            // 4. Models catalog.
+            ModelCatalogDto catalog = await clientA.GetModelCatalogAsync();
+            Assert.NotNull(catalog.Models);
+
+            // 5. Keys list + create + revoke.
+            KeyListDto keysBefore = await clientA.ListKeysAsync();
+            Assert.NotNull(keysBefore.Keys);
+            KeyCreatedDto createdKey = await clientA.CreateKeyAsync("InteropKey");
+            Assert.False(string.IsNullOrWhiteSpace(createdKey.Id));
+            Assert.False(string.IsNullOrWhiteSpace(createdKey.Secret));
+            await clientA.RevokeKeyAsync(createdKey.Id);
+
+            // 6. Usage summary + requests (with from_ms, to_ms, cursor).
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            UsageSummaryDto usageSummary = await clientA.GetUsageSummaryAsync(new UsageSummaryQuery
+            {
+                FromMs = nowMs - 86_400_000L,
+                ToMs = nowMs + 60_000L,
+            });
+            Assert.NotNull(usageSummary.Totals);
+
+            RequestPageDto reqPage = await clientA.GetUsageRequestsAsync(new UsageRequestsQuery
+            {
+                FromMs = nowMs - 86_400_000L,
+                ToMs = nowMs + 60_000L,
+                Limit = 10,
+            });
+            Assert.NotNull(reqPage.Records);
+
+            // 7. Config get + patch (admin_http_enabled=false over IPC, then re-enable + strong admin_key for WSS).
+            ConfigViewDto cfgView = await clientA.GetConfigAsync();
+            Assert.Equal(portA, cfgView.Config.Port);
+
+            using JsonDocument disableHttpPatch = JsonDocument.Parse("{\"admin_http_enabled\":false}");
+            ConfigSavedDto disableSaved = await clientA.PatchConfigAsync(disableHttpPatch.RootElement.Clone());
+            Assert.True(disableSaved.Saved);
+            Assert.False(disableSaved.RestartRequired);
+
+            string strongKey = SecretKeyGenerator.GenerateAdminKey();
+            using JsonDocument enableWssPatch = JsonDocument.Parse(
+                $"{{\"admin_http_enabled\":true,\"admin_key\":\"{strongKey}\"}}");
+            ConfigSavedDto enableSaved = await clientA.PatchConfigAsync(enableWssPatch.RootElement.Clone());
+            Assert.True(enableSaved.Saved);
+
+            // 8. Real C# WebSocketAcpTransport + Nonce/Timestamp/HMAC-SHA256 challenge-response + 409 lockout guard!
+            await using var wsClient = new AcpSessionClient(new AcpSessionOptions
+            {
+                TransportFactory = () => new WebSocketAcpTransport(new Uri($"ws://127.0.0.1:{portA}/api/acp/v1")),
+                AdminKey = strongKey,
+                AutoReconnect = false,
+                KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+            });
+            await wsClient.ConnectAsync();
+            Assert.True(wsClient.IsAuthenticated);
+            Assert.False(wsClient.ServerInfo!.LocalOwner);
+
+            StatusDto wsStatus = await wsClient.GetStatusAsync();
+            Assert.True(wsStatus.Running);
+
+            AcpRpcException lockoutEx = await Assert.ThrowsAsync<AcpRpcException>(() =>
+                wsClient.PatchConfigAsync(disableHttpPatch.RootElement.Clone(), confirmRemoteLockout: null));
+            Assert.Equal(409, lockoutEx.Status);
+            Assert.Equal("remote_admin_lockout", lockoutEx.Code);
+
+            // 9. Diagnostics summary, queue snapshot, browser recycle.
+            DiagnosticsSummaryDto diag = await clientA.GetDiagnosticsSummaryAsync();
+            Assert.NotNull(diag);
+            Assert.NotNull(diag.Runtime);
+            Assert.NotNull(diag.Runtime.FpgenModel);
+            Assert.NotNull(diag.Runtime.Camoufox);
+            Assert.NotNull(diag.Runtime.Spidermonkey);
+
+            QueueSnapshotDto queueSnap = await clientA.GetQueueSnapshotAsync();
+            Assert.NotNull(queueSnap.Queued);
+
+            BrowserRecycleResponse recycle = await clientA.RecycleBrowserAsync(force: false);
+            Assert.False(recycle.Busy);
+
+            // 10. logs.tail streaming + CancelStream cleanly returns terminal RpcResponse.
+            await using (AcpStreamCall logStream = await clientA.TailLogsAsync(new LogsTailRequest { Source = string.Empty, Cursor = "0", Limit = 20 }))
+            {
+                using var tailCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+                try
+                {
+                    await foreach (ReadOnlyMemory<byte> _ in logStream.ReadChunksAsync(tailCts.Token))
+                    {
+                        tailCts.Cancel();
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected cancellation triggers CancelStream frame.
+                }
+
+                AcpRpcResponseEnvelope tailDone = await logStream.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(tailDone.Ok);
+            }
+
+            // 11. VaultSyncService in-memory encrypted sync from Gateway A -> Gateway B!
+            var syncService = new VaultSyncService();
+            VaultSyncResult syncResult = await syncService.SyncBetweenGatewaysAsync(clientA, clientB);
+            Assert.Equal(1, syncResult.AccountsExported);
+            Assert.Equal(1, syncResult.AccountsImported);
+
+            AccountsListResponse accountsB = await clientB.ListAccountsAsync();
+            Assert.Single(accountsB.Accounts);
+            Assert.Equal(importedAccountId, accountsB.Accounts[0].Id);
+            Assert.Equal(fp.Seed, accountsB.Accounts[0].Fingerprint!.Seed);
+            Assert.Equal("America/Los_Angeles", accountsB.Accounts[0].Fingerprint!.Timezone);
+            Assert.Equal("spidermonkey", accountsB.Accounts[0].Backend);
+
+            // Explicitly stop both owned hosts and verify processes exit cleanly.
+            await hostA.StopOwnedAsync();
+            await hostB.StopOwnedAsync();
+        }
+        finally
+        {
+            if (pidA.HasValue) AssertProcessExited(pidA.Value);
+            if (pidB.HasValue) AssertProcessExited(pidB.Value);
+
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static IAcpTransport CreateLocalIpc(string dataDir) =>
+        OperatingSystem.IsWindows()
+            ? new NamedPipeAcpTransport(dataDir, TimeSpan.FromSeconds(5))
+            : new UnixSocketAcpTransport(dataDir, TimeSpan.FromSeconds(5));
+
+    private static ushort ReserveLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private static void PatchPortInConfig(string configFile, ushort port)
+    {
+        string raw = File.ReadAllText(configFile);
+        using JsonDocument doc = JsonDocument.Parse(raw);
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+        {
+            writer.WriteStartObject();
+            foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name == "port")
+                {
+                    writer.WriteNumber("port", port);
+                }
+                else if (prop.Name == "bind")
+                {
+                    writer.WriteString("bind", "127.0.0.1");
+                }
+                else
+                {
+                    prop.WriteTo(writer);
+                }
+            }
+
+            writer.WriteEndObject();
+        }
+
+        File.WriteAllBytes(configFile, ms.ToArray());
+    }
+
+    private static void AssertProcessExited(int pid)
+    {
+        try
+        {
+            using Process p = Process.GetProcessById(pid);
+            Assert.True(p.HasExited, $"Owned gateway PID {pid} is still running after StopOwnedAsync.");
+        }
+        catch (ArgumentException)
+        {
+            // Process already gone — expected.
+        }
+    }
+}

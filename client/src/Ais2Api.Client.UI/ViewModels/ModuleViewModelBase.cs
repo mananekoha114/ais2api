@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Ais2Api.Acp.Client;
+using Ais2Api.Acp.Protocol;
+using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Vault;
+using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+
+namespace Ais2Api.Client.UI.ViewModels;
+
+/// <summary>
+/// Shared dependency container passed to all shell and module ViewModels.
+/// </summary>
+public sealed class UiAppContext
+{
+    public required MultiGatewayWorkspace Workspace { get; init; }
+    public required ICredentialVault CredentialVault { get; init; }
+    public required IPlatformPaths PlatformPaths { get; init; }
+    public required ISystemIntegration SystemIntegration { get; init; }
+    public required VaultSyncService VaultSync { get; init; }
+    public required IDialogService Dialogs { get; init; }
+    public required IFileTransferService Files { get; init; }
+    public required IThemeService Theme { get; init; }
+    public required INotificationService Notifications { get; init; }
+    public required IUiDispatcher Dispatcher { get; init; }
+    public IGatewayProcessHost? LocalGatewayHost { get; init; }
+
+    public AcpSessionClient? ActiveSession => Workspace.GetActiveGateway()?.Session;
+    public GatewayWorkspaceEntry? ActiveGateway => Workspace.GetActiveGateway();
+}
+
+/// <summary>
+/// Base class for all M3 module ViewModels with standardized busy/error handling and ACP error formatting.
+/// </summary>
+public abstract partial class ModuleViewModelBase : ObservableObject
+{
+    private readonly SemaphoreSlim _operationLock = new(1, 1);
+    private readonly AsyncLocal<int> _reentrancyDepth = new();
+
+    protected ModuleViewModelBase(UiAppContext context, NavigationModule module, string title)
+    {
+        Context = context ?? throw new ArgumentNullException(nameof(context));
+        Module = module;
+        Title = title;
+    }
+
+    public UiAppContext Context { get; }
+    public NavigationModule Module { get; }
+    public string Title { get; }
+
+    [ObservableProperty]
+    private bool _isBusy;
+
+    [ObservableProperty]
+    private string _errorMessage = string.Empty;
+
+    public Exception? LastException { get; private set; }
+
+    public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
+
+    partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
+
+    public virtual Task ActivateAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    public virtual Task DeactivateAsync() => Task.CompletedTask;
+
+    protected AcpSessionClient? GetConnectedSession()
+    {
+        AcpSessionClient? session = Context.ActiveSession;
+        return session is { State: AcpConnectionState.Connected } ? session : null;
+    }
+
+    protected async Task RunSafelyAsync(Func<Task> action, string? successTitle = null, string? successDetail = null)
+    {
+        bool isNested = _reentrancyDepth.Value > 0;
+        if (!isNested)
+        {
+            await _operationLock.WaitAsync().ConfigureAwait(false);
+        }
+
+        _reentrancyDepth.Value++;
+        if (!isNested)
+        {
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            LastException = null;
+        }
+
+        try
+        {
+            await action().ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(successTitle))
+            {
+                Context.Notifications.Notify(NotificationSeverity.Success, successTitle, successDetail ?? string.Empty);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Quietly ignore user cancellations.
+        }
+        catch (Exception ex)
+        {
+            LastException = ex;
+            string formatted = FormatException(ex);
+            ErrorMessage = formatted;
+            Context.Notifications.Notify(NotificationSeverity.Error, Title, formatted);
+        }
+        finally
+        {
+            _reentrancyDepth.Value--;
+            if (!isNested)
+            {
+                IsBusy = false;
+                _operationLock.Release();
+            }
+        }
+    }
+
+    protected static string FormatException(Exception ex) => ex switch
+    {
+        AcpRpcException rpc => GatewayFormatters.DescribeError(rpc.Status, rpc.Code, rpc.Message),
+        AcpAuthenticationException auth => GatewayFormatters.DescribeError(auth.Status, auth.Code, auth.Message),
+        AcpException acp => GatewayFormatters.DescribeError(acp.Status, acp.Code, acp.Message),
+        _ => ex.Message,
+    };
+}

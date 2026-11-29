@@ -61,6 +61,7 @@ class RuntimeArchiveTests(unittest.TestCase):
             'share/doc/ais2api/LICENSE': (ROOT / 'LICENSE').read_bytes(),
             'share/doc/ais2api/platforms.md': b'fixture',
             'share/doc/ais2api/NOTICE': b'fixture',
+            'share/doc/ais2api/SOURCE_OFFER.md': b'fixture',
             'share/doc/ais2api/THIRD_PARTY_NOTICES.md': b'fixture',
         }
         self.executables = {'bin/ais2api', 'start.sh'}
@@ -350,6 +351,21 @@ class RuntimeArchiveTests(unittest.TestCase):
         del self.files['bin/browser/bridge.js']
         with self.assertRaisesRegex(ValueError, 'missing_runtime_assets'):
             self.verify()
+
+    def test_missing_source_offer_is_rejected(self):
+        del self.files['share/doc/ais2api/SOURCE_OFFER.md']
+        with self.assertRaisesRegex(ValueError, 'missing_runtime_assets'):
+            self.verify(self.archive(metadata=False, windows=True), target='desktop')
+        with self.assertRaisesRegex(ValueError, 'missing_runtime_assets'):
+            self.verify()
+
+    def test_client_and_camoufox_license_trees_are_allowed(self):
+        self.files['share/doc/ais2api/licenses/client/Avalonia-LICENSE.txt'] = b'MIT License'
+        self.files['share/doc/ais2api/licenses/client/ANGLE-LICENSE.txt'] = b'BSD-3-Clause'
+        self.files['share/doc/ais2api/licenses/camoufox/SOURCE_AND_LICENSE.txt'] = b'MPL-2.0 source offer'
+        self.assertEqual(self.verify(self.archive(metadata=False, windows=True), target='desktop'), 0)
+        self.camoufox()
+        self.assertEqual(self.verify(self.dev_archive(), target='desktop', dev=True), 0)
 
     def test_unpinned_image_is_rejected(self):
         self.metadata['container_image'] = 'termux/termux-docker:aarch64'

@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Collections.ObjectModel;
+using System.Text.Json;
+using Ais2Api.Acp.Client;
+using Ais2Api.Acp.Models;
+using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace Ais2Api.Client.UI.ViewModels;
+
+public sealed record ModelRowViewModel(
+    string StrippedId,
+    string RawName,
+    string DisplayName,
+    string Source,
+    string InputLimitText,
+    string OutputLimitText,
+    string MethodsText);
+
+public sealed record ModelAliasRowViewModel(string Alias, string Target);
+
+/// <summary>
+/// Module 4: Model catalog, alias mappings, stripped ID copy, and zero-polling
+/// real-time model discovery via <c>operation.progress</c> push events.
+/// </summary>
+public sealed partial class ModelsViewModel : ModuleViewModelBase
+{
+    private readonly List<ModelRowViewModel> _allModels = [];
+
+    public ModelsViewModel(UiAppContext context)
+        : base(context, NavigationModule.Models, "模型目录")
+    {
+    }
+
+    public ObservableCollection<ModelRowViewModel> Models { get; } = [];
+    public ObservableCollection<ModelAliasRowViewModel> Aliases { get; } = [];
+
+    [ObservableProperty]
+    private string _searchQuery = string.Empty;
+
+    [ObservableProperty]
+    private string _catalogSourceText = "—";
+
+    [ObservableProperty]
+    private bool _isDiscovering;
+
+    [ObservableProperty]
+    private string _activeDiscoveryOperationId = string.Empty;
+
+    [ObservableProperty]
+    private string _discoveryStatusText = string.Empty;
+
+    partial void OnSearchQueryChanged(string value) => ApplyFilter();
+
+    public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
+
+    [RelayCommand]
+    public Task RefreshAsync() => RunSafelyAsync(async () =>
+    {
+        AcpSessionClient? session = GetConnectedSession();
+        if (session is null)
+        {
+            return;
+        }
+
+        ModelCatalogDto catalog = await session.GetModelCatalogAsync().ConfigureAwait(false);
+        ConfigViewDto? cfg = null;
+        try
+        {
+            cfg = await session.GetConfigAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Config aliases are supplemental; keep model catalog even if config fetch fails.
+        }
+
+        Context.Dispatcher.Post(() =>
+        {
+            ApplyCatalog(catalog);
+            Aliases.Clear();
+            if (cfg?.Config.ModelAliases is not null)
+            {
+                foreach ((string alias, string target) in cfg.Config.ModelAliases.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                {
+                    Aliases.Add(new ModelAliasRowViewModel(alias, target));
+                }
+            }
+        });
+    });
+
+    private void ApplyCatalog(ModelCatalogDto catalog)
+    {
+        _allModels.Clear();
+        foreach (ModelDto m in catalog.Models)
+        {
+            string rawName = m.Name ?? string.Empty;
+            string id = GatewayFormatters.ModelId(rawName);
+            _allModels.Add(new ModelRowViewModel(
+                id,
+                rawName,
+                string.IsNullOrEmpty(m.DisplayName) ? id : m.DisplayName,
+                m.Source ?? catalog.Source,
+                GatewayFormatters.FormatNumber(m.InputTokenLimit),
+                GatewayFormatters.FormatNumber(m.OutputTokenLimit),
+                m.SupportedGenerationMethods is { Count: > 0 } ? string.Join(", ", m.SupportedGenerationMethods) : "—"));
+        }
+
+        CatalogSourceText = $"来源：{catalog.Source} · 共 {GatewayFormatters.FormatNumber(_allModels.Count)} 个模型 · 更新于 {GatewayFormatters.FormatTimestamp(catalog.SavedAt)}";
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        string q = SearchQuery.Trim();
+        Models.Clear();
+        foreach (ModelRowViewModel item in _allModels)
+        {
+            if (!string.IsNullOrEmpty(q) &&
+                !item.StrippedId.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                !item.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            Models.Add(item);
+        }
+    }
+
+    [RelayCommand]
+    public async Task CopyModelIdAsync(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            return;
+        }
+
+        await Context.SystemIntegration.CopyTextAsync(modelId).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Info, "已复制模型 ID", modelId);
+    }
+
+    [RelayCommand]
+    public Task DiscoverModelsAsync() => RunSafelyAsync(async () =>
+    {
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        OperationDto op = await session.DiscoverModelsAsync().ConfigureAwait(false);
+        ActiveDiscoveryOperationId = op.OperationId;
+        IsDiscovering = op.Status == "queued";
+        DiscoveryStatusText = op.Status == "queued"
+            ? $"实时发现已启动（任务 {op.OperationId}，等待 ACP 事件推送…）"
+            : $"任务状态：{op.Status}";
+
+        if (op.Status == "done")
+        {
+            await RefreshAsync().ConfigureAwait(false);
+        }
+    });
+
+    /// <summary>
+    /// Handles <c>operation.progress</c> push events to complete discovery with zero HTTP polling.
+    /// </summary>
+    public void HandleOperationProgressEvent(AcpEventPushEnvelope envelope)
+    {
+        if (envelope.Data is null || envelope.Data.Value.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        JsonElement data = envelope.Data.Value;
+        string opId = data.TryGetProperty("operation_id", out JsonElement idEl) && idEl.ValueKind == JsonValueKind.String
+            ? idEl.GetString() ?? string.Empty
+            : string.Empty;
+
+        if (!string.IsNullOrEmpty(ActiveDiscoveryOperationId) &&
+            !string.IsNullOrEmpty(opId) &&
+            !string.Equals(opId, ActiveDiscoveryOperationId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        string status = data.TryGetProperty("status", out JsonElement stEl) && stEl.ValueKind == JsonValueKind.String
+            ? stEl.GetString() ?? string.Empty
+            : string.Empty;
+
+        Context.Dispatcher.Post(() =>
+        {
+            if (status == "done")
+            {
+                IsDiscovering = false;
+                DiscoveryStatusText = "实时模型发现已完成，正在刷新目录…";
+                ActiveDiscoveryOperationId = string.Empty;
+                _ = RefreshAsync();
+            }
+            else if (status == "failed")
+            {
+                IsDiscovering = false;
+                string err = data.TryGetProperty("error", out JsonElement errEl) ? errEl.GetRawText() : "发现失败";
+                DiscoveryStatusText = $"模型发现失败：{err}";
+                ActiveDiscoveryOperationId = string.Empty;
+            }
+            else if (!string.IsNullOrEmpty(status))
+            {
+                DiscoveryStatusText = $"发现进度：{status}";
+            }
+        });
+    }
+}

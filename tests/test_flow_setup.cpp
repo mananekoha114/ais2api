@@ -158,14 +158,14 @@ TEST_CASE("the runtime manifest pins the fpgen model", "[setup]") {
           model("a", url, std::string(64, 'A'), "a"), model("a", url, digest, "a/b"), json::object{}})
         CHECK_THROWS_AS(fpgen_model_pin(manifest), Error);
 }
-TEST_CASE("only a dev bundle embeds the pinned fpgen model", "[setup]") {
+TEST_CASE("AIS2API_EMBED_FPGEN controls embedding of the pinned fpgen model", "[setup]") {
     Directory d;
     Config config;
     config.data_dir = d.root;
     config.browser_backend = "camoufox";
     const auto pin = fpgen_model_pin();
     const auto model = doctor(config).at("fpgen_model").as_object();
-#ifdef AIS2API_DEV_BUNDLE
+#ifdef AIS2API_EMBED_FPGEN
     CHECK(fpgen_model_embedded(pin));
     REQUIRE_NOTHROW(load_fpgen_model(d.root, pin));
     CHECK(string_or(model, "source") == "embedded");

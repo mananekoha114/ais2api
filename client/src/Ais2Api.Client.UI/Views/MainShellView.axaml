@@ -1,0 +1,185 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             x:Class="Ais2Api.Client.UI.Views.MainShellView"
+             x:DataType="vm:MainShellViewModel">
+  <Grid>
+  <Border Padding="{Binding EffectiveShellPadding}">
+  <Grid RowDefinitions="Auto,*">
+    <!-- Top non-blocking notification banner -->
+    <Border Grid.Row="0"
+            IsVisible="{Binding HasNotification}"
+            Padding="12,8"
+            BorderThickness="0,0,0,1"
+            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+      <DockPanel LastChildFill="True">
+        <Button DockPanel.Dock="Right"
+                Content="关闭"
+                Command="{Binding DismissNotificationCommand}" />
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding NotificationTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding NotificationDetail}" Opacity="0.85" TextWrapping="Wrap" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Desktop wide layout (>= 720px): SplitView with left nav & local service bar -->
+    <SplitView Grid.Row="1"
+               IsVisible="{Binding IsDesktopMode}"
+               IsPaneOpen="True"
+               DisplayMode="Inline"
+               OpenPaneLength="236">
+      <SplitView.Pane>
+        <DockPanel Margin="10" LastChildFill="True">
+          <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
+            <TextBlock Text="ais2api 工作区" FontWeight="SemiBold" FontSize="15" />
+            <ComboBox ItemsSource="{Binding GatewayItems}"
+                      SelectedItem="{Binding SelectedGateway}"
+                      HorizontalAlignment="Stretch">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
+                  <TextBlock Text="{Binding DisplayLabel}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </StackPanel>
+
+          <Border DockPanel.Dock="Bottom"
+                  IsVisible="{Binding SupportsLocalGatewayHost}"
+                  Padding="8"
+                  Margin="0,10,0,0"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+            <StackPanel Spacing="6">
+              <TextBlock Text="{Binding LocalServiceStatusText}" FontSize="12" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button Content="启动" Command="{Binding StartLocalServiceCommand}" />
+                <Button Content="停止" Command="{Binding StopLocalServiceCommand}" />
+                <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <ListBox ItemsSource="{Binding NavigationItems}"
+                   SelectedItem="{Binding SelectedNavItem}"
+                   IsEnabled="{Binding !IsPasswordChangeLocked}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:NavigationItemViewModel">
+                <TextBlock Text="{Binding Label}" Padding="4,2" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </SplitView.Pane>
+
+      <ContentControl Content="{Binding CurrentPage}" Margin="16" />
+    </SplitView>
+
+    <!-- Narrow / mobile layout (< 720px): top gateway selector + content + bottom navigation -->
+    <DockPanel Grid.Row="1" IsVisible="{Binding IsNarrowMode}" LastChildFill="True">
+      <Border DockPanel.Dock="Top"
+              Padding="10,8"
+              BorderThickness="0,0,0,1"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <DockPanel LastChildFill="True">
+          <Button DockPanel.Dock="Right"
+                  Content="工作区"
+                  Command="{Binding NavigateToCommand}"
+                  CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}"
+                  Margin="8,0,0,0" />
+          <ComboBox ItemsSource="{Binding GatewayItems}"
+                    SelectedItem="{Binding SelectedGateway}"
+                    HorizontalAlignment="Stretch">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
+                <TextBlock Text="{Binding DisplayLabel}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </DockPanel>
+      </Border>
+
+      <Border DockPanel.Dock="Top"
+              IsVisible="{Binding SupportsLocalGatewayHost}"
+              Padding="10,6"
+              BorderThickness="0,0,0,1"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <DockPanel LastChildFill="True">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" Margin="8,0,0,0">
+            <Button Content="启动" Command="{Binding StartLocalServiceCommand}" Padding="8,4" />
+            <Button Content="停止" Command="{Binding StopLocalServiceCommand}" Padding="8,4" />
+            <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" Padding="8,4" />
+          </StackPanel>
+          <TextBlock Text="{Binding LocalServiceStatusText}"
+                     FontSize="12"
+                     VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" />
+        </DockPanel>
+      </Border>
+
+      <Border DockPanel.Dock="Bottom"
+              Padding="6"
+              BorderThickness="0,1,0,0"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+          <ItemsControl ItemsSource="{Binding NavigationItems}"
+                        IsEnabled="{Binding !IsPasswordChangeLocked}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:NavigationItemViewModel">
+                <Button Content="{Binding Label}"
+                        Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                        CommandParameter="{Binding Module}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Border>
+
+      <ContentControl Content="{Binding CurrentPage}" Margin="12" />
+    </DockPanel>
+  </Grid>
+  </Border>
+
+  <!-- Top-most reflection-free in-shell modal dialog overlay (used under ISingleViewApplicationLifetime) -->
+  <Border IsVisible="{Binding IsModalOpen}"
+          Background="#80000000"
+          Padding="{Binding EffectiveShellPadding}">
+    <Border MaxWidth="480"
+            Margin="16"
+            Padding="18"
+            CornerRadius="8"
+            BorderThickness="1"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Background="{DynamicResource SystemRegionBrush}"
+            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+      <StackPanel Spacing="12">
+        <TextBlock Text="{Binding ModalTitle}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
+          <TextBlock Text="{Binding ModalMessage}" TextWrapping="Wrap" />
+        </ScrollViewer>
+        <TextBox IsVisible="{Binding IsModalPromptVisible}"
+                 Watermark="{Binding ModalPromptPlaceholder}"
+                 Text="{Binding ModalPromptText}"
+                 PasswordChar="{Binding ModalPasswordChar}" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+          <Button Content="{Binding ModalCancelText}"
+                  IsVisible="{Binding IsModalCancelVisible}"
+                  Command="{Binding CancelModalCommand}"
+                  MinWidth="84" />
+          <Button Content="{Binding ModalConfirmText}"
+                  Command="{Binding ConfirmModalCommand}"
+                  MinWidth="84" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Border>
+  </Grid>
+</UserControl>

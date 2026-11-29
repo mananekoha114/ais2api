@@ -4,7 +4,7 @@
 
 ## 1. 获取程序
 
-发布的版本在 [GitHub Releases](https://github.com/mananekoha114/ais2api/releases) 下载，每个运行包都附带 `.sha256`。GitHub Actions 每次构建也会生成运行包（保留 28 天）：
+发布的版本在 [GitHub Releases](https://github.com/mananekoha114/ais2api/releases) 下载，每个运行包都附带 `.sha256`。如果希望使用带图形界面、开箱即用内置双引擎的桌面端或 Android 一体机 APK，请直接阅读 [跨平台客户端](client.md)。GitHub Actions 每次构建也会生成独立命令行运行包（保留 28 天）：
 
 | 平台 | 运行包 | 一键启动脚本 |
 |---|---|---|
@@ -156,6 +156,7 @@ Docker 的升级见 [Docker 部署](docker.md#升级)。
 
 ## 下一步
 
+- [跨平台客户端](client.md)：Windows / Linux / Android / macOS 图形客户端与 `.ais2vault` 同步。
 - [客户端接入](clients.md)：配置各类客户端、使用搜索模型。
 - [配置参考](configuration.md)：代理、局域网访问、低内存模式等。
 - [故障排查](troubleshooting.md)：常见错误与处理方法。

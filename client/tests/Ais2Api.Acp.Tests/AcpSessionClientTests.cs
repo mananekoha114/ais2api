@@ -1,0 +1,564 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.IO.Pipelines;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Ais2Api.Acp.Client;
+using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
+using Ais2Api.Acp.Serialization;
+using Ais2Api.Acp.Transports;
+using Xunit;
+
+namespace Ais2Api.Acp.Tests;
+
+public sealed class AcpSessionClientTests
+{
+    [Fact]
+    public async Task LocalIpcHandshake_ConcurrentOutOfOrderRpc_AndPingPong()
+    {
+        (DuplexPipeAcpTransport clientTransport, DuplexPipeAcpTransport serverTransport) =
+            DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverTransport.ConnectAsync();
+
+        var receivedStreamIds = new ConcurrentBag<uint>();
+        var serverDone = Task.Run(async () =>
+        {
+            // 1. Hello -> HelloAck (IPC passwordless)
+            AcpFrame? hello = await serverTransport.ReadFrameAsync();
+            Assert.NotNull(hello);
+            Assert.Equal(AcpFrameType.Hello, hello.Value.Type);
+            Assert.Equal(0u, hello.Value.StreamId);
+
+            await SendJsonAsync(
+                serverTransport,
+                AcpFrameType.HelloAck,
+                0,
+                new AcpHelloAckPayload
+                {
+                    Version = 2,
+                    ServerVersion = "0.2.0",
+                    Transport = "ipc",
+                    AuthRequired = false,
+                    Authenticated = true,
+                    LocalOwner = true,
+                    Capabilities = ["domain", "events", "logs.tail", "queue", "vault", "browser.recycle", "zero_http_admin"],
+                },
+                AcpJsonContext.Default.AcpHelloAckPayload);
+
+            // 2. Read 3 concurrent RPC requests and answer in reverse order (5, 3, 1)!
+            var requests = new List<(uint StreamId, AcpRpcRequestEnvelope Envelope)>();
+            for (int i = 0; i < 3; i++)
+            {
+                AcpFrame? frame = await serverTransport.ReadFrameAsync();
+                Assert.NotNull(frame);
+                Assert.Equal(AcpFrameType.RpcRequest, frame.Value.Type);
+                Assert.True((frame.Value.StreamId & 1u) == 1u);
+                receivedStreamIds.Add(frame.Value.StreamId);
+                AcpRpcRequestEnvelope env = JsonSerializer.Deserialize(
+                    frame.Value.Payload.Span,
+                    AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+                requests.Add((frame.Value.StreamId, env));
+            }
+
+            requests.Reverse();
+            foreach ((uint streamId, AcpRpcRequestEnvelope env) in requests)
+            {
+                JsonElement data = JsonSerializer.SerializeToElement(
+                    new VersionDto { Version = $"resp-{env.Method}-{streamId}" },
+                    AcpJsonContext.Default.VersionDto);
+                await SendJsonAsync(
+                    serverTransport,
+                    AcpFrameType.RpcResponse,
+                    streamId,
+                    new AcpRpcResponseEnvelope { Ok = true, Data = data },
+                    AcpJsonContext.Default.AcpRpcResponseEnvelope);
+            }
+
+            // 3. Handle explicit Ping -> echo Pong
+            AcpFrame? ping = await serverTransport.ReadFrameAsync();
+            Assert.NotNull(ping);
+            Assert.Equal(AcpFrameType.Ping, ping.Value.Type);
+            await serverTransport.WriteFrameAsync(new AcpFrame(AcpFrameType.Pong, 0, ping.Value.Payload));
+
+            // 4. Server-initiated Ping -> verify client echoes Pong
+            byte[] serverPingBody = "srv-ping"u8.ToArray();
+            await serverTransport.WriteFrameAsync(new AcpFrame(AcpFrameType.Ping, 0, serverPingBody));
+            AcpFrame? clientPong = await serverTransport.ReadFrameAsync();
+            Assert.NotNull(clientPong);
+            Assert.Equal(AcpFrameType.Pong, clientPong.Value.Type);
+            Assert.Equal(serverPingBody, clientPong.Value.Payload.ToArray());
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientTransport,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        await client.ConnectAsync();
+        Assert.Equal(AcpConnectionState.Connected, client.State);
+        Assert.True(client.IsAuthenticated);
+        Assert.True(client.ServerInfo!.LocalOwner);
+
+        Task<VersionDto> t1 = client.CallAsync("m1", AcpJsonContext.Default.VersionDto);
+        Task<VersionDto> t2 = client.CallAsync("m2", AcpJsonContext.Default.VersionDto);
+        Task<VersionDto> t3 = client.CallAsync("m3", AcpJsonContext.Default.VersionDto);
+        VersionDto[] results = await Task.WhenAll(t1, t2, t3);
+
+        Assert.StartsWith("resp-m1-", results[0].Version);
+        Assert.StartsWith("resp-m2-", results[1].Version);
+        Assert.StartsWith("resp-m3-", results[2].Version);
+        Assert.Equal(3, receivedStreamIds.Distinct().Count());
+        Assert.All(receivedStreamIds, id => Assert.True((id & 1u) == 1u));
+
+        TimeSpan rtt = await client.PingAsync();
+        Assert.True(rtt >= TimeSpan.Zero);
+
+        await serverDone.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task RemoteWssHandshake_VerifiesHmacChallengeAndRejectsInvalidKey()
+    {
+        const string expectedKey = "StrongRemoteAdminKey!2026";
+        const string serverNonce = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const long serverTime = 1764345600L;
+
+        // 1. Valid key succeeds and surfaces password_change_required.
+        (DuplexPipeAcpTransport c1, DuplexPipeAcpTransport s1) = DuplexPipeAcpTransport.CreatePair("ws");
+        await s1.ConnectAsync();
+        Task srv1 = RunAuthServerAsync(s1, expectedKey, serverNonce, serverTime, passwordChangeRequired: true);
+
+        await using (var client1 = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => c1,
+            AdminKey = expectedKey,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        }))
+        {
+            await client1.ConnectAsync();
+            Assert.True(client1.IsAuthenticated);
+            Assert.True(client1.PasswordChangeRequired);
+            await srv1.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        // 2. Wrong key fails with AcpAuthenticationException.
+        (DuplexPipeAcpTransport c2, DuplexPipeAcpTransport s2) = DuplexPipeAcpTransport.CreatePair("ws");
+        await s2.ConnectAsync();
+        Task srv2 = RunAuthServerAsync(s2, expectedKey, serverNonce, serverTime, passwordChangeRequired: false);
+
+        await using var client2 = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => c2,
+            AdminKey = "wrong-password-123",
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        AcpAuthenticationException ex = await Assert.ThrowsAsync<AcpAuthenticationException>(() => client2.ConnectAsync());
+        Assert.Equal(401, ex.Status);
+        Assert.Equal("acp_auth_failed", ex.Code);
+        await srv2.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task StreamChunk_AndCancelStream_TransmitsCancelFrameWithMatchingStreamId()
+    {
+        (DuplexPipeAcpTransport clientTransport, DuplexPipeAcpTransport serverTransport) =
+            DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverTransport.ConnectAsync();
+
+        uint observedCancelStreamId = 0;
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverTransport);
+
+            AcpFrame? req = await serverTransport.ReadFrameAsync();
+            Assert.NotNull(req);
+            uint sid = req.Value.StreamId;
+
+            await serverTransport.WriteFrameAsync(new AcpFrame(AcpFrameType.StreamChunk, sid, "{\"line\":1}"u8.ToArray()));
+            await serverTransport.WriteFrameAsync(new AcpFrame(AcpFrameType.StreamChunk, sid, "{\"line\":2}"u8.ToArray()));
+
+            AcpFrame? cancel = await serverTransport.ReadFrameAsync();
+            Assert.NotNull(cancel);
+            Assert.Equal(AcpFrameType.CancelStream, cancel.Value.Type);
+            observedCancelStreamId = cancel.Value.StreamId;
+            Assert.Equal(sid, observedCancelStreamId);
+
+            JsonElement data = JsonSerializer.SerializeToElement(
+                new AcpCancelStreamResult { Cancelled = true },
+                AcpJsonContext.Default.AcpCancelStreamResult);
+            await SendJsonAsync(
+                serverTransport,
+                AcpFrameType.RpcResponse,
+                sid,
+                new AcpRpcResponseEnvelope { Ok = true, Data = data },
+                AcpJsonContext.Default.AcpRpcResponseEnvelope);
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientTransport,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+        await client.ConnectAsync();
+
+        await using AcpStreamCall stream = await client.TailLogsAsync(new LogsTailRequest { Source = "journal" });
+        using var cts = new CancellationTokenSource();
+        var chunks = new List<string>();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (ReadOnlyMemory<byte> chunk in stream.ReadChunksAsync(cts.Token))
+            {
+                chunks.Add(Encoding.UTF8.GetString(chunk.Span));
+                if (chunks.Count == 2)
+                {
+                    cts.Cancel();
+                }
+            }
+        });
+
+        AcpRpcResponseEnvelope finalResponse = await stream.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(["{\"line\":1}", "{\"line\":2}"], chunks);
+        Assert.Equal(stream.StreamId, observedCancelStreamId);
+        Assert.True(finalResponse.Ok);
+        Assert.True(finalResponse.Data!.Value.GetProperty("cancelled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AutoReconnect_RestoresSubscribedEventTopicsAndDeliversEventPush()
+    {
+        int connectionAttempt = 0;
+        var reconnectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var eventReceivedTcs = new TaskCompletionSource<AcpEventPushEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<string>? resubscribedTopics = null;
+
+        DuplexPipeAcpTransport? firstServer = null;
+        var secondServerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        IAcpTransport Factory()
+        {
+            int attempt = Interlocked.Increment(ref connectionAttempt);
+            (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+            serverT.ConnectAsync().GetAwaiter().GetResult();
+
+            if (attempt == 1)
+            {
+                firstServer = serverT;
+                _ = Task.Run(async () =>
+                {
+                    await CompleteIpcHandshakeAsync(serverT);
+                    AcpFrame? subReq = await serverT.ReadFrameAsync();
+                    JsonElement data = JsonSerializer.SerializeToElement(
+                        new EventsSubscriptionResponse { Subscribed = [AcpTopics.RequestLive, AcpTopics.AccountState] },
+                        AcpJsonContext.Default.EventsSubscriptionResponse);
+                    await SendJsonAsync(
+                        serverT,
+                        AcpFrameType.RpcResponse,
+                        subReq!.Value.StreamId,
+                        new AcpRpcResponseEnvelope { Ok = true, Data = data },
+                        AcpJsonContext.Default.AcpRpcResponseEnvelope);
+                });
+            }
+            else if (attempt == 2)
+            {
+                // Simulate transient failure on first reconnect attempt so backoff advances!
+                serverT.CloseAsync().GetAwaiter().GetResult();
+            }
+            else
+            {
+                _ = Task.Run(async () =>
+                {
+                    await CompleteIpcHandshakeAsync(serverT);
+                    AcpFrame? subReq = await serverT.ReadFrameAsync();
+                    AcpRpcRequestEnvelope env = JsonSerializer.Deserialize(
+                        subReq!.Value.Payload.Span,
+                        AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+                    EventsSubscriptionRequest sub = env.Params!.Value.Deserialize(
+                        AcpJsonContext.Default.EventsSubscriptionRequest)!;
+                    resubscribedTopics = sub.Topics;
+
+                    JsonElement data = JsonSerializer.SerializeToElement(
+                        new EventsSubscriptionResponse { Subscribed = sub.Topics },
+                        AcpJsonContext.Default.EventsSubscriptionResponse);
+                    await SendJsonAsync(
+                        serverT,
+                        AcpFrameType.RpcResponse,
+                        subReq.Value.StreamId,
+                        new AcpRpcResponseEnvelope { Ok = true, Data = data },
+                        AcpJsonContext.Default.AcpRpcResponseEnvelope);
+
+                    // Push a live event after re-subscription.
+                    await SendJsonAsync(
+                        serverT,
+                        AcpFrameType.EventPush,
+                        0,
+                        new AcpEventPushEnvelope
+                        {
+                            Topic = AcpTopics.RequestLive,
+                            Seq = 99,
+                            TimestampMs = 1764345600123,
+                            Data = JsonDocument.Parse("{\"request_id\":\"live-99\"}").RootElement.Clone(),
+                        },
+                        AcpJsonContext.Default.AcpEventPushEnvelope);
+                    secondServerReady.TrySetResult();
+                });
+            }
+
+            return clientT;
+        }
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = Factory,
+            AutoReconnect = true,
+            ReconnectDelays = [TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(30)],
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        client.Reconnected += () => reconnectedTcs.TrySetResult();
+        using IDisposable sub = client.OnEvent(AcpTopics.RequestLive, evt => eventReceivedTcs.TrySetResult(evt));
+
+        await client.ConnectAsync();
+        EventsSubscriptionResponse initialSub = await client.SubscribeEventsAsync([AcpTopics.RequestLive, AcpTopics.AccountState]);
+        Assert.Equal(2, initialSub.Subscribed.Count);
+
+        // Drop first server connection to trigger auto-reconnect.
+        await firstServer!.CloseAsync();
+
+        await reconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await secondServerReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        AcpEventPushEnvelope received = await eventReceivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(connectionAttempt >= 3);
+        Assert.NotNull(resubscribedTopics);
+        Assert.Contains(AcpTopics.RequestLive, resubscribedTopics);
+        Assert.Contains(AcpTopics.AccountState, resubscribedTopics);
+        Assert.Equal(99, received.Seq);
+        Assert.Equal("live-99", received.Data!.Value.GetProperty("request_id").GetString());
+    }
+
+    [Fact]
+    public async Task RealOsIpcLoopback_NamedPipeOrUnixSocket_CompletesHandshakeAndRpc()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string pipeName = $"ais2api-acp-test-{Guid.NewGuid():N}";
+            string fullEndpoint = $@"\\.\pipe\{pipeName}";
+
+            await using var serverPipe = new NamedPipeServerStream(
+                pipeName,
+                PipeDirection.InOut,
+                1,
+                PipeTransmissionMode.Byte,
+                System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+
+            Task serverTask = Task.Run(async () =>
+            {
+                await serverPipe.WaitForConnectionAsync();
+                PipeReader reader = PipeReader.Create(serverPipe, new StreamPipeReaderOptions(leaveOpen: true));
+                PipeWriter writer = PipeWriter.Create(serverPipe, new StreamPipeWriterOptions(leaveOpen: true));
+                await using var srvTransport = new DuplexPipeAcpTransport(reader, writer, "ipc");
+                await srvTransport.ConnectAsync();
+                await CompleteIpcHandshakeAsync(srvTransport);
+
+                AcpFrame? req = await srvTransport.ReadFrameAsync();
+                JsonElement data = JsonSerializer.SerializeToElement(
+                    new StatusDto { Running = true, Ready = true, Version = "0.2.0" },
+                    AcpJsonContext.Default.StatusDto);
+                await SendJsonAsync(
+                    srvTransport,
+                    AcpFrameType.RpcResponse,
+                    req!.Value.StreamId,
+                    new AcpRpcResponseEnvelope { Ok = true, Data = data },
+                    AcpJsonContext.Default.AcpRpcResponseEnvelope);
+            });
+
+            await using var client = new AcpSessionClient(new AcpSessionOptions
+            {
+                TransportFactory = () => new NamedPipeAcpTransport(string.Empty, TimeSpan.FromSeconds(5), fullEndpoint),
+                AutoReconnect = false,
+                KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+            });
+
+            await client.ConnectAsync();
+            StatusDto status = await client.GetStatusAsync();
+            Assert.True(status.Running);
+            Assert.Equal("0.2.0", status.Version);
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        else
+        {
+            string sockPath = Path.Combine(Path.GetTempPath(), $"ais2api-acp-{Guid.NewGuid():N}.sock");
+            try
+            {
+                using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                listener.Bind(new UnixDomainSocketEndPoint(sockPath));
+                listener.Listen(1);
+
+                Task serverTask = Task.Run(async () =>
+                {
+                    using Socket accepted = await listener.AcceptAsync();
+                    await using var stream = new NetworkStream(accepted, ownsSocket: false);
+                    PipeReader reader = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true));
+                    PipeWriter writer = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
+                    await using var srvTransport = new DuplexPipeAcpTransport(reader, writer, "ipc");
+                    await srvTransport.ConnectAsync();
+                    await CompleteIpcHandshakeAsync(srvTransport);
+
+                    AcpFrame? req = await srvTransport.ReadFrameAsync();
+                    JsonElement data = JsonSerializer.SerializeToElement(
+                        new StatusDto { Running = true, Ready = true, Version = "0.2.0" },
+                        AcpJsonContext.Default.StatusDto);
+                    await SendJsonAsync(
+                        srvTransport,
+                        AcpFrameType.RpcResponse,
+                        req!.Value.StreamId,
+                        new AcpRpcResponseEnvelope { Ok = true, Data = data },
+                        AcpJsonContext.Default.AcpRpcResponseEnvelope);
+                });
+
+                await using var client = new AcpSessionClient(new AcpSessionOptions
+                {
+                    TransportFactory = () => new UnixSocketAcpTransport(string.Empty, TimeSpan.FromSeconds(5), sockPath),
+                    AutoReconnect = false,
+                    KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+                });
+
+                await client.ConnectAsync();
+                StatusDto status = await client.GetStatusAsync();
+                Assert.True(status.Running);
+                await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                if (File.Exists(sockPath))
+                {
+                    File.Delete(sockPath);
+                }
+            }
+        }
+    }
+
+    private static async Task CompleteIpcHandshakeAsync(IAcpTransport server)
+    {
+        AcpFrame? hello = await server.ReadFrameAsync();
+        Assert.NotNull(hello);
+        Assert.Equal(AcpFrameType.Hello, hello.Value.Type);
+
+        await SendJsonAsync(
+            server,
+            AcpFrameType.HelloAck,
+            0,
+            new AcpHelloAckPayload
+            {
+                Version = 2,
+                ServerVersion = "0.2.0",
+                Transport = "ipc",
+                AuthRequired = false,
+                Authenticated = true,
+                LocalOwner = true,
+                Capabilities = ["domain", "events", "logs.tail", "queue", "vault", "browser.recycle"],
+            },
+            AcpJsonContext.Default.AcpHelloAckPayload);
+    }
+
+    private static async Task RunAuthServerAsync(
+        IAcpTransport server,
+        string expectedAdminKey,
+        string serverNonce,
+        long serverTime,
+        bool passwordChangeRequired)
+    {
+        AcpFrame? helloFrame = await server.ReadFrameAsync();
+        AcpHelloPayload hello = JsonSerializer.Deserialize(
+            helloFrame!.Value.Payload.Span,
+            AcpJsonContext.Default.AcpHelloPayload)!;
+
+        await SendJsonAsync(
+            server,
+            AcpFrameType.HelloAck,
+            0,
+            new AcpHelloAckPayload
+            {
+                Version = 2,
+                ServerVersion = "0.2.0",
+                Transport = "ws",
+                AuthRequired = true,
+                Authenticated = false,
+                LocalOwner = false,
+                ServerNonce = serverNonce,
+                ServerTime = serverTime,
+                PasswordChangeRequired = passwordChangeRequired,
+                Capabilities = ["domain", "events", "logs.tail", "queue", "vault", "browser.recycle"],
+            },
+            AcpJsonContext.Default.AcpHelloAckPayload);
+
+        AcpFrame? authFrame = await server.ReadFrameAsync();
+        AcpAuthPayload auth = JsonSerializer.Deserialize(
+            authFrame!.Value.Payload.Span,
+            AcpJsonContext.Default.AcpAuthPayload)!;
+
+        bool valid = AcpHmacAuth.VerifyHmacHex(expectedAdminKey, serverNonce, serverTime, hello.ClientNonce, auth.Hmac);
+        if (valid)
+        {
+            await SendJsonAsync(
+                server,
+                AcpFrameType.AuthAck,
+                0,
+                new AcpAuthAckPayload
+                {
+                    Ok = true,
+                    Authenticated = true,
+                    PasswordChangeRequired = passwordChangeRequired,
+                },
+                AcpJsonContext.Default.AcpAuthAckPayload);
+        }
+        else
+        {
+            await SendJsonAsync(
+                server,
+                AcpFrameType.AuthAck,
+                0,
+                new AcpAuthAckPayload
+                {
+                    Ok = false,
+                    Authenticated = false,
+                    Error = new AcpErrorPayload
+                    {
+                        Status = 401,
+                        Code = "acp_auth_failed",
+                        Message = "Invalid HMAC digest.",
+                    },
+                },
+                AcpJsonContext.Default.AcpAuthAckPayload);
+            await server.CloseAsync();
+        }
+    }
+
+    private static ValueTask SendJsonAsync<T>(
+        IAcpTransport transport,
+        AcpFrameType type,
+        uint streamId,
+        T value,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+        return transport.WriteFrameAsync(new AcpFrame(type, streamId, bytes));
+    }
+}

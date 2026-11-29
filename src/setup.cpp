@@ -52,6 +52,8 @@ Curl curl_handle() {
     curl_easy_setopt(c.get(), CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(c.get(), CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(c.get(), CURLOPT_USERAGENT, "ais2api/0.1");
+    if (auto env_ca = download_detail::resolve_env_ca_bundle(); !env_ca.empty())
+        curl_easy_setopt(c.get(), CURLOPT_CAINFO, env_ca.c_str());
     return c;
 }
 std::string platform() {
@@ -61,14 +63,21 @@ std::string platform() {
     if (std::getenv("PREFIX") &&
         std::string(std::getenv("PREFIX")).find("com.termux") != std::string::npos)
         return "termux-arm64";
+#ifdef __ANDROID__
+    return "android-arm64";
+#else
     // Ubuntu or Debian on ARM64, such as the arm64 Docker image.
     return "linux-arm64";
+#endif
 #elif defined(__x86_64__)
     return "linux-x64";
 #else
     throw Error(400, "unsupported_platform", "Unsupported automatic setup architecture");
 #endif
 }
+#ifdef AIS2API_EMBED_FPGEN
+#include "runtime_manifest.inc"
+#endif
 json::object manifest() {
     std::vector<fs::path> paths{executable_path().parent_path() / "runtime-manifest.json"};
 #ifdef AIS2API_SOURCE_DIR
@@ -81,7 +90,16 @@ json::object manifest() {
                 throw Error(400, "invalid_manifest", "Unsupported runtime manifest");
             return v.as_object();
         }
+#ifdef AIS2API_EMBED_FPGEN
+    auto embedded = json::parse(std::string_view(
+        reinterpret_cast<const char *>(embedded_runtime_manifest_bytes),
+        sizeof(embedded_runtime_manifest_bytes)));
+    if (!embedded.is_object() || embedded.as_object().at("version") != 1)
+        throw Error(400, "invalid_manifest", "Unsupported runtime manifest");
+    return embedded.as_object();
+#else
     throw Error(400, "manifest_missing", "runtime-manifest.json is missing");
+#endif
 }
 std::string sh_quote(std::string_view s) {
     std::string out = "'";
@@ -394,7 +412,7 @@ void install_fpgen_model(const fs::path &archive, const fs::path &directory, con
     }
 }
 namespace {
-#ifdef AIS2API_DEV_BUNDLE
+#ifdef AIS2API_EMBED_FPGEN
 struct EmbeddedModelFile {
     std::string_view name;
     const unsigned char *data;
@@ -405,7 +423,7 @@ struct EmbeddedModelFile {
 #endif
 // The embedded model's files when they are the pin's.
 std::optional<std::map<std::string, std::string_view>> embedded_model(const FpgenModelPin &pin) {
-#ifdef AIS2API_DEV_BUNDLE
+#ifdef AIS2API_EMBED_FPGEN
     if (embedded_fpgen_tag != pin.tag || std::size(embedded_fpgen_files) != pin.file_sha256.size()) return std::nullopt;
     std::map<std::string, std::string_view> files;
     for (const auto &file : embedded_fpgen_files) {

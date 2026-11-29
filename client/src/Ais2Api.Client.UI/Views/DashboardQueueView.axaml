@@ -1,0 +1,130 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             x:Class="Ais2Api.Client.UI.Views.DashboardQueueView"
+             x:DataType="vm:DashboardQueueViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="16">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+          <Button Content="刷新" Command="{Binding RefreshCommand}" />
+          <Button Content="探测全账号" Command="{Binding ProbeAllAccountsCommand}" />
+          <Button Content="重载配置" Command="{Binding ReloadConfigCommand}" />
+        </StackPanel>
+        <TextBlock Text="服务概览与实时活动队列" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+
+      <!-- Status metrics -->
+      <WrapPanel Orientation="Horizontal">
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="服务状态" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding ServiceStateText}" FontSize="16" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="版本 / 运行时长" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding VersionText}" FontSize="15" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding UptimeText}" FontSize="12" />
+          </StackPanel>
+        </Border>
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="当前执行账号" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding ActiveAccountText}" FontSize="15" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+          <StackPanel Spacing="4">
+            <TextBlock Text="排队 / 连接 / 日志" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{Binding QueuedCountText}" FontSize="15" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding LoggingHealthText}" FontSize="12" />
+          </StackPanel>
+        </Border>
+      </WrapPanel>
+
+      <Border Padding="12" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="4">
+          <TextBlock Text="内置运行引擎状态" FontSize="12" Opacity="0.75" />
+          <TextBlock Text="{Binding RuntimeEnginesSummaryText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- ACP Exclusive Live Active Queue Panel -->
+      <Border Padding="14" BorderThickness="1" CornerRadius="4"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <StackPanel Spacing="10">
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+              <Button Content="取消当前请求"
+                      Command="{Binding CancelActiveRequestCommand}"
+                      IsEnabled="{Binding HasActiveRequest}" />
+              <Button Content="排空等待队列"
+                      Command="{Binding DrainWaitingQueueCommand}" />
+            </StackPanel>
+            <TextBlock Text="实时活动队列（ACP v2 独占）" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </DockPanel>
+
+          <TextBlock Text="{Binding ActiveRequestSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding ActiveRequestMetrics}" IsVisible="{Binding HasActiveRequest}" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+
+          <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+            <StackPanel>
+              <Grid ColumnDefinitions="*,140,*,90,90" Margin="8,6">
+                <TextBlock Grid.Column="0" Text="请求 ID" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="接口" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="2" Text="模型" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="3" Text="等待" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="4" Text="操作" FontWeight="SemiBold" />
+              </Grid>
+              <ListBox ItemsSource="{Binding WaitingRequests}" MinHeight="100">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
+                    <Grid ColumnDefinitions="*,140,*,90,90">
+                      <TextBlock Grid.Column="0" Text="{Binding RequestId}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding EndpointLabel}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="{Binding Model}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="3" Text="{Binding WaitDisplay}" VerticalAlignment="Center" />
+                      <Button Grid.Column="4" Content="取消"
+                              Command="{Binding $parent[UserControl].((vm:DashboardQueueViewModel)DataContext).CancelRequestCommand}"
+                              CommandParameter="{Binding RequestId}" />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- First-run local setup wizard -->
+      <Expander Header="本机首次环境准备向导（init / setup）"
+                IsVisible="{Binding HasLocalGatewayHost}"
+                IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
+        <StackPanel Spacing="8" Margin="0,8,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ComboBox Width="180"
+                      ItemsSource="{Binding SetupBackendOptions}"
+                      SelectedItem="{Binding SetupBackend}" />
+            <Button Content="执行本机环境初始化" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}" />
+          </StackPanel>
+          <ListBox ItemsSource="{Binding SetupProgressLines}" MaxHeight="160">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <TextBlock Text="{Binding}" FontSize="12" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

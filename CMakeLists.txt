@@ -58,6 +58,7 @@ option(AIS2API_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer"
 # A developer bundle (scripts/build-dev.ps1) embeds the fpgen model and may
 # carry Camoufox. Release archives never come from one.
 option(AIS2API_DEV_BUNDLE "Build a developer bundle instead of a release build" OFF)
+option(AIS2API_EMBED_FPGEN "Embed the fpgen model and runtime manifest into the binary" ${AIS2API_DEV_BUNDLE})
 include(CTest)
 find_package(Boost CONFIG REQUIRED COMPONENTS json)
 find_package(OpenSSL REQUIRED)
@@ -107,6 +108,12 @@ if(MSVC)
 else()
   target_compile_options(ais2api_common PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+if(ANDROID AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Android NDK r27 (LLVM 18 libc++) gates C++20 <stop_token> and std::jthread behind -fexperimental-library.
+  # --driver-mode=g++ keeps C++ stdlib linkage intact even when Windows Ninja invokes clang++.exe via an 8.3 short path.
+  target_compile_options(ais2api_common PUBLIC -fexperimental-library)
+  target_link_options(ais2api_common PUBLIC --driver-mode=g++ -fexperimental-library)
+endif()
 if(AIS2API_SANITIZE AND NOT MSVC)
   target_compile_options(ais2api_common PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(ais2api_common PUBLIC -fsanitize=address,undefined)
@@ -115,7 +122,7 @@ endif()
 add_library(ais2api_bidi INTERFACE)
 target_link_libraries(ais2api_bidi INTERFACE ais2api_common)
 add_subdirectory(waa)
-add_library(ais2api_core src/config.cpp src/store.cpp src/pricing.cpp src/cookie_import.cpp src/schema.cpp src/protocol.cpp src/responses.cpp src/browser.cpp src/browser_process.cpp src/camoufox.cpp src/backend_router.cpp src/fpgen.cpp src/firefox_identity.cpp src/runtime.cpp src/setup.cpp src/download.cpp src/server.cpp src/control.cpp src/management.cpp src/diagnostics.cpp src/logs.cpp src/console.cpp src/log_sources.cpp src/webui.cpp src/region.cpp)
+add_library(ais2api_core src/config.cpp src/store.cpp src/pricing.cpp src/cookie_import.cpp src/schema.cpp src/protocol.cpp src/responses.cpp src/browser.cpp src/browser_process.cpp src/camoufox.cpp src/backend_router.cpp src/fpgen.cpp src/firefox_identity.cpp src/runtime.cpp src/setup.cpp src/download.cpp src/server.cpp src/control.cpp src/management.cpp src/diagnostics.cpp src/logs.cpp src/console.cpp src/log_sources.cpp src/webui.cpp src/region.cpp src/vault.cpp src/acp_server.cpp)
 set(browser_bridge_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/browser_bridge.inc")
 target_sources(ais2api_core PRIVATE src/price_service.cpp src/usage.cpp src/continuation.cpp src/browser_generation.cpp src/firefox_http.cpp src/spidermonkey_page.cpp
   src/tokenizer.cpp src/anthropic.cpp src/tier_quota.cpp src/quota_service.cpp)
@@ -154,10 +161,10 @@ add_custom_command(OUTPUT "${camoufox_catalog_inc}"
     "-DOUTPUT=${camoufox_catalog_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed-camoufox.cmake"
   DEPENDS ${camoufox_catalog_files} scripts/embed-camoufox.cmake VERBATIM)
 target_sources(ais2api_core PRIVATE "${camoufox_catalog_inc}")
-if(AIS2API_DEV_BUNDLE)
-  set(AIS2API_FPGEN_MODEL_DIR "" CACHE PATH "The fpgen model files runtime-manifest.json pins, embedded in a dev bundle")
+if(AIS2API_EMBED_FPGEN)
+  set(AIS2API_FPGEN_MODEL_DIR "" CACHE PATH "The fpgen model files runtime-manifest.json pins, embedded when AIS2API_EMBED_FPGEN is ON")
   if(NOT AIS2API_FPGEN_MODEL_DIR)
-    message(FATAL_ERROR "A dev bundle embeds the fpgen model: set AIS2API_FPGEN_MODEL_DIR (scripts/build-dev.ps1 does)")
+    message(FATAL_ERROR "AIS2API_EMBED_FPGEN embeds the fpgen model: set AIS2API_FPGEN_MODEL_DIR (scripts/build-dev.ps1 does)")
   endif()
   get_filename_component(fpgen_model_dir "${AIS2API_FPGEN_MODEL_DIR}" ABSOLUTE)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS runtime-manifest.json)
@@ -176,10 +183,20 @@ if(AIS2API_DEV_BUNDLE)
       "-DOUTPUT=${fpgen_model_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed-fpgen.cmake"
     DEPENDS ${fpgen_model_files} runtime-manifest.json scripts/embed-fpgen.cmake VERBATIM)
   target_sources(ais2api_core PRIVATE "${fpgen_model_inc}")
+  set(runtime_manifest_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime_manifest.inc")
+  add_custom_command(OUTPUT "${runtime_manifest_inc}"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime-manifest.json"
+      "-DOUTPUT=${runtime_manifest_inc}" "-DSYMBOL=embedded_runtime_manifest_bytes"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed-pricing.cmake"
+    DEPENDS runtime-manifest.json scripts/embed-pricing.cmake VERBATIM)
+  target_sources(ais2api_core PRIVATE "${runtime_manifest_inc}")
 endif()
 target_include_directories(ais2api_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 include(scripts/webui.cmake)
 target_compile_definitions(ais2api_core PRIVATE AIS2API_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(AIS2API_EMBED_FPGEN)
+  target_compile_definitions(ais2api_core PUBLIC AIS2API_EMBED_FPGEN)
+endif()
 if(AIS2API_DEV_BUNDLE)
   target_compile_definitions(ais2api_core PUBLIC AIS2API_DEV_BUNDLE)
 endif()
@@ -196,6 +213,10 @@ if(NOT MSVC)
   # The prebuilt SpiderMonkey archives carry DWARF several times the size of
   # their code. Release executables keep their symbols but not that.
   target_link_options(ais2api PRIVATE "$<$<CONFIG:Release,MinSizeRel>:LINKER:--strip-debug>")
+endif()
+if(ANDROID)
+  # Android 15+ devices with 16 KB kernels require PT_LOAD segments aligned to 0x4000.
+  target_link_options(ais2api PRIVATE "LINKER:-z,max-page-size=16384")
 endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/userscript")
 configure_file(userscript/ais2api-cookie.user.js userscript/ais2api-cookie.user.js COPYONLY)
@@ -241,11 +262,7 @@ if(WIN32)
 else()
   install(PROGRAMS launcher/start.sh DESTINATION .)
 endif()
-if(AIS2API_DEV_BUNDLE)
-  include(scripts/camoufox-bundle.cmake)
-elseif(AIS2API_CAMOUFOX_BUNDLE_DIR)
-  message(FATAL_ERROR "Only a dev bundle (AIS2API_DEV_BUNDLE) carries Camoufox")
-endif()
+include(scripts/camoufox-bundle.cmake)
 
 # Optional developer fuzzing. This block does not change normal builds.
 option(AIS2API_BUILD_FUZZER "Build the LLVM libFuzzer wire-parser harness" OFF)
@@ -265,11 +282,12 @@ endif()
 
 # Runtime archives use the same explicitly installed files as `cmake --install`.
 install(FILES LICENSE docs/platforms.md DESTINATION share/doc/ais2api)
-install(FILES NOTICE THIRD_PARTY_NOTICES.md docs/github-publishing.md DESTINATION share/doc/ais2api)
+install(FILES NOTICE THIRD_PARTY_NOTICES.md SOURCE_OFFER.md docs/github-publishing.md DESTINATION share/doc/ais2api)
 install(FILES licenses/fpgen-LICENSE.txt licenses/camoufox-launcher-LICENSE.txt licenses/AIStudio2API-LICENSE.txt
   licenses/gemma4-tokenizer-LICENSE.txt
   DESTINATION share/doc/ais2api/licenses)
-install(FILES docs/README.md docs/getting-started.md docs/clients.md docs/configuration.md docs/troubleshooting.md
+install(DIRECTORY licenses/client DESTINATION share/doc/ais2api/licenses)
+install(FILES docs/README.md docs/getting-started.md docs/clients.md docs/client.md docs/configuration.md docs/troubleshooting.md
               docs/cli.md docs/protocol.md docs/responses.md docs/true-role.md docs/browser.md
               docs/validation.md docs/performance.md docs/roadmap.md docs/security-review.md
               docs/userscript.md docs/management-api.md docs/webui.md docs/docker.md

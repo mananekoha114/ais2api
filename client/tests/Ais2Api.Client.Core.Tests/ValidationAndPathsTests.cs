@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Ais2Api.Acp.Models;
+using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Validation;
+using Xunit;
+
+namespace Ais2Api.Client.Core.Tests;
+
+public sealed class ValidationAndPathsTests
+{
+    [Fact]
+    public void PasswordValidator_EnforcesAllFiveRules()
+    {
+        PasswordValidationResult tooShort = PasswordValidator.Validate("abc1234", "abc1234", "admin");
+        Assert.False(tooShort.IsValid);
+        Assert.False(tooShort.LengthValid);
+        Assert.Equal(5, tooShort.Rules.Count);
+
+        PasswordValidationResult withSpace = PasswordValidator.Validate("pass word 1", "pass word 1", "admin");
+        Assert.False(withSpace.VisibleAsciiOnly);
+
+        PasswordValidationResult nonAscii = PasswordValidator.Validate("密码12345678", "密码12345678", "admin");
+        Assert.False(nonAscii.VisibleAsciiOnly);
+
+        PasswordValidationResult isDefault = PasswordValidator.Validate("admin", "admin", "other");
+        Assert.False(isDefault.NotDefaultPassword);
+
+        PasswordValidationResult sameAsCurrent = PasswordValidator.Validate("StrongPass!1", "StrongPass!1", "StrongPass!1");
+        Assert.False(sameAsCurrent.DiffersFromCurrent);
+
+        PasswordValidationResult mismatch = PasswordValidator.Validate("StrongPass!1", "StrongPass!2", "admin");
+        Assert.False(mismatch.MatchesConfirmation);
+
+        PasswordValidationResult valid = PasswordValidator.Validate("StrongPass!2026", "StrongPass!2026", "admin");
+        Assert.True(valid.IsValid);
+        Assert.All(valid.Rules, r => Assert.True(r.Satisfied));
+    }
+
+    [Fact]
+    public void ConfigValidator_MirrorsBackendConstraintsAndRestartRules()
+    {
+        var baseline = new GatewayConfigDto
+        {
+            Bind = "127.0.0.1",
+            Port = 18451,
+            DataDir = "/tmp/ais2api-data",
+            AdminKey = "StrongAdminKey!1",
+            AdminHttpEnabled = true,
+            AdminOrigins = ["http://127.0.0.1:5173", "https://console.example.com:8443", "http://[::1]:3000"],
+            BrowserProxyRelay = true,
+            Proxy = "socks5://127.0.0.1:1080",
+            BrowserIdleSeconds = 300,
+            NonstreamKeepaliveSeconds = 15,
+            RequestRetentionDays = 30,
+            CookieImportMaxAccounts = 8,
+            CookieImportTimeoutSeconds = 60,
+            Limits = new LimitsDto
+            {
+                RequestBytes = 64UL * 1024UL * 1024UL,
+                ObjectBytes = 32UL * 1024UL * 1024UL,
+                RelayBytes = 16UL * 1024UL * 1024UL,
+                QueueSize = 64,
+                QueueSeconds = 30,
+                ResponseHeaderSeconds = 60,
+                GenerationSeconds = 600,
+                StreamIdleSeconds = 120,
+                MaxAttempts = 4,
+                MaxContinuationRetries = 3,
+            },
+        };
+
+        Assert.True(ConfigValidator.Validate(baseline).IsValid);
+
+        // admin_http_enabled change is hot-reloadable (no restart required).
+        Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with { AdminHttpEnabled = false }));
+        // Port change requires restart.
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { Port = 18452 }));
+
+        // Invalid cases.
+        var bad = baseline with
+        {
+            AdminKey = "***",
+            Port = 0,
+            AdminOrigins = ["https://bad.example.com/path", "ftp://example.com"],
+            Proxy = "https://unsupported-relay-scheme.example.com:8080",
+            BrowserIdleSeconds = 5,
+            NonstreamKeepaliveSeconds = 121,
+            Limits = baseline.Limits! with { RequestBytes = 64UL * 1024UL * 1024UL + 1, RelayBytes = 64UL * 1024UL * 1024UL },
+        };
+        ConfigValidationResult result = ConfigValidator.Validate(bad);
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Issues, i => i.Field == "admin_key");
+        Assert.Contains(result.Issues, i => i.Field == "port");
+        Assert.Contains(result.Issues, i => i.Field == "admin_origins");
+        Assert.Contains(result.Issues, i => i.Field == "proxy");
+        Assert.Contains(result.Issues, i => i.Field == "browser_idle_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "nonstream_keepalive_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "limits.request_bytes");
+        Assert.Contains(result.Issues, i => i.Field == "limits.relay_bytes");
+    }
+
+    [Fact]
+    public async Task PathResolutionRules_CredentialVault_AndSecretGenerators_MatchArchivedBehavior()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-paths-{Guid.NewGuid():N}");
+        string appDir = Path.Combine(tempRoot, "app");
+        string localData = Path.Combine(tempRoot, "LocalAppData");
+        Directory.CreateDirectory(appDir);
+        try
+        {
+            // Installed mode (no portable.flag and no config.json).
+            PlatformPaths installed = PathResolutionRules.ResolveDesktopLayout(appDir, localData);
+            Assert.False(installed.IsPortable);
+            Assert.True(installed.SupportsLocalGatewayHost);
+            Assert.Equal(Path.GetFullPath(Path.Combine(localData, "ais2api", "config.json")), installed.ConfigFile);
+            Assert.Equal(Path.GetFullPath(Path.Combine(localData, "ais2api", "data")), installed.DataDir);
+            Assert.Equal(Path.GetFullPath(Path.Combine(localData, "ais2api", "client")), installed.ClientStateDir);
+
+            // Portable via portable.flag.
+            File.WriteAllText(Path.Combine(appDir, "portable.flag"), string.Empty);
+            PlatformPaths portable1 = PathResolutionRules.ResolveDesktopLayout(appDir, localData);
+            Assert.True(portable1.IsPortable);
+            Assert.Equal(Path.GetFullPath(Path.Combine(appDir, "config.json")), portable1.ConfigFile);
+            Assert.Equal(Path.GetFullPath(Path.Combine(appDir, "data")), portable1.DataDir);
+            Assert.Equal(Path.GetFullPath(Path.Combine(appDir, "data", "client")), portable1.ClientStateDir);
+
+            // Portable via config.json without portable.flag.
+            File.Delete(Path.Combine(appDir, "portable.flag"));
+            File.WriteAllText(Path.Combine(appDir, "config.json"), "{}");
+            PlatformPaths portable2 = PathResolutionRules.ResolveDesktopLayout(appDir, localData);
+            Assert.True(portable2.IsPortable);
+
+            // macOS remote-only layout.
+            PlatformPaths macLayout = PathResolutionRules.ResolveMacOsRemoteLayout(appDir, localData);
+            Assert.False(macLayout.SupportsLocalGatewayHost);
+            Assert.False(macLayout.IsPortable);
+
+            // Executable discovery priority: explicit > bin/exe > root/exe.
+            string rootExe = Path.Combine(appDir, "ais2api.exe");
+            string binDir = Path.Combine(appDir, "bin");
+            string binExe = Path.Combine(binDir, "ais2api.exe");
+            string overrideExe = Path.Combine(tempRoot, "custom.exe");
+            Directory.CreateDirectory(binDir);
+            File.WriteAllText(rootExe, "stub");
+            Assert.Equal(Path.GetFullPath(rootExe), PathResolutionRules.FindServiceExecutable(appDir, null, "ais2api.exe"));
+            File.WriteAllText(binExe, "stub");
+            Assert.Equal(Path.GetFullPath(binExe), PathResolutionRules.FindServiceExecutable(appDir, null, "ais2api.exe"));
+            File.WriteAllText(overrideExe, "stub");
+            Assert.Equal(Path.GetFullPath(overrideExe), PathResolutionRules.FindServiceExecutable(appDir, overrideExe, "ais2api.exe"));
+
+            // Bundled notices directory discovery priority: share/doc/ais2api > licenses > null.
+            Assert.Null(PathResolutionRules.FindBundledNoticesDirectory(appDir));
+            string licensesDir = Path.Combine(appDir, "licenses");
+            Directory.CreateDirectory(licensesDir);
+            Assert.Equal(Path.GetFullPath(licensesDir), PathResolutionRules.FindBundledNoticesDirectory(appDir));
+            string shareDocDir = Path.Combine(appDir, "share", "doc", "ais2api");
+            Directory.CreateDirectory(shareDocDir);
+            Assert.Equal(Path.GetFullPath(shareDocDir), PathResolutionRules.FindBundledNoticesDirectory(appDir));
+
+            // Wildcard listen URL normalization.
+            Assert.Equal("http://127.0.0.1:18451", PathResolutionRules.BuildLocalBaseUrl("0.0.0.0", 18451));
+            Assert.Equal("http://127.0.0.1:18451", PathResolutionRules.BuildLocalBaseUrl("::", 18451));
+            Assert.Equal("http://127.0.0.1:18451", PathResolutionRules.BuildLocalBaseUrl("[::]", 18451));
+            Assert.Equal("http://127.0.0.1:18451", PathResolutionRules.BuildLocalBaseUrl("", 18451));
+            Assert.Equal("http://[::1]:18451", PathResolutionRules.BuildLocalBaseUrl("::1", 18451));
+            Assert.Equal("http://127.0.0.2:19000", PathResolutionRules.BuildLocalBaseUrl("127.0.0.2", 19000));
+
+            // CSPRNG key generators & InMemoryCredentialVault.
+            string adm1 = SecretKeyGenerator.GenerateAdminKey();
+            string adm2 = SecretKeyGenerator.GenerateAdminKey();
+            Assert.StartsWith("adm-", adm1);
+            Assert.Equal(68, adm1.Length);
+            Assert.NotEqual(adm1, adm2);
+
+            string apiKey = SecretKeyGenerator.GenerateApiKey();
+            Assert.StartsWith("sk-ais-", apiKey);
+            Assert.Equal(55, apiKey.Length);
+
+            var vault = new InMemoryCredentialVault();
+            await vault.SaveSecretAsync("remote-1", adm1);
+            Assert.Equal(adm1, await vault.LoadSecretAsync("remote-1"));
+            await vault.DeleteSecretAsync("remote-1");
+            Assert.Null(await vault.LoadSecretAsync("remote-1"));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+}

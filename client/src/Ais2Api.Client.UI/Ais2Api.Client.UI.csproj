@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Ais2Api.Client.UI</AssemblyName>
+    <RootNamespace>Ais2Api.Client.UI</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
+    <ProjectReference Include="..\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
+  </ItemGroup>
+</Project>

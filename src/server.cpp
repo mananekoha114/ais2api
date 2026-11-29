@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#include "ais2api/acp.hpp"
 #include "ais2api/backend_router.hpp"
 #include "ais2api/diagnostics.hpp"
 #include "ais2api/download.hpp"
@@ -23,6 +24,7 @@
 #include <charconv>
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
+#include <boost/beast/websocket.hpp>
 #include <algorithm>
 #include <csignal>
 #include <deque>
@@ -48,7 +50,7 @@ struct ConnectionSlot {
 };
 struct Work {
     Protocol protocol = Protocol::gemini;
-    std::string model, principal;
+    std::string model, principal, endpoint;
     bool stream = false, include_usage = false, responses = false;
     // An Anthropic Messages request, lowered to Gemini in the worker.
     bool anthropic = false;
@@ -59,8 +61,30 @@ struct Work {
     std::shared_ptr<net::steady_timer> wakeup;
     Clock::time_point queued = Clock::now();
 };
+struct TaskMeta {
+    std::string request_id;
+    std::string kind;
+    std::string endpoint;
+    std::string model;
+    bool stream = false;
+    Clock::time_point queued = Clock::now();
+};
 struct Task {
+    TaskMeta meta;
     std::function<void()> execute;
+    std::function<void()> cancel;
+    std::function<void()> cancel_one;
+};
+struct ActiveTaskState {
+    TaskMeta meta;
+    Clock::time_point started = Clock::now();
+    std::string account_id;
+    std::string backend;
+    unsigned attempt = 0;
+    unsigned round = 1;
+    std::optional<std::int64_t> first_token_ms;
+    std::int64_t produced_tokens = 0;
+    std::size_t produced_bytes = 0;
     std::function<void()> cancel;
 };
 // An upstream round's own token total (usageMetadata.totalTokenCount), 0 when
@@ -197,16 +221,177 @@ class Service {
         std::lock_guard lock(operations_mutex_);
         operations_.erase(id);
     }
+    void set_event_sink(std::function<void(std::string, json::object)> sink) {
+        std::lock_guard lock(event_sink_mutex_);
+        event_sink_ = std::move(sink);
+    }
+    void emit_event(std::string topic, json::object data) {
+        std::function<void(std::string, json::object)> sink;
+        {
+            std::lock_guard lock(event_sink_mutex_);
+            sink = event_sink_;
+        }
+        if (sink) {
+            try { sink(std::move(topic), std::move(data)); } catch (...) {}
+        }
+    }
     bool stopping() const { return stopping_; }
     void stop() {
         stopping_ = true;
         shutdown_.request_stop();
+        emit_event("service.state", {{"stopping", true}});
         std::lock_guard lock(queue_mutex_);
         if (active_)
             active_->cancel();
+        if (active_state_ && active_state_->cancel)
+            active_state_->cancel();
         for (auto &task : queue_)
             task.cancel();
         available_.notify_all();
+    }
+    json::object queue_snapshot() {
+        const auto now = Clock::now();
+        auto ms_since = [&](Clock::time_point t) -> std::int64_t {
+            return std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::milliseconds>(now - t).count());
+        };
+        std::lock_guard lock(queue_mutex_);
+        json::value active_val(nullptr);
+        if (active_state_ && active_state_->meta.kind != "recycle") {
+            const auto &a = *active_state_;
+            const auto queued_ms = std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::milliseconds>(a.started - a.meta.queued)
+                       .count());
+            const auto elapsed_ms = ms_since(a.started);
+            double tps = 0.0;
+            if (a.produced_tokens > 0 && elapsed_ms > 0) {
+                const auto gen_ms = a.first_token_ms ? std::max<std::int64_t>(1, elapsed_ms - *a.first_token_ms) : elapsed_ms;
+                tps = static_cast<double>(a.produced_tokens) * 1000.0 / static_cast<double>(gen_ms);
+            }
+            active_val = json::object{
+                {"request_id", a.meta.request_id},
+                {"kind", a.meta.kind},
+                {"endpoint", a.meta.endpoint},
+                {"model", a.meta.model},
+                {"stream", a.meta.stream},
+                {"account_id", a.account_id},
+                {"backend", a.backend},
+                {"attempt", a.attempt},
+                {"round", a.round},
+                {"queued_ms", queued_ms},
+                {"elapsed_ms", elapsed_ms},
+                {"first_token_ms", a.first_token_ms ? json::value(*a.first_token_ms) : json::value(nullptr)},
+                {"produced_tokens", a.produced_tokens},
+                {"tokens_per_second", tps},
+                {"produced_bytes", a.produced_bytes}};
+        }
+        json::array queued_arr;
+        for (const auto &task : queue_) {
+            if (task.meta.kind == "recycle") continue;
+            queued_arr.push_back(json::object{
+                {"request_id", task.meta.request_id},
+                {"kind", task.meta.kind},
+                {"endpoint", task.meta.endpoint},
+                {"model", task.meta.model},
+                {"stream", task.meta.stream},
+                {"wait_ms", ms_since(task.meta.queued)}});
+        }
+        return json::object{{"active", std::move(active_val)}, {"queued", std::move(queued_arr)}};
+    }
+    json::object cancel_request(std::string_view request_id) {
+        std::function<void()> cancel_fn;
+        std::string state = "not_found";
+        {
+            std::lock_guard lock(queue_mutex_);
+            if (active_state_ && active_state_->meta.request_id == request_id) {
+                cancel_fn = active_state_->cancel;
+                state = "active";
+            } else {
+                for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+                    if (it->meta.request_id == request_id) {
+                        cancel_fn = it->cancel_one ? std::move(it->cancel_one) : std::move(it->cancel);
+                        queue_.erase(it);
+                        state = "queued";
+                        break;
+                    }
+                }
+            }
+        }
+        if (cancel_fn) {
+            try { cancel_fn(); } catch (...) {}
+            emit_event("request.live", {{"phase", "cancelled"}, {"request_id", request_id}, {"state", state}});
+            return {{"cancelled", true}, {"state", state}};
+        }
+        return {{"cancelled", false}, {"state", "not_found"}};
+    }
+    json::object drain_queue(bool include_active) {
+        std::vector<std::function<void()>> to_cancel;
+        std::function<void()> active_cancel;
+        {
+            std::lock_guard lock(queue_mutex_);
+            for (auto it = queue_.begin(); it != queue_.end();) {
+                if (it->meta.kind == "recycle") {
+                    ++it;
+                    continue;
+                }
+                to_cancel.push_back(it->cancel_one ? std::move(it->cancel_one) : std::move(it->cancel));
+                it = queue_.erase(it);
+            }
+            if (include_active && active_state_ && active_state_->meta.kind != "recycle" &&
+                active_state_->cancel) {
+                active_cancel = active_state_->cancel;
+            }
+        }
+        for (auto &fn : to_cancel) {
+            try { fn(); } catch (...) {}
+        }
+        bool cancelled_active = false;
+        if (active_cancel) {
+            try { active_cancel(); } catch (...) {}
+            cancelled_active = true;
+        }
+        return {{"cancelled_queued", to_cancel.size()}, {"cancelled_active", cancelled_active}};
+    }
+    json::object recycle_browser(bool force) {
+        auto done = std::make_shared<std::promise<bool>>();
+        auto future = done->get_future();
+        std::function<void()> active_cancel;
+        {
+            std::lock_guard lock(queue_mutex_);
+            if (stopping_) return {{"recycled", false}, {"busy", false}};
+            const bool busy = active_state_.has_value() && active_state_->meta.kind != "recycle";
+            if (busy && !force) return {{"recycled", false}, {"busy", true}};
+            if (busy && force && active_state_->cancel) active_cancel = active_state_->cancel;
+            queue_.push_front(Task{
+                TaskMeta{"recycle-" + random_hex(6), "recycle", "", "", false, Clock::now()},
+                [this, force, done] {
+                    bool recycled = false;
+                    try {
+                        if (force) {
+                            gateway_->close();
+                            recycled = true;
+                        } else {
+                            recycled = gateway_->release_idle();
+                        }
+                        if (recycled) log({{"event", "browser_recycled"}, {"force", force}});
+                    } catch (...) {
+                    }
+                    try { done->set_value(recycled); } catch (...) {}
+                },
+                [done] {
+                    try { done->set_value(false); } catch (...) {}
+                },
+                [done] {
+                    try { done->set_value(false); } catch (...) {}
+                }});
+            available_.notify_one();
+        }
+        if (active_cancel) {
+            try { active_cancel(); } catch (...) {}
+        }
+        if (future.wait_for(15s) != std::future_status::ready)
+            return {{"recycled", false}, {"busy", true}};
+        return {{"recycled", future.get()}, {"busy", false}};
     }
     bool enqueue(const std::shared_ptr<Work> &work) {
         auto cfg = config();
@@ -214,20 +399,38 @@ class Service {
         if (stopping_ || queue_.size() >= cfg.limits.queue_size)
             return false;
         auto weak = std::weak_ptr<Work>(work);
-        queue_.push_back({[this, weak] {
-                              if (auto pending = weak.lock())
-                                  generate(pending);
-                          },
-                          [this, weak] {
-                              auto work = weak.lock();
-                              if (!work)
-                                  return;
-                              work->pipe->cancel();
-                              work->pipe->finish(Error(503, "stopping", "Service is stopping"));
-                              try { work->usage->producer_done("stopping"); }
-                              catch (const std::exception &) { usage_failure(work->usage->id()); }
-                          }});
+        TaskMeta meta{work->usage->id(), "generation", work->endpoint, work->model, work->stream,
+                      work->queued};
+        queue_.push_back(Task{
+            meta,
+            [this, weak] {
+                if (auto pending = weak.lock())
+                    generate(pending);
+            },
+            [this, weak] {
+                auto work = weak.lock();
+                if (!work)
+                    return;
+                work->pipe->cancel();
+                work->pipe->finish(Error(503, "stopping", "Service is stopping"));
+                try { work->usage->producer_done("stopping"); }
+                catch (const std::exception &) { usage_failure(work->usage->id()); }
+            },
+            [this, weak] {
+                auto work = weak.lock();
+                if (!work)
+                    return;
+                work->pipe->cancel();
+                work->pipe->finish(Error(499, "cancelled", "Request cancelled"));
+                try { work->usage->producer_done("cancelled"); }
+                catch (const std::exception &) { usage_failure(work->usage->id()); }
+            }});
         available_.notify_one();
+        emit_event("request.live", {{"phase", "queued"},
+                                    {"request_id", meta.request_id},
+                                    {"endpoint", meta.endpoint},
+                                    {"model", meta.model},
+                                    {"stream", meta.stream}});
         return true;
     }
     json::object model_catalog() {
@@ -304,6 +507,7 @@ class Service {
             std::lock_guard lock(config_mutex_);
             config_ = std::move(next);
             pending_config_.reset();
+            emit_event("config.changed", {{"action", "reload"}, {"restart_required", false}});
             return {{"status", "reloaded"}};
         }
         if (action == "config.patch") {
@@ -311,8 +515,18 @@ class Service {
             auto value = command.if_contains("patch");
             if (!value || !value->is_object())
                 throw Error(400, "invalid_config", "patch must be an object");
+            const auto &patch_obj = value->as_object();
+            if (bool_or(command, "remote", false)) {
+                if (const auto *ahe = patch_obj.if_contains("admin_http_enabled");
+                    ahe && ahe->is_bool() && !ahe->as_bool() &&
+                    !bool_or(command, "confirm_remote_lockout", false)) {
+                    throw Error(
+                        409, "remote_admin_lockout",
+                        "Disabling admin_http_enabled over HTTP or remote WSS requires confirm_remote_lockout: true");
+                }
+            }
             const auto previous = config();
-            const auto next = (pending_config_ ? *pending_config_ : previous).patched(value->as_object());
+            const auto next = (pending_config_ ? *pending_config_ : previous).patched(patch_obj);
             const bool restart = restart_required(previous, next);
             next.save();
             if (!restart) {
@@ -323,6 +537,8 @@ class Service {
                 pending_config_ = next;
             }
             log({{"event", "config_saved"}, {"restart_required", restart}});
+            emit_event("config.changed",
+                       {{"action", "patch"}, {"applied", !restart}, {"restart_required", restart}});
             return {{"saved", true}, {"applied", !restart}, {"restart_required", restart}};
         }
         if (action == "admin.password") {
@@ -347,6 +563,7 @@ class Service {
                 config_.admin_key = password;
             }
             log({{"event", "admin_password_changed"}});
+            emit_event("config.changed", {{"action", "admin_password"}});
             return {{"changed", true}};
         }
         if (action == "config.validate_patch") {
@@ -370,6 +587,74 @@ class Service {
         }
         if (action == "rotation.status") return with_quota(store_.rotation_status(config()));
         if (action == "browser.diagnostics") return gateway_->diagnostics();
+        if (action == "runtime.summary") {
+            // Sanitized runtime inventory for management clients (no filesystem paths).
+            const auto cfg = config();
+            const auto program_dir = Config::default_directory();
+            const auto doc = doctor(cfg, program_dir, store_.stored_backends());
+            const auto model = fpgen_model_pin();
+            const bool model_embedded = fpgen_model_embedded(model);
+            const std::string model_state =
+                model_embedded ? std::string("installed")
+                               : fpgen_model_state(fpgen_model_directory(cfg.data_dir, model), model);
+            json::object fpgen{{"tag", model.tag},
+                               {"source", model_embedded ? "embedded" : "setup"},
+                               {"state", model_state}};
+
+            const auto executable = camoufox_executable(cfg, program_dir);
+            const auto selection = camoufox_selection(cfg.data_dir);
+            std::optional<CamoufoxPin> pin;
+            try {
+                pin = camoufox_pin();
+            } catch (const std::exception &) {
+            }
+            std::string camoufox_st;
+            bool camoufox_setup_needed = false;
+            if (executable.source == "bundle") {
+                camoufox_st = "installed";
+                camoufox_setup_needed = false;
+            } else if (executable.source == "browser_executable") {
+                std::error_code ec;
+                camoufox_st = (!executable.path.empty() && fs::is_regular_file(executable.path, ec))
+                                  ? "installed"
+                                  : "missing";
+                camoufox_setup_needed = false;
+            } else if (!pin) {
+                camoufox_st = "unpinned";
+                camoufox_setup_needed = false;
+            } else {
+                const auto pinned_dir = camoufox_directory(cfg.data_dir, *pin);
+                camoufox_st = camoufox_state(pinned_dir, *pin);
+                camoufox_setup_needed = executable.source.empty() ||
+                                        selection.current != path_utf8(pinned_dir.filename()) ||
+                                        camoufox_st != "installed";
+            }
+            json::object camoufox{{"source", executable.source},
+                                  {"pinned", pin ? json::value(pin->version) : json::value(nullptr)},
+                                  {"state", camoufox_st},
+                                  {"setup_needed", camoufox_setup_needed}};
+
+            const bool sm_available = spidermonkey_available();
+            const std::string sm_state =
+                !sm_available ? "unavailable" : (model_state == "installed" ? "ready" : model_state);
+            json::object spidermonkey{{"available", sm_available},
+                                      {"state", sm_state},
+                                      {"setup_needed", sm_available && model_state != "installed"}};
+
+            json::array needed;
+            if (const auto *arr = doc.if_contains("backends_needed"); arr && arr->is_array()) {
+                for (const auto &item : arr->as_array()) {
+                    if (item.is_string()) needed.emplace_back(item.as_string());
+                }
+            }
+            return {{"build_mode", string_or(doc, "build_mode", std::string(build_mode()))},
+                    {"browser_configured", bool_or(doc, "browser_configured")},
+                    {"browser_exists", bool_or(doc, "browser_exists")},
+                    {"backends_needed", std::move(needed)},
+                    {"fpgen_model", std::move(fpgen)},
+                    {"camoufox", std::move(camoufox)},
+                    {"spidermonkey", std::move(spidermonkey)}};
+        }
         if (action == "rotation.next") return {{"preferred_account_id", store_.rotate_account()},
             {"browser_prepared", false}};
         if (action == "rotation.clear") {
@@ -422,17 +707,24 @@ class Service {
     }
 
     std::shared_ptr<CookieImportJob> enqueue_cookie_import(json::object input,
-                                                         std::string principal, bool admin = false) {
+                                                         std::string principal, bool admin = false,
+                                                         bool local_owner = false,
+                                                         std::function<void(std::optional<json::object>, std::optional<Error>)> on_done = {}) {
         auto cfg = config();
-        if ((admin ? cfg.authenticate_admin(cfg.admin_key) : cfg.authenticate_cookie_import(cfg.cookie_import_key)) != principal)
+        if (!local_owner &&
+            (admin ? cfg.authenticate_admin(cfg.admin_key) : cfg.authenticate_cookie_import(cfg.cookie_import_key)) != principal)
             throw Error(401, "cookie_import_authentication", "A valid Cookie import key is required");
         auto job = std::make_shared<CookieImportJob>(std::move(cfg), std::move(input), std::move(principal));
         job->admin = admin;
         auto weak = std::weak_ptr<CookieImportJob>(job);
+        auto finish_cb = std::make_shared<std::function<void(std::optional<json::object>, std::optional<Error>)>>(std::move(on_done));
         std::lock_guard lock(queue_mutex_);
         if (stopping_ || queue_.size() >= job->config.limits.queue_size)
             throw Error(429, "queue_full", "Work queue is full");
-        queue_.push_back({[this, weak] {
+        TaskMeta meta{job->request_id, "cookie_import", "", "", false, job->queued};
+        queue_.push_back(Task{
+            meta,
+            [this, weak, local_owner, finish_cb] {
             auto job = weak.lock();
             if (!job) return;
             job->started_at = Clock::now();
@@ -457,11 +749,13 @@ class Service {
                     // Rotation cannot authorize a queued upload with a revoked
                     // import key, including the final credentials transaction.
                     std::lock_guard config_lock(config_mutex_);
-                    if ((job->admin ? config_.admin_key : config_.cookie_import_key).empty())
-                        throw Error(403, "cookie_import_disabled", "Cookie import was disabled before verification completed");
-                    if ((job->admin ? config_.authenticate_admin(job->config.admin_key)
-                                   : config_.authenticate_cookie_import(job->config.cookie_import_key)) != job->principal)
-                        throw Error(401, "cookie_import_authentication", "Cookie import key changed; submit again");
+                    if (!local_owner) {
+                        if ((job->admin ? config_.admin_key : config_.cookie_import_key).empty())
+                            throw Error(403, "cookie_import_disabled", "Cookie import was disabled before verification completed");
+                        if ((job->admin ? config_.authenticate_admin(job->config.admin_key)
+                                       : config_.authenticate_cookie_import(job->config.cookie_import_key)) != job->principal)
+                            throw Error(401, "cookie_import_authentication", "Cookie import key changed; submit again");
+                    }
                     check_cancel(job->cancellation.get_token());
                     accounts = store_.merge_verified_accounts(verified.accounts);
                     // New accounts keep the backend they were verified with.
@@ -473,23 +767,37 @@ class Service {
                     {"elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-job->queued).count()}});
                 const auto count = accounts.size();
                 discover_models_after_import(accounts);
-                job->resolve({{"imported_count", count}, {"accounts", std::move(accounts)},
-                              {"verification", "browser_identity_only"}, {"generation_verified", false},
-                              {"details", std::move(verified.details)}});
+                json::object res{{"imported_count", count}, {"accounts", std::move(accounts)},
+                                 {"verification", "browser_identity_only"}, {"generation_verified", false},
+                                 {"details", std::move(verified.details)}};
+                if (finish_cb && *finish_cb) (*finish_cb)(res, std::nullopt);
+                job->resolve(std::move(res));
             } catch (const Error &error) {
                 try { gateway_->close(); } catch (...) {}
                 log(json::object{{"event", "cookie_import_failed"},
                     {"request_id", job->request_id}, {"reason", error.code}, {"status", error.status},
                     {"elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-job->queued).count()}});
+                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, error);
                 job->reject(error);
             } catch (...) {
                 try { gateway_->close(); } catch (...) {}
-                job->reject(Error(500, "cookie_import_failed", "Cookie import failed internally"));
+                Error err(500, "cookie_import_failed", "Cookie import failed internally");
+                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, err);
+                job->reject(err);
             }
-        }, [weak] {
+        }, [weak, finish_cb] {
             if (auto job = weak.lock()) {
                 job->cancellation.request_stop();
-                job->reject(Error(503, "stopping", "Service stopped"));
+                Error err(503, "stopping", "Service stopped");
+                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, err);
+                job->reject(err);
+            }
+        }, [weak, finish_cb] {
+            if (auto job = weak.lock()) {
+                job->cancellation.request_stop();
+                Error err(499, "cancelled", "Request cancelled");
+                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, err);
+                job->reject(err);
             }
         }});
         available_.notify_one();
@@ -517,9 +825,11 @@ class Service {
     std::atomic<bool> usage_healthy_{true};
     const bool custom_backend_;
     std::unique_ptr<GenerationBackend> gateway_;
-    std::mutex queue_mutex_, operations_mutex_;
+    std::mutex queue_mutex_, operations_mutex_, event_sink_mutex_;
+    std::function<void(std::string, json::object)> event_sink_;
     std::condition_variable available_;
     std::deque<Task> queue_;
+    std::optional<ActiveTaskState> active_state_;
     std::shared_ptr<EventPipe> active_;
     std::string active_account_id_;
     Clock::time_point started_ = Clock::now();
@@ -552,14 +862,26 @@ class Service {
                     break;
                 task = std::move(queue_.front());
                 queue_.pop_front();
+                ActiveTaskState state;
+                state.meta = task.meta;
+                state.started = Clock::now();
+                state.cancel = task.cancel_one ? task.cancel_one : task.cancel;
+                active_state_ = std::move(state);
             }
+            struct ClearActive {
+                Service *s;
+                ~ClearActive() {
+                    std::lock_guard lock(s->queue_mutex_);
+                    s->active_state_.reset();
+                }
+            } clear_active{this};
             try {
                 task.execute();
             } catch (...) {
                 task.cancel();
             }
             last_work = Clock::now();
-            used = true;
+            used = task.meta.kind != "recycle";
         }
     }
     void release_idle_browser(std::chrono::seconds idle) {
@@ -583,10 +905,14 @@ class Service {
             operations_[id] = {{{"status", "queued"}, {"operation_id", id}}, Clock::now()};
         }
         auto finish = [this, id](json::object result) {
-            std::lock_guard lock(operations_mutex_);
-            auto it = operations_.find(id);
-            if (it != operations_.end())
-                it->second.result = std::move(result);
+            {
+                std::lock_guard lock(operations_mutex_);
+                auto it = operations_.find(id);
+                if (it != operations_.end())
+                    it->second.result = result;
+            }
+            emit_event("operation.progress",
+                       {{"operation_id", id}, {"status", string_or(result, "status")}});
         };
         std::lock_guard lock(queue_mutex_);
         if (stopping_ || queue_.size() >= cfg.limits.queue_size) {
@@ -594,9 +920,17 @@ class Service {
             operations_.erase(id);
             throw Error(429, "queue_full", "Work queue is full");
         }
-        queue_.push_back(
-             {[this, command, finish, id] {
+        auto op_cancel = std::make_shared<std::stop_source>();
+        TaskMeta meta{id, "maintenance", "", string_or(command, "command"), false, Clock::now()};
+        queue_.push_back(Task{
+             meta,
+             [this, command, finish, id, op_cancel] {
                  try {
+                     check_cancel(op_cancel->get_token());
+                     emit_event("operation.progress",
+                                {{"operation_id", id},
+                                 {"status", "running"},
+                                 {"action", string_or(command, "command")}});
                      log({{"event", "maintenance_started"}, {"operation_id", id},
                          {"action", string_or(command, "command")}});
                      json::object result;
@@ -677,11 +1011,19 @@ class Service {
                                {"message", "Control operation failed"}}}});
                  }
              },
-             [finish] {
+             [finish, op_cancel] {
+                 op_cancel->request_stop();
                  finish(
                      {{"status", "failed"},
                       {"error",
                        {{"status", 503}, {"code", "stopping"}, {"message", "Service stopped"}}}});
+             },
+             [finish, op_cancel] {
+                 op_cancel->request_stop();
+                 finish(
+                     {{"status", "failed"},
+                      {"error",
+                       {{"status", 499}, {"code", "cancelled"}, {"message", "Operation cancelled"}}}});
              }});
         available_.notify_one();
         return {{"operation_id", id}, {"status", "queued"}};
@@ -858,12 +1200,30 @@ class Service {
                         return {};
                     }
                 };
-                { std::lock_guard lock(queue_mutex_); active_account_id_ = account->id; }
+                {
+                    std::lock_guard lock(queue_mutex_);
+                    active_account_id_ = account->id;
+                    if (active_state_) {
+                        active_state_->meta.model = request.model;
+                        active_state_->account_id = account->id;
+                        active_state_->backend = backend;
+                        active_state_->attempt = attempt + 1;
+                        active_state_->round = 1;
+                    }
+                }
+                emit_event("request.live", {{"phase", "attempt"},
+                                            {"request_id", work->usage->id()},
+                                            {"model", request.model},
+                                            {"account_id", account->id},
+                                            {"backend", backend},
+                                            {"attempt", attempt + 1},
+                                            {"round", 1}});
                 log({{"event", "generation_attempt"}, {"request_id", work->usage->id()},
                     {"account_id", account->id}, {"attempt", attempt+1}});
                 json::object completed_usage;
                 bool continuing = false, over_budget = false;
                 unsigned round = 1;
+                auto last_live_emit = Clock::time_point{};
                 // Daily quota estimate: each upstream round that produced
                 // content counts as one request with that round's own tokens.
                 bool round_content = false;
@@ -896,6 +1256,19 @@ class Service {
                                 if (!retry)
                                     ++round;
                                 work->usage->begin_attempt(account->id, retry ? "continuation_retry" : "continuation");
+                                {
+                                    std::lock_guard lock(queue_mutex_);
+                                    if (active_state_) {
+                                        active_state_->attempt = trace.attempts;
+                                        active_state_->round = round;
+                                    }
+                                }
+                                emit_event("request.live",
+                                           {{"phase", retry ? "continuation_retry" : "continuation"},
+                                            {"request_id", work->usage->id()},
+                                            {"account_id", account->id},
+                                            {"attempt", trace.attempts},
+                                            {"round", round}});
                                 log({{"event", retry ? "generation_continuation_retry" : "generation_continuation"},
                                      {"request_id", work->usage->id()},
                                      {"account_id", account->id},
@@ -928,7 +1301,8 @@ class Service {
                             if (event.empty())
                                 return;
                             received = true;
-                            if (has_content(event))
+                            const bool first_content = content && !delivered;
+                            if (content)
                                 delivered = true;
                             if (auto candidates = event.if_contains("candidates"); candidates && candidates->is_array())
                                 for (auto &candidate : candidates->as_array())
@@ -942,12 +1316,15 @@ class Service {
                             if (!request.include_thoughts)
                                 filter_thoughts(event);
                             decode_json_text_args(event, request.json_text_args);
+                            std::int64_t live_tokens = 0;
                             if (auto usage = event.if_contains("usageMetadata");
                                 usage && usage->is_object()) {
                                 *usage = add_usage(completed_usage, usage->as_object());
                                 // Output was already delivered, so an overrun is
                                 // recorded once instead of failing the answer.
                                 auto output = usage->as_object().if_contains("candidatesTokenCount");
+                                if (output && (output->is_int64() || output->is_uint64()))
+                                    live_tokens = output->to_number<std::int64_t>();
                                 if (!over_budget && request.output_budget > 0 && output &&
                                     output->as_int64() > *request.output_budget) {
                                     over_budget = true;
@@ -963,6 +1340,43 @@ class Service {
                                 Clock::now() + std::chrono::seconds(
                                                    request.stream ? cfg.limits.stream_idle_seconds
                                                                   : cfg.limits.generation_seconds));
+                            const auto now = Clock::now();
+                            const auto bytes_now = work->pipe->produced_bytes.load();
+                            std::optional<std::int64_t> ttft_ms;
+                            std::int64_t elapsed_ms = 0;
+                            {
+                                std::lock_guard lock(queue_mutex_);
+                                if (active_state_) {
+                                    elapsed_ms = std::max<std::int64_t>(
+                                        0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               now - active_state_->started)
+                                               .count());
+                                    if (first_content && !active_state_->first_token_ms)
+                                        active_state_->first_token_ms = elapsed_ms;
+                                    if (live_tokens > active_state_->produced_tokens)
+                                        active_state_->produced_tokens = live_tokens;
+                                    active_state_->produced_bytes = bytes_now;
+                                    ttft_ms = active_state_->first_token_ms;
+                                    live_tokens = active_state_->produced_tokens;
+                                }
+                            }
+                            if (first_content || last_live_emit == Clock::time_point{} ||
+                                now - last_live_emit >= 250ms) {
+                                last_live_emit = now;
+                                emit_event("request.live",
+                                           {{"phase", first_content ? "first_token" : "streaming"},
+                                            {"request_id", work->usage->id()},
+                                            {"account_id", account->id},
+                                            {"backend", backend},
+                                            {"model", request.model},
+                                            {"attempt", trace.attempts},
+                                            {"round", round},
+                                            {"elapsed_ms", elapsed_ms},
+                                            {"first_token_ms",
+                                             ttft_ms ? json::value(*ttft_ms) : json::value(nullptr)},
+                                            {"produced_tokens", live_tokens},
+                                            {"produced_bytes", bytes_now}});
+                            }
                         },
                         token);
                     if (!received)
@@ -976,6 +1390,11 @@ class Service {
                     work->usage->end_attempt();
                     work->usage->producer_done();
                     work->pipe->finish();
+                    emit_event("request.live", {{"phase", "finished"},
+                                                {"request_id", work->usage->id()},
+                                                {"account_id", account->id},
+                                                {"model", request.model},
+                                                {"status", "succeeded"}});
                     return;
                 } catch (const Error &e) {
                     work->usage->end_attempt(e.code);
@@ -1051,6 +1470,11 @@ class Service {
                                     switched_backend = true;
                                     store_.switch_backend(account->id, *next_backend, backend_switch_seconds);
                                     count_event(backend, "backend_switch");
+                                    emit_event("account.state",
+                                               {{"action", "backend_switch"},
+                                                {"account_id", account->id},
+                                                {"from_backend", backend},
+                                                {"to_backend", *next_backend}});
                                     log({{"event", "backend_switch"},
                                          {"request_id", work->usage->id()},
                                          {"account_id", account->id},
@@ -1077,6 +1501,12 @@ class Service {
                         }
                         store_.failure(account->id, request.model, decision.cooldown, e.retry_after, until_reset);
                         count_cooldown(backend, decision.cooldown);
+                        emit_event("account.state",
+                                   {{"action", "cooldown"},
+                                    {"account_id", account->id},
+                                    {"model", request.model},
+                                    {"kind", decision.cooldown},
+                                    {"code", e.code}});
                         log({{"event", "account_failure"}, {"request_id", work->usage->id()},
                              {"account_id", account->id}, {"kind", decision.cooldown}, {"code", e.code}});
                         previous = e;
@@ -1102,11 +1532,21 @@ class Service {
                 } catch (...) {}
             }
             work->pipe->finish(e);
+            emit_event("request.live", {{"phase", "finished"},
+                                        {"request_id", work->usage->id()},
+                                        {"model", work->model},
+                                        {"status", e.code == "cancelled" ? "cancelled" : "failed"},
+                                        {"code", e.code}});
             try { work->usage->producer_done(e.code); }
             catch (const std::exception &) { usage_failure(work->usage->id()); }
         } catch (const std::exception &) {
             trace.error = "internal";
             work->pipe->finish(Error(500, "internal", "Generation failed internally"));
+            emit_event("request.live", {{"phase", "finished"},
+                                        {"request_id", work->usage->id()},
+                                        {"model", work->model},
+                                        {"status", "failed"},
+                                        {"code", "internal"}});
             try { work->usage->producer_done("internal"); }
             catch (const std::exception &) { usage_failure(work->usage->id()); }
         }
@@ -1307,6 +1747,7 @@ struct ConnectionState {
     bool keepalive_committed = false;
     ApiFlavor flavor = ApiFlavor::gemini;
     bool audit = true;
+    bool ws_upgraded = false;
     unsigned response_status = 200;
     std::string origin, category = "http";
     std::unique_ptr<ResponsesStream> responses_stream;
@@ -1506,6 +1947,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
     ConnectionState& state, const http::request<http::string_body>& request, std::string path) {
     state.category = "management";
     const auto cfg = service.config();
+    if (!cfg.admin_http_enabled) throw Error(403, "admin_http_disabled", "HTTP management is disabled");
     if (cfg.admin_key.empty()) throw Error(403, "admin_disabled", "Set admin_key to enable management API");
     admin_origin(cfg, request, state);
     if (request.method() == http::verb::options) {
@@ -1654,9 +2096,28 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         command = admin_body(request); command["command"] = "rotation.clear";
     }
     else if (get && path == "/config") command = {{"command", "config.show"}};
-    else if (method == http::verb::patch && path == "/config") command = {{"command", "config.patch"}, {"patch", admin_body(request)}};
+    else if (method == http::verb::patch && path == "/config") {
+        auto body = admin_body(request);
+        bool confirm_lockout = parameter("confirm_remote_lockout") == "true";
+        if (const auto *c = body.if_contains("confirm_remote_lockout")) {
+            if (!c->is_bool())
+                throw Error(400, "invalid_config", "confirm_remote_lockout must be boolean");
+            confirm_lockout = confirm_lockout || c->as_bool();
+            body.erase("confirm_remote_lockout");
+        }
+        command = {{"command", "config.patch"},
+                   {"patch", std::move(body)},
+                   {"remote", true},
+                   {"confirm_remote_lockout", confirm_lockout}};
+    }
     else if (post && path == "/config/validate") {
-        command = {{"command", "config.validate_patch"}, {"patch", admin_body(request)}};
+        auto body = admin_body(request);
+        if (const auto *c = body.if_contains("confirm_remote_lockout")) {
+            if (!c->is_bool())
+                throw Error(400, "invalid_config", "confirm_remote_lockout must be boolean");
+            body.erase("confirm_remote_lockout");
+        }
+        command = {{"command", "config.validate_patch"}, {"patch", std::move(body)}};
     }
     else if (post && path == "/config/reload") command = {{"command", "config.reload"}};
     else if (get && path == "/keys") {
@@ -1726,6 +2187,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
     else if (get && path == "/diagnostics") {
         result = {{"version", version()}, {"build_mode", build_mode()}, {"status", service.control({{"command", "status"}})},
             {"browser", service.control({{"command", "browser.diagnostics"}})},
+            {"runtime", service.control({{"command", "runtime.summary"}})},
             {"config", service.control({{"command", "config.show"}})},
             {"stats", service.control({{"command", "stats"}})},
             {"events", service.control({{"command", "diagnostics.events"}})},
@@ -1804,6 +2266,8 @@ void preflight_large_request(const beast::tcp_stream &stream, Service &service, 
         }
         const bool admin = path.starts_with("/api/admin/");
         if (admin) {
+            if (!cfg.admin_http_enabled)
+                throw Error(403, "admin_http_disabled", "HTTP management is disabled");
             admin_origin(cfg, head, state);
             state.category = "management";
         }
@@ -1829,8 +2293,18 @@ void preflight_large_request(const beast::tcp_stream &stream, Service &service, 
             throw Error(415, "content_type", "Content-Type must be application/json");
         return;
     }
+    if (path == "/api/acp/v1") {
+        state.category = "management";
+        if (!cfg.admin_http_enabled)
+            throw Error(403, "admin_http_disabled", "HTTP management is disabled");
+        if (cfg.admin_key.empty())
+            throw Error(403, "admin_disabled", "Set admin_key to enable management API");
+        throw Error(413, "request_limit", "This route does not accept a large request body");
+    }
     if (path.starts_with("/api/admin/v1/")) {
         state.category = "management";
+        if (!cfg.admin_http_enabled)
+            throw Error(403, "admin_http_disabled", "HTTP management is disabled");
         if (cfg.admin_key.empty())
             throw Error(403, "admin_disabled", "Set admin_key to enable management API");
         admin_origin(cfg, head, state);
@@ -1863,7 +2337,8 @@ void preflight_large_request(const beast::tcp_stream &stream, Service &service, 
     if (!json_content_type(std::string_view(head[http::field::content_type])))
         throw Error(415, "content_type", "Content-Type must be application/json");
 }
-net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, ConnectionState &state) {
+net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, ConnectionState &state,
+                            acp::AcpServer *acp_server, std::shared_ptr<ConnectionSlot> &slot) {
     auto cfg = service.config();
     beast::flat_buffer input(64 * 1024);
     http::request_parser<http::string_body> parser;
@@ -1900,24 +2375,50 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     std::string target(request.target());
     auto path = normalize_gemini_path(std::string_view(target).substr(0, target.find('?')));
     set_flavor(request, path, state);
+    if (path == "/api/acp/v1") {
+        state.category = "management";
+        const auto live_cfg = service.config();
+        if (!live_cfg.admin_http_enabled)
+            throw Error(403, "admin_http_disabled", "HTTP management is disabled");
+        if (live_cfg.admin_key.empty())
+            throw Error(403, "admin_disabled", "Set admin_key to enable management API");
+        if (request.find(http::field::origin) != request.end())
+            admin_origin(live_cfg, request, state);
+        if (!beast::websocket::is_upgrade(request))
+            throw Error(426, "upgrade_required", "ACP v2 requires a WebSocket upgrade");
+        if (!acp_server || !acp_server->can_accept_websocket())
+            throw Error(429, "acp_too_many_sessions",
+                        "Maximum concurrent ACP WebSocket sessions reached");
+        boost::system::error_code peer_ec;
+        const auto peer = stream.socket().remote_endpoint(peer_ec);
+        const std::string peer_ip = peer_ec ? std::string{} : peer.address().to_string();
+        admission.release();
+        slot.reset();
+        state.ws_upgraded = true;
+        state.audit = false;
+        acp_server->accept_websocket(std::move(stream), std::move(request), peer_ip);
+        co_return;
+    }
     if (request.method() == http::verb::get || request.method() == http::verb::head) {
-        if (auto asset = webui::find(path)) {
-            http::response<http::string_body> response(http::status::ok, 11);
-            response.set(http::field::server, "ais2api");
-            response.set(http::field::content_type, asset->content_type);
-            response.set(http::field::cache_control, asset->immutable ? "public, max-age=31536000, immutable" : "no-cache");
-            response.set("X-Content-Type-Options", "nosniff");
-            response.set("X-Frame-Options", "DENY");
-            response.set("Referrer-Policy", "no-referrer");
-            response.set("Content-Security-Policy",
-                "default-src 'self'; connect-src 'self' http: https:; img-src 'self' data:; "
-                "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-            response.keep_alive(false);
-            if (request.method() == http::verb::get) response.body().assign(asset->body);
-            response.content_length(asset->body.size());
-            stream.expires_after(15s);
-            co_await http::async_write(stream, response, net::use_awaitable);
-            co_return;
+        if (cfg.admin_http_enabled) {
+            if (auto asset = webui::find(path)) {
+                http::response<http::string_body> response(http::status::ok, 11);
+                response.set(http::field::server, "ais2api");
+                response.set(http::field::content_type, asset->content_type);
+                response.set(http::field::cache_control, asset->immutable ? "public, max-age=31536000, immutable" : "no-cache");
+                response.set("X-Content-Type-Options", "nosniff");
+                response.set("X-Frame-Options", "DENY");
+                response.set("Referrer-Policy", "no-referrer");
+                response.set("Content-Security-Policy",
+                    "default-src 'self'; connect-src 'self' http: https:; img-src 'self' data:; "
+                    "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+                response.keep_alive(false);
+                if (request.method() == http::verb::get) response.body().assign(asset->body);
+                response.content_length(asset->body.size());
+                stream.expires_after(15s);
+                co_await http::async_write(stream, response, net::use_awaitable);
+                co_return;
+            }
         }
     }
     if (path.starts_with("/api/admin/v1/") && path != "/api/admin/v1/accounts/probe-import") {
@@ -1944,7 +2445,12 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     if (request.method() == http::verb::post && (path == "/api/accounts/probe-import" || path == "/api/admin/v1/accounts/probe-import")) {
         auto import_cfg = service.config();
         const bool admin = path.starts_with("/api/admin/");
-        if (admin) { admin_origin(import_cfg, request, state); state.category = "management"; }
+        if (admin) {
+            if (!import_cfg.admin_http_enabled)
+                throw Error(403, "admin_http_disabled", "HTTP management is disabled");
+            admin_origin(import_cfg, request, state);
+            state.category = "management";
+        }
         if ((admin ? import_cfg.admin_key : import_cfg.cookie_import_key).empty())
             throw Error(403, admin ? "admin_disabled" : "cookie_import_disabled",
                 admin ? "Set admin_key in config.json to enable management API" :
@@ -2201,6 +2707,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     work->usage = state.usage;
     work->input_bytes = input_bytes;
     work->protocol = (openai || responses) ? Protocol::openai : Protocol::gemini;
+    work->endpoint = openai ? "chat_completions" : responses ? "responses" : anthropic ? "messages" : "gemini";
     work->responses = responses;
     work->anthropic = anthropic;
     const bool thinking = anthropic && anthropic_thinking(value.as_object());
@@ -2401,15 +2908,14 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
         co_await write_chunk(stream, "data: [DONE]\n\n");
     co_await write_chunk_last(stream);
 }
-net::awaitable<void> connection(tcp::socket socket, Service &service,
+net::awaitable<void> connection(tcp::socket socket, Service &service, acp::AcpServer *acp_server,
                                 std::shared_ptr<ConnectionSlot> slot) {
-    (void)slot;
     beast::tcp_stream stream(std::move(socket));
     ConnectionState state;
     std::optional<Error> error;
     bool delivered = true;
     try {
-        co_await handle(stream, service, state);
+        co_await handle(stream, service, state, acp_server, slot);
     } catch (const Error &e) {
         error = e;
     } catch (const boost::system::system_error &e) {
@@ -2423,6 +2929,7 @@ net::awaitable<void> connection(tcp::socket socket, Service &service,
     } catch (const std::exception &) {
         error = Error(500, "internal", "Request failed internally");
     }
+    if (state.ws_upgraded) co_return;
     if (error) {
         try {
             if (state.committed) {
@@ -2470,7 +2977,8 @@ net::awaitable<void> connection(tcp::socket socket, Service &service,
     stream.socket().shutdown(tcp::socket::shutdown_both, ignored);
     stream.socket().close(ignored);
 }
-net::awaitable<void> accept_loop(tcp::acceptor &acceptor, Service &service) {
+net::awaitable<void> accept_loop(tcp::acceptor &acceptor, Service &service,
+                                 acp::AcpServer *acp_server) {
     while (!service.stopping()) {
         boost::system::error_code ec;
         auto socket = co_await acceptor.async_accept(net::redirect_error(net::use_awaitable, ec));
@@ -2486,7 +2994,8 @@ net::awaitable<void> accept_loop(tcp::acceptor &acceptor, Service &service) {
         }
         auto slot = std::make_shared<ConnectionSlot>();
         net::co_spawn(acceptor.get_executor(),
-                      connection(std::move(socket), service, std::move(slot)), net::detached);
+                      connection(std::move(socket), service, acp_server, std::move(slot)),
+                      net::detached);
     }
 }
 } // namespace
@@ -2523,14 +3032,69 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     std::optional<ControlServer> control;
     control.emplace(config,
                     [&](const json::object &command) { return service.control(command); });
+    acp::Host acp_host;
+    acp_host.config = [&] { return service.config(); };
+    acp_host.stopping = [&] { return service.stopping(); };
+    acp_host.stop_service = [&] { service.stop(); };
+    acp_host.control = [&](const json::object &command) { return service.control(command); };
+    acp_host.model_catalog = [&] { return service.model_catalog(); };
+    acp_host.store = [&]() -> Store & { return service.store(); };
+    acp_host.journal = [&]() -> logs::Journal & { return service.journal(); };
+    acp_host.pricing_status = [&] { return service.prices().status(); };
+    acp_host.pricing_refresh = [&] {
+        service.prices().refresh();
+        return service.prices().status();
+    };
+    acp_host.quotas_status = [&] { return service.quotas().status(); };
+    acp_host.quotas_refresh = [&] {
+        service.quotas().refresh();
+        return service.quotas().status();
+    };
+    acp_host.queue_snapshot = [&] { return service.queue_snapshot(); };
+    acp_host.queue_cancel = [&](std::string_view id) { return service.cancel_request(id); };
+    acp_host.queue_drain = [&](bool include_active) { return service.drain_queue(include_active); };
+    acp_host.browser_recycle = [&](bool force) { return service.recycle_browser(force); };
+    acp_host.probe_import = [&](json::object input, bool local_owner,
+                                std::function<void(std::optional<json::object>, std::optional<Error>)> done) {
+        const auto cfg_now = service.config();
+        std::string principal;
+        if (!local_owner) {
+            auto auth = cfg_now.authenticate_admin(cfg_now.admin_key);
+            if (!auth) {
+                done(std::nullopt, Error(403, "admin_disabled", "Set admin_key to enable management API"));
+                return;
+            }
+            principal = *auth;
+        } else {
+            principal = "acp-local-owner";
+        }
+        try {
+            (void)service.enqueue_cookie_import(std::move(input), std::move(principal), true,
+                                                local_owner, std::move(done));
+        } catch (const Error &e) {
+            done(std::nullopt, e);
+        } catch (...) {
+            done(std::nullopt, Error(500, "cookie_import_failed", "Cookie import failed internally"));
+        }
+    };
+    acp_host.log = [&](json::object record) { service.log(std::move(record)); };
+    std::optional<acp::AcpServer> acp_server;
+    acp_server.emplace(io, config, std::move(acp_host));
+    acp_server->start();
+    service.set_event_sink([&](std::string topic, json::object data) {
+        if (acp_server) acp_server->publish_event(std::move(topic), std::move(data));
+    });
     struct ShutdownGuard {
+        std::optional<acp::AcpServer> &acp_server;
         std::optional<ControlServer> &control;
         Service &service;
         ~ShutdownGuard() {
+            service.set_event_sink({});
+            acp_server.reset();
             control.reset();
             service.shutdown();
         }
-    } shutdown_guard{control, service};
+    } shutdown_guard{acp_server, control, service};
     net::signal_set signals(io, SIGINT, SIGTERM);
     signals.async_wait([&](auto, int) {
         service.stop();
@@ -2555,8 +3119,10 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     };
     watch();
     service.log({{"event", "listening"}, {"bind", config.bind}, {"port", config.port}});
-    net::co_spawn(io, accept_loop(acceptor, service), net::detached);
+    net::co_spawn(io, accept_loop(acceptor, service, &*acp_server), net::detached);
     io.run();
+    service.set_event_sink({});
+    acp_server.reset();
     control.reset();
     service.shutdown();
     service.log({{"event", "stopped"}});

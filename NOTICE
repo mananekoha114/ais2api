@@ -7,5 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 Unless a file states otherwise, the first-party source code, build scripts,
 schemas, tests and documentation in this repository are covered by MPL-2.0.
-Third-party dependencies and separately downloaded browser runtimes retain
-their own licenses. See THIRD_PARTY_NOTICES.md.
+Third-party dependencies, bundled MPL-2.0 runtimes (when distributed in client
+packages) and separately downloaded browser runtimes retain their own licenses.
+See THIRD_PARTY_NOTICES.md for license notices and SOURCE_OFFER.md for
+instructions on obtaining Corresponding Source Form under MPL-2.0 Section 3.2.
