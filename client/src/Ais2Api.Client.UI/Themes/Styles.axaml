@@ -1,0 +1,9 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Design system styles, included by App.axaml after FluentTheme. Resources live in Tokens.axaml. -->
+  <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Typography.axaml" />
+  <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Buttons.axaml" />
+  <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Surfaces.axaml" />
+  <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Status.axaml" />
+  <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Segmented.axaml" />
+</Styles>

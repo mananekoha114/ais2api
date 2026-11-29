@@ -268,7 +268,7 @@ public sealed class AndroidPlatformAndMobileUiTests
             VaultSync = new VaultSyncService(),
             Dialogs = dialogs,
             Files = new StubFileTransferService(),
-            Theme = new StubThemeService(),
+            Theme = new InMemoryThemeService(),
             Notifications = new InlineNotificationService(),
             Dispatcher = new SyncDispatcher(),
             LocalGatewayHost = null,
@@ -280,12 +280,6 @@ public sealed class AndroidPlatformAndMobileUiTests
     private sealed class SyncDispatcher : IUiDispatcher
     {
         public void Post(Action action) => action();
-    }
-
-    private sealed class StubThemeService : IThemeService
-    {
-        public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
-        public void ApplyTheme(ClientThemeMode mode) => CurrentMode = mode;
     }
 
     private sealed class StubFileTransferService : IFileTransferService

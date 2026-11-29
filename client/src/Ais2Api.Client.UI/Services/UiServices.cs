@@ -4,10 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -44,6 +46,17 @@ public enum ClientThemeMode
     Dark,
 }
 
+/// <summary>Accent color choice: one of the WebUI presets, or the platform accent color.</summary>
+public enum ClientAccent
+{
+    System,
+    Blue,
+    Teal,
+    Purple,
+    Plum,
+    Slate,
+}
+
 public sealed record NotificationMessage(
     NotificationSeverity Severity,
     string Title,
@@ -65,7 +78,20 @@ public interface INotificationService
 public interface IThemeService
 {
     ClientThemeMode CurrentMode { get; }
+
+    ClientAccent CurrentAccent { get; }
+
+    /// <summary>Whether the window may use the Mica backdrop where the platform supports it.</summary>
+    bool BackdropEnabled { get; }
+
+    /// <summary>Raised after the theme, accent or backdrop preference changes.</summary>
+    event Action? Changed;
+
     void ApplyTheme(ClientThemeMode mode);
+
+    void ApplyAccent(ClientAccent accent);
+
+    void ApplyBackdrop(bool enabled);
 }
 
 public interface IDialogService
@@ -161,24 +187,126 @@ public sealed class AvaloniaUiDispatcher : IUiDispatcher
     }
 }
 
+/// <summary>
+/// Applies theme, accent and backdrop preferences to the running <see cref="Application"/>. With
+/// <see cref="ClientAccent.System"/> the accent follows the platform accent color and updates when
+/// it changes.
+/// </summary>
 public sealed class AvaloniaThemeService : IThemeService
 {
+    private readonly ISystemAccentSource _systemAccent;
+    private bool _followingSystemAccent;
+
+    public AvaloniaThemeService(ISystemAccentSource? systemAccent = null) =>
+        _systemAccent = systemAccent ?? new PlatformAccentSource();
+
     public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
+
+    /// <summary>Matches the palette <see cref="Ais2ApiApp"/> applies at startup.</summary>
+    public ClientAccent CurrentAccent { get; private set; } = ClientAccent.Blue;
+
+    public bool BackdropEnabled { get; private set; } = true;
+
+    public event Action? Changed;
 
     public void ApplyTheme(ClientThemeMode mode)
     {
         CurrentMode = mode;
-        if (Application.Current is null)
+        if (Application.Current is { } app)
+        {
+            app.RequestedThemeVariant = mode switch
+            {
+                ClientThemeMode.Light => ThemeVariant.Light,
+                ClientThemeMode.Dark => ThemeVariant.Dark,
+                _ => ThemeVariant.Default,
+            };
+        }
+
+        Changed?.Invoke();
+    }
+
+    public void ApplyAccent(ClientAccent accent)
+    {
+        CurrentAccent = accent;
+        FollowSystemAccent(accent == ClientAccent.System);
+        if (Application.Current is { } app)
+        {
+            AccentResources.Apply(app.Resources, ResolvePalette(accent, _systemAccent.Accent));
+        }
+
+        Changed?.Invoke();
+    }
+
+    public void ApplyBackdrop(bool enabled)
+    {
+        BackdropEnabled = enabled;
+        Changed?.Invoke();
+    }
+
+    /// <summary>Picks the palette for an accent choice; a missing system accent falls back to blue.</summary>
+    public static AccentPalette ResolvePalette(ClientAccent accent, Color? systemAccent) =>
+        accent != ClientAccent.System
+            ? AccentPalette.ForPreset(accent)
+            : systemAccent is { } color
+                ? AccentPalette.FromSystemAccent(color)
+                : AccentPalette.Blue;
+
+    private void FollowSystemAccent(bool follow)
+    {
+        if (follow == _followingSystemAccent)
         {
             return;
         }
 
-        Application.Current.RequestedThemeVariant = mode switch
+        _followingSystemAccent = follow;
+        if (follow)
         {
-            ClientThemeMode.Light => ThemeVariant.Light,
-            ClientThemeMode.Dark => ThemeVariant.Dark,
-            _ => ThemeVariant.Default,
-        };
+            _systemAccent.Changed += OnSystemAccentChanged;
+        }
+        else
+        {
+            _systemAccent.Changed -= OnSystemAccentChanged;
+        }
+    }
+
+    private void OnSystemAccentChanged() =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (CurrentAccent == ClientAccent.System && Application.Current is { } app)
+            {
+                AccentResources.Apply(app.Resources, ResolvePalette(ClientAccent.System, _systemAccent.Accent));
+                Changed?.Invoke();
+            }
+        });
+}
+
+/// <summary>Records theme preferences without touching Avalonia, for headless runs and tests.</summary>
+public sealed class InMemoryThemeService : IThemeService
+{
+    public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
+
+    public ClientAccent CurrentAccent { get; private set; } = ClientAccent.Blue;
+
+    public bool BackdropEnabled { get; private set; } = true;
+
+    public event Action? Changed;
+
+    public void ApplyTheme(ClientThemeMode mode)
+    {
+        CurrentMode = mode;
+        Changed?.Invoke();
+    }
+
+    public void ApplyAccent(ClientAccent accent)
+    {
+        CurrentAccent = accent;
+        Changed?.Invoke();
+    }
+
+    public void ApplyBackdrop(bool enabled)
+    {
+        BackdropEnabled = enabled;
+        Changed?.Invoke();
     }
 }
 

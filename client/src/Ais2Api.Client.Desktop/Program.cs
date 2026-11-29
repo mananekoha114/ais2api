@@ -103,7 +103,7 @@ public static class Program
                 VaultSync = new VaultSyncService(),
                 Dialogs = new HeadlessDialogService(),
                 Files = new HeadlessFileTransferService(),
-                Theme = new HeadlessThemeService(),
+                Theme = new InMemoryThemeService(),
                 Notifications = new InlineNotificationService(),
                 Dispatcher = new HeadlessDispatcher(),
                 LocalGatewayHost = null,
@@ -214,12 +214,6 @@ public static class Program
     private sealed class HeadlessDispatcher : IUiDispatcher
     {
         public void Post(Action action) => action();
-    }
-
-    private sealed class HeadlessThemeService : IThemeService
-    {
-        public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
-        public void ApplyTheme(ClientThemeMode mode) => CurrentMode = mode;
     }
 
     private sealed class HeadlessDialogService : IDialogService

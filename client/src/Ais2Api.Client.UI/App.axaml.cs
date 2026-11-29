@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.UI.Themes;
 using Ais2Api.Client.UI.ViewModels;
 using Ais2Api.Client.UI.Views;
 using Avalonia;
@@ -26,6 +27,10 @@ public partial class Ais2ApiApp : Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
+
+        // Accent colors are computed from a palette, so they are written here instead of in Tokens.axaml.
+        // Blue is the default until the theme service applies the saved choice.
+        AccentResources.Apply(Resources, AccentPalette.Blue);
     }
 
     public override void OnFrameworkInitializationCompleted()

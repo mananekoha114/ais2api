@@ -1,0 +1,61 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    Status badge and dot (WebUI .badge and .dot). Tones: success, caution, critical, accent; a badge
+    without a tone is neutral. Badge text and icons inherit the tone through TextElement.Foreground.
+  -->
+  <Style Selector="Border.badge">
+    <Setter Property="MinHeight" Value="22" />
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusPill}" />
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="TextElement.FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.badge.success">
+    <Setter Property="Background" Value="{DynamicResource Ais.SuccessBackgroundBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource Ais.SuccessBrush}" />
+  </Style>
+  <Style Selector="Border.badge.caution">
+    <Setter Property="Background" Value="{DynamicResource Ais.CautionBackgroundBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource Ais.CautionBadgeForegroundBrush}" />
+  </Style>
+  <Style Selector="Border.badge.critical">
+    <Setter Property="Background" Value="{DynamicResource Ais.CriticalBackgroundBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource Ais.CriticalBrush}" />
+  </Style>
+  <Style Selector="Border.badge.accent">
+    <Setter Property="Background" Value="{DynamicResource Ais.AccentBrush}" />
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource Ais.TextOnAccentBrush}" />
+  </Style>
+  <Style Selector="Border.badge.outline">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeSecondaryBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Border.badge PathIcon">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+  </Style>
+
+  <Style Selector="Ellipse.dot">
+    <Setter Property="Width" Value="8" />
+    <Setter Property="Height" Value="8" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Fill" Value="{DynamicResource Ais.NeutralStatusBrush}" />
+  </Style>
+  <Style Selector="Ellipse.dot.success">
+    <Setter Property="Fill" Value="{DynamicResource Ais.SuccessBrush}" />
+  </Style>
+  <Style Selector="Ellipse.dot.caution">
+    <Setter Property="Fill" Value="{DynamicResource Ais.CautionBrush}" />
+  </Style>
+  <Style Selector="Ellipse.dot.critical">
+    <Setter Property="Fill" Value="{DynamicResource Ais.CriticalBrush}" />
+  </Style>
+  <Style Selector="Ellipse.dot.accent">
+    <Setter Property="Fill" Value="{DynamicResource Ais.AccentBrush}" />
+  </Style>
+</Styles>

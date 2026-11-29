@@ -22,12 +22,6 @@ internal sealed class SyncUiDispatcher : IUiDispatcher
     public void Post(Action action) => action();
 }
 
-internal sealed class FakeThemeService : IThemeService
-{
-    public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
-    public void ApplyTheme(ClientThemeMode mode) => CurrentMode = mode;
-}
-
 internal sealed class FakeDialogService : IDialogService
 {
     public bool ConfirmResult { get; set; } = true;
@@ -310,7 +304,7 @@ internal sealed class MockAcpServer : IAsyncDisposable
 
 internal static class TestContextFactory
 {
-    public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, FakeThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
+    public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, InMemoryThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
         Func<GatewayProfile, string?, IAcpTransport> transportFactory,
         bool isMacOs = false)
     {
@@ -318,7 +312,7 @@ internal static class TestContextFactory
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
         var dialogs = new FakeDialogService();
         var files = new FakeFileTransferService();
-        var theme = new FakeThemeService();
+        var theme = new InMemoryThemeService();
         var sys = new FakeSystemIntegration();
         var host = new FakeGatewayProcessHost();
 

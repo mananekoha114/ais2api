@@ -30,10 +30,13 @@ internal sealed class ShotOptions
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
           --scale <factor>   Render scaling, for example 2 for HiDPI images (default: 1)
+          --accent <name>    Accent color: blue, teal, purple, plum, slate or system
+                             (default: blue)
           -h, --help         Show this help.
 
-        Files are named <page>-<theme>-<width>x<height>.png. The tool renders the real
-        MainShellView against an in-memory synthetic gateway; it never contacts a real gateway.
+        Files are named <page>-<theme>-<width>x<height>.png, with the accent added after the
+        theme when it is not blue. The tool renders the real MainShellView against an in-memory
+        synthetic gateway; it never contacts a real gateway.
         """;
 
     public static IReadOnlyList<ShotPage> AllPages { get; } =
@@ -60,7 +63,14 @@ internal sealed class ShotOptions
     public IReadOnlyList<string> Themes { get; private init; } = AllThemes;
     public IReadOnlyList<ShotSize> Sizes { get; private init; } = DefaultSizes;
     public double Scale { get; private init; } = 1.0;
+    public ClientAccent Accent { get; private init; } = ClientAccent.Blue;
     public bool ShowHelp { get; private init; }
+
+    /// <summary>Output file name for one capture.</summary>
+    public string FileName(ShotPage page, string theme, ShotSize size) =>
+        Accent == ClientAccent.Blue
+            ? $"{page.Name}-{theme}-{size}.png"
+            : $"{page.Name}-{theme}-{Accent.ToString().ToLowerInvariant()}-{size}.png";
 
     /// <exception cref="ArgumentException">The arguments are invalid.</exception>
     public static ShotOptions Parse(IReadOnlyList<string> args)
@@ -70,6 +80,7 @@ internal sealed class ShotOptions
         IReadOnlyList<string> themes = AllThemes;
         IReadOnlyList<ShotSize> sizes = DefaultSizes;
         double scale = 1.0;
+        ClientAccent accent = ClientAccent.Blue;
 
         for (int i = 0; i < args.Count; i++)
         {
@@ -99,6 +110,9 @@ internal sealed class ShotOptions
                     }
 
                     break;
+                case "--accent":
+                    accent = ParseAccent(Value(args, ref i, arg));
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{arg}'.");
             }
@@ -116,6 +130,7 @@ internal sealed class ShotOptions
             Themes = themes,
             Sizes = sizes,
             Scale = scale,
+            Accent = accent,
         };
     }
 
@@ -149,6 +164,11 @@ internal sealed class ShotOptions
     private static string ParseTheme(string name) =>
         AllThemes.FirstOrDefault(t => string.Equals(t, name, StringComparison.OrdinalIgnoreCase))
         ?? throw new ArgumentException($"Unknown theme '{name}'. Use light or dark.");
+
+    private static ClientAccent ParseAccent(string name) =>
+        Enum.TryParse(name, ignoreCase: true, out ClientAccent accent) && Enum.IsDefined(accent) && !char.IsDigit(name[0])
+            ? accent
+            : throw new ArgumentException($"Unknown accent '{name}'. Use blue, teal, purple, plum, slate or system.");
 
     private static ShotSize ParseSize(string value)
     {

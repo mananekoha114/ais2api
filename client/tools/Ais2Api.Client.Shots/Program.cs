@@ -99,6 +99,7 @@ internal static class ShotRunner
                 return 1;
             }
 
+            context.Theme.ApplyAccent(options.Accent);
             shell.Logs.IngestStreamChunk(gateway.BuildJournalChunk());
             await WaitIdleAsync(shell.DashboardQueue);
             context.Notifications.Dismiss();
@@ -122,7 +123,7 @@ internal static class ShotRunner
                     Application.Current!.RequestedThemeVariant = theme == "dark" ? ThemeVariant.Dark : ThemeVariant.Light;
                     foreach (ShotSize size in options.Sizes)
                     {
-                        string path = Path.Combine(options.OutputDirectory, $"{page.Name}-{theme}-{size}.png");
+                        string path = Path.Combine(options.OutputDirectory, options.FileName(page, theme, size));
                         await CaptureAsync(shell, size, options.Scale, path);
                         Console.WriteLine(path);
                         written++;

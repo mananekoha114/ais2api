@@ -1,0 +1,199 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    Fluent 2 design tokens. Values are copied from webui/src/styles/tokens.css (WinUI 3 theme
+    resources) so the client and the WebUI share one visual language. Key names follow the CSS
+    variables: (text-secondary) becomes Ais.TextSecondaryBrush.
+  -->
+  <!--
+    Like FluentTheme, light values live under "Default": lookups for the Light variant fall back to it,
+    and brushes declared under Default (including Fluent's own) resolve their colors from it.
+  -->
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Default">
+        <SolidColorBrush x:Key="Ais.TextPrimaryBrush" Color="#E4000000" />
+        <SolidColorBrush x:Key="Ais.TextSecondaryBrush" Color="#9B000000" />
+        <SolidColorBrush x:Key="Ais.TextTertiaryBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.TextDisabledBrush" Color="#5C000000" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentSecondaryBrush" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="Ais.SolidBaseBrush" Color="#FFF3F3F3" />
+        <SolidColorBrush x:Key="Ais.SolidSecondaryBrush" Color="#FFEEEEEE" />
+        <SolidColorBrush x:Key="Ais.SolidTertiaryBrush" Color="#FFF9F9F9" />
+        <SolidColorBrush x:Key="Ais.LayerDefaultBrush" Color="#80FFFFFF" />
+        <SolidColorBrush x:Key="Ais.LayerAltBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardDefaultBrush" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardSecondaryBrush" Color="#80F6F6F6" />
+        <SolidColorBrush x:Key="Ais.CardStrokeBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.SurfaceStrokeBrush" Color="#66757575" />
+        <SolidColorBrush x:Key="Ais.DividerBrush" Color="#14000000" />
+        <SolidColorBrush x:Key="Ais.ControlDefaultBrush" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlSecondaryBrush" Color="#80F9F9F9" />
+        <SolidColorBrush x:Key="Ais.ControlTertiaryBrush" Color="#4CF9F9F9" />
+        <SolidColorBrush x:Key="Ais.ControlDisabledBrush" Color="#4CF9F9F9" />
+        <SolidColorBrush x:Key="Ais.ControlInputActiveBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeSecondaryBrush" Color="#29000000" />
+        <SolidColorBrush x:Key="Ais.ControlStrongStrokeBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.ControlStrongFillBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.ControlAltSecondaryBrush" Color="#06000000" />
+        <SolidColorBrush x:Key="Ais.ControlAltTertiaryBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.ControlOnImageBrush" Color="#C9FFFFFF" />
+        <SolidColorBrush x:Key="Ais.SubtleSecondaryBrush" Color="#0A000000" />
+        <SolidColorBrush x:Key="Ais.SubtleTertiaryBrush" Color="#06000000" />
+        <SolidColorBrush x:Key="Ais.AcrylicBrush" Color="#EBFCFCFC" />
+        <SolidColorBrush x:Key="Ais.AcrylicBaseBrush" Color="#E6F3F3F3" />
+        <SolidColorBrush x:Key="Ais.SmokeBrush" Color="#4C000000" />
+        <SolidColorBrush x:Key="Ais.SuccessBrush" Color="#FF0F7B0F" />
+        <SolidColorBrush x:Key="Ais.SuccessBackgroundBrush" Color="#FFDFF6DD" />
+        <SolidColorBrush x:Key="Ais.CautionBrush" Color="#FF9D5D00" />
+        <SolidColorBrush x:Key="Ais.CautionBackgroundBrush" Color="#FFFFF4CE" />
+        <SolidColorBrush x:Key="Ais.CautionBadgeForegroundBrush" Color="#FF9D5D00" />
+        <SolidColorBrush x:Key="Ais.CriticalBrush" Color="#FFC42B1C" />
+        <SolidColorBrush x:Key="Ais.CriticalBackgroundBrush" Color="#FFFDE7E9" />
+        <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
+        <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#80F6F6F6" />
+
+        <!-- Accent: SystemAccentColor and Ais.AccentTextColor are written per theme by AccentResources. -->
+        <SolidColorBrush x:Key="Ais.AccentBrush" Color="{DynamicResource SystemAccentColor}" />
+        <SolidColorBrush x:Key="Ais.AccentHoverBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.9" />
+        <SolidColorBrush x:Key="Ais.AccentPressedBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.8" />
+        <SolidColorBrush x:Key="Ais.AccentTextBrush" Color="{DynamicResource Ais.AccentTextColor}" />
+        <SolidColorBrush x:Key="Ais.AccentTrackBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.18" />
+
+        <!-- Fluent overrides: WinUI hover/pressed accent fills and on-accent glyph colors. -->
+        <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{DynamicResource SystemAccentColor}" Opacity="0.9" />
+        <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{DynamicResource SystemAccentColor}" Opacity="0.8" />
+        <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminate" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminatePointerOver" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminatePressed" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPointerOver" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPressed" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#B2FFFFFF" />
+        <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{DynamicResource Ais.AccentTextColor}" />
+        <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="{DynamicResource Ais.AccentTextColor}" />
+    </ResourceDictionary>
+
+    <ResourceDictionary x:Key="Dark">
+        <SolidColorBrush x:Key="Ais.TextPrimaryBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextSecondaryBrush" Color="#C8FFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextTertiaryBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextDisabledBrush" Color="#5DFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentBrush" Color="#FF000000" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentSecondaryBrush" Color="#80000000" />
+        <SolidColorBrush x:Key="Ais.SolidBaseBrush" Color="#FF202020" />
+        <SolidColorBrush x:Key="Ais.SolidSecondaryBrush" Color="#FF1C1C1C" />
+        <SolidColorBrush x:Key="Ais.SolidTertiaryBrush" Color="#FF282828" />
+        <SolidColorBrush x:Key="Ais.LayerDefaultBrush" Color="#4C3A3A3A" />
+        <SolidColorBrush x:Key="Ais.LayerAltBrush" Color="#0EFFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardDefaultBrush" Color="#0DFFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardSecondaryBrush" Color="#08FFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardStrokeBrush" Color="#1A000000" />
+        <SolidColorBrush x:Key="Ais.SurfaceStrokeBrush" Color="#66757575" />
+        <SolidColorBrush x:Key="Ais.DividerBrush" Color="#15FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlDefaultBrush" Color="#0FFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlSecondaryBrush" Color="#15FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlTertiaryBrush" Color="#08FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlDisabledBrush" Color="#0BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlInputActiveBrush" Color="#B21E1E1E" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeBrush" Color="#12FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeSecondaryBrush" Color="#18FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrongStrokeBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrongFillBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlAltSecondaryBrush" Color="#1A000000" />
+        <SolidColorBrush x:Key="Ais.ControlAltTertiaryBrush" Color="#0BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlOnImageBrush" Color="#B21C1C1C" />
+        <SolidColorBrush x:Key="Ais.SubtleSecondaryBrush" Color="#0FFFFFFF" />
+        <SolidColorBrush x:Key="Ais.SubtleTertiaryBrush" Color="#0BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.AcrylicBrush" Color="#F22C2C2C" />
+        <SolidColorBrush x:Key="Ais.AcrylicBaseBrush" Color="#E6202020" />
+        <SolidColorBrush x:Key="Ais.SmokeBrush" Color="#4C000000" />
+        <SolidColorBrush x:Key="Ais.SuccessBrush" Color="#FF6CCB5F" />
+        <SolidColorBrush x:Key="Ais.SuccessBackgroundBrush" Color="#FF393D1B" />
+        <SolidColorBrush x:Key="Ais.CautionBrush" Color="#FFFCE100" />
+        <SolidColorBrush x:Key="Ais.CautionBackgroundBrush" Color="#FF433519" />
+        <SolidColorBrush x:Key="Ais.CautionBadgeForegroundBrush" Color="#FFFFE46B" />
+        <SolidColorBrush x:Key="Ais.CriticalBrush" Color="#FFFF99A4" />
+        <SolidColorBrush x:Key="Ais.CriticalBackgroundBrush" Color="#FF442726" />
+        <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
+        <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#08FFFFFF" />
+
+        <!-- Accent: SystemAccentColor and Ais.AccentTextColor are written per theme by AccentResources. -->
+        <SolidColorBrush x:Key="Ais.AccentBrush" Color="{DynamicResource SystemAccentColor}" />
+        <SolidColorBrush x:Key="Ais.AccentHoverBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.9" />
+        <SolidColorBrush x:Key="Ais.AccentPressedBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.8" />
+        <SolidColorBrush x:Key="Ais.AccentTextBrush" Color="{DynamicResource Ais.AccentTextColor}" />
+        <SolidColorBrush x:Key="Ais.AccentTrackBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.22" />
+
+        <!-- Fluent overrides: WinUI hover/pressed accent fills and on-accent glyph colors. -->
+        <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{DynamicResource SystemAccentColor}" Opacity="0.9" />
+        <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{DynamicResource SystemAccentColor}" Opacity="0.8" />
+        <SolidColorBrush x:Key="AccentButtonForeground" Color="#FF000000" />
+        <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FF000000" />
+        <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#80000000" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#FF000000" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#FF000000" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#80000000" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminate" Color="#FF000000" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminatePointerOver" Color="#FF000000" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminatePressed" Color="#80000000" />
+        <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="#FF000000" />
+        <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPointerOver" Color="#FF000000" />
+        <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPressed" Color="#80000000" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FF000000" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FF000000" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#80000000" />
+        <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{DynamicResource Ais.AccentTextColor}" />
+        <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="{DynamicResource Ais.AccentTextColor}" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+
+  <!-- Danger button states over Ais.CriticalSolidBrush, the same red in both themes (WebUI .btn.danger). -->
+  <SolidColorBrush x:Key="Ais.DangerHoverBrush" Color="#E6C42B1C" />
+  <SolidColorBrush x:Key="Ais.DangerPressedBrush" Color="#CCC42B1C" />
+  <SolidColorBrush x:Key="Ais.DangerForegroundBrush" Color="#FFFFFFFF" />
+  <SolidColorBrush x:Key="Ais.DangerForegroundPressedBrush" Color="#CCFFFFFF" />
+
+  <!-- Shape: WinUI control (4) and overlay (8) radii, also used by every Fluent control. -->
+  <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+  <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
+  <CornerRadius x:Key="Ais.RadiusControl">4</CornerRadius>
+  <CornerRadius x:Key="Ais.RadiusOverlay">8</CornerRadius>
+  <CornerRadius x:Key="Ais.RadiusPill">999</CornerRadius>
+
+  <!-- WinUI buttons: 32px tall with 12px side padding (Fluent default is 8px). -->
+  <Thickness x:Key="ButtonPadding">12,5,12,6</Thickness>
+
+  <!--
+    Type: platform font stacks. The first installed family renders Latin text; the families after
+    it are tried in order for missing glyphs (CJK), before the platform fallback.
+  -->
+  <FontFamily x:Key="Ais.FontText">Segoe UI Variable Text, Segoe UI, $Default, PingFang SC, Hiragino Sans GB, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC</FontFamily>
+  <FontFamily x:Key="Ais.FontDisplay">Segoe UI Variable Display, Segoe UI, $Default, PingFang SC, Hiragino Sans GB, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC</FontFamily>
+  <FontFamily x:Key="Ais.FontMono">Cascadia Mono, Cascadia Code, Consolas, SF Mono, Menlo, monospace, Microsoft YaHei UI, PingFang SC, Noto Sans Mono CJK SC, $Default</FontFamily>
+  <StaticResource x:Key="ContentControlThemeFontFamily" ResourceKey="Ais.FontText" />
+
+  <x:Double x:Key="Ais.FontSizeCaption">12</x:Double>
+  <x:Double x:Key="Ais.FontSizeBody">14</x:Double>
+  <x:Double x:Key="Ais.FontSizeMono">13</x:Double>
+  <x:Double x:Key="Ais.FontSizeSubtitle">20</x:Double>
+  <x:Double x:Key="Ais.FontSizeTitle">28</x:Double>
+  <x:Double x:Key="Ais.FontSizeTitleLarge">40</x:Double>
+
+  <!-- Layout -->
+  <x:Double x:Key="Ais.TitleBarHeight">48</x:Double>
+  <x:Double x:Key="Ais.PaneExpandedWidth">280</x:Double>
+  <x:Double x:Key="Ais.PaneCompactWidth">48</x:Double>
+  <x:Double x:Key="Ais.ContentMaxWidth">1200</x:Double>
+</ResourceDictionary>
