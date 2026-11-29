@@ -513,6 +513,8 @@ class ClientPackageValidatorTests(unittest.TestCase):
             'assets/notices/share/doc/ais2api/SOURCE_OFFER.md': b'https://github.com/mananekoha114/ais2api\n',
             'assets/notices/share/doc/ais2api/THIRD_PARTY_NOTICES.md': b'third party\n',
         }
+        for lic in checker.REQUIRED_ANDROID_LICENSES:
+            entries[f'assets/notices/share/doc/ais2api/licenses/client/{lic}'] = f'{lic} text\n'.encode('utf-8')
         if extra_entries:
             entries.update(extra_entries)
         if drop_entry:
@@ -543,6 +545,10 @@ class ClientPackageValidatorTests(unittest.TestCase):
         self._run_fail(self._make_apk(with_debug_info=True), 'unstripped_elf_debug_info')
         self._run_fail(self._make_apk(so_mode=b'dev'), 'dev_build_in_release_archive')
         self._run_fail(self._make_apk(machine=62), 'unexpected_ELF_architecture')
+        self._run_fail(
+            self._make_apk(drop_entry='assets/notices/share/doc/ais2api/licenses/client/android/android-java-libraries-NOTICES.txt'),
+            'missing_client_license:android/android-java-libraries-NOTICES.txt',
+        )
         self._run_fail(
             self._make_apk(drop_entry='assets/notices/share/doc/ais2api/SOURCE_OFFER.md'),
             'missing_or_empty_doc:SOURCE_OFFER.md',
