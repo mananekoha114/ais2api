@@ -194,11 +194,11 @@ internal sealed class ShotOptions
             int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int width) &&
             int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int height) &&
             width is >= 320 and <= 3840 &&
-            height is >= 320 and <= 2160)
+            height is >= 320 and <= 4320)
         {
             return new ShotSize(width, height);
         }
 
-        throw new ArgumentException($"Invalid size '{value}'. Use WIDTHxHEIGHT between 320x320 and 3840x2160.");
+        throw new ArgumentException($"Invalid size '{value}'. Use WIDTHxHEIGHT between 320x320 and 3840x4320.");
     }
 }

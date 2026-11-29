@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.Themes;
@@ -150,9 +152,71 @@ internal sealed class FakeAccentSource(Color? accent) : ISystemAccentSource
 /// button, and every style class of the design system.
 /// </summary>
 [Collection(HeadlessCollection.Name)]
-public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
+public sealed partial class ThemeResourceTests(HeadlessSessionFixture fixture)
 {
     public static TheoryData<string> Variants => new() { "Light", "Dark" };
+
+    [GeneratedRegex(@"<StaticResource x:Key=""(?<key>[^""]+)"" ResourceKey=""(?<token>[^""]+)"" />")]
+    private static partial Regex AliasPattern();
+
+    [Fact]
+    public Task FluentControlResourcesAliasTheTokensOfEachTheme() =>
+        fixture.Session.Dispatch(() =>
+        {
+            Application app = Application.Current!;
+            string tokensFile = System.IO.Path.GetFullPath(System.IO.Path.Combine(
+                System.IO.Path.GetDirectoryName(ThisFilePath())!, "..", "..", "src", "Ais2Api.Client.UI", "Themes", "Tokens.axaml"));
+            (string Key, string Token)[] aliases =
+            [
+                .. AliasPattern().Matches(File.ReadAllText(tokensFile))
+                    .Select(static m => (m.Groups["key"].Value, m.Groups["token"].Value))
+                    .Distinct(),
+            ];
+            Assert.True(aliases.Length > 250, $"Only {aliases.Length} aliases in {tokensFile}.");
+
+            foreach (ThemeVariant variant in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+            {
+                foreach ((string key, string token) in aliases)
+                {
+                    Assert.True(app.TryGetResource(token, variant, out object? expected), $"{token} ({variant})");
+                    Assert.True(app.TryGetResource(key, variant, out object? actual), $"{key} ({variant})");
+                    Assert.True(ReferenceEquals(expected, actual), $"{key} does not resolve to {token} in {variant}.");
+                }
+            }
+
+            Assert.True(app.TryGetResource("ButtonBackground", ThemeVariant.Light, out object? light));
+            Assert.True(app.TryGetResource("ButtonBackground", ThemeVariant.Dark, out object? dark));
+            Assert.NotEqual(SolidColor(light as IBrush, "light"), SolidColor(dark as IBrush, "dark"));
+        }, CancellationToken.None);
+
+    [Fact]
+    public Task FocusedInputBorderFollowsTheAccent() =>
+        fixture.Session.Dispatch(() =>
+        {
+            Application app = Application.Current!;
+            var service = new AvaloniaThemeService();
+            try
+            {
+                AssertFocusedBorder(AccentPalette.Blue);
+                service.ApplyAccent(ClientAccent.Plum);
+                AssertFocusedBorder(AccentPalette.Plum);
+            }
+            finally
+            {
+                service.ApplyAccent(ClientAccent.Blue);
+            }
+
+            void AssertFocusedBorder(AccentPalette palette)
+            {
+                foreach (bool dark in new[] { false, true })
+                {
+                    ThemeVariant variant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+                    Assert.True(app.TryGetResource("TextControlBorderBrushFocused", variant, out object? value));
+                    var brush = Assert.IsType<LinearGradientBrush>(value);
+                    Assert.Equal(palette.FillFor(dark), brush.GradientStops[0].Color);
+                }
+            }
+        }, CancellationToken.None);
 
     [Fact]
     public Task AccentChangesRecolorTokensAndFluentControlsInBothThemes() =>
@@ -290,6 +354,8 @@ public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
                 var codeBlock = new Border { Classes = { "code-block" }, Child = code };
                 var segmented = new ListBox { Classes = { "segmented" }, ItemsSource = new[] { "全部", "可用", "冷却" }, SelectedIndex = 1 };
                 var hyperlink = new HyperlinkButton { Content = "docs" };
+                var plainButton = new Button { Content = "默认" };
+                var input = new TextBox { PlaceholderText = "搜索" };
 
                 var window = new Window
                 {
@@ -301,6 +367,12 @@ public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
                         Children =
                         {
                             caption, title, mono, subtle, danger, icon, card, badge, dot, codeBlock, segmented, hyperlink,
+                            plainButton, input,
+                            new ComboBox { ItemsSource = new[] { "按模型", "按账号" }, SelectedIndex = 0 },
+                            new CheckBox { Content = "选项", IsChecked = true },
+                            new RadioButton { Content = "本机", IsChecked = true },
+                            new ToggleSwitch { IsChecked = true },
+                            new Expander { Header = "高级", IsExpanded = true, Content = new TextBlock { Text = "内容" } },
                             new Border { Classes = { "list-item" }, Child = new TextBlock { Text = "row" } },
                             new Border { Classes = { "divider" } },
                             new Border { Classes = { "skeleton" }, Width = 120 },
@@ -348,6 +420,10 @@ public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
                 Assert.Equal(Token("Ais.CriticalBrush"), SolidColor(dot.Fill, "Ellipse.dot"));
                 Assert.Equal(12.5, code.FontSize);
                 Assert.Equal(Token("Ais.AccentTextBrush"), SolidColor(hyperlink.Foreground, "HyperlinkButton"));
+                Assert.Equal(Token("Ais.ControlDefaultBrush"), SolidColor(TemplatePart(plainButton).Background, "Button"));
+                Assert.Same(Resource("Ais.ControlElevationBorderBrush"), TemplatePart(plainButton).BorderBrush);
+                Assert.Same(Resource("Ais.TextControlElevationBorderBrush"), input.BorderBrush);
+                Assert.Equal(new Thickness(11, 5, 11, 6), input.Padding);
 
                 ListBoxItem[] items = [.. segmented.GetVisualDescendants().OfType<ListBoxItem>()];
                 Assert.Equal(3, items.Length);
@@ -374,6 +450,8 @@ public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
                 return value;
             }
         }, CancellationToken.None);
+
+    private static string ThisFilePath([CallerFilePath] string path = "") => path;
 
     private static ContentPresenter TemplatePart(Button button) =>
         button.GetVisualDescendants().OfType<ContentPresenter>().First(static p => p.Name == "PART_ContentPresenter");

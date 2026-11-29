@@ -409,7 +409,7 @@
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
     <Setter Property="Padding" Value="16,12" />
     <Setter Property="MinHeight" Value="68" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
@@ -434,6 +434,7 @@
             <StackPanel Name="PART_Text" Grid.Column="1" VerticalAlignment="Center">
               <TextBlock Name="PART_Header" Text="{TemplateBinding Header}" LineHeight="20" TextWrapping="Wrap" />
               <TextBlock Name="PART_Description"
+                         Margin="0,2,0,0"
                          Text="{TemplateBinding Description}"
                          Foreground="{DynamicResource Ais.TextSecondaryBrush}"
                          FontSize="{DynamicResource Ais.FontSizeCaption}"

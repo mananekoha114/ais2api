@@ -10,9 +10,11 @@ using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace Ais2Api.Client.Shots;
 
@@ -122,6 +124,38 @@ internal static class Gallery
                     IsClosable = false,
                 },
             },
+        });
+
+        root.Children.Add(Section("标准控件"));
+        var focused = new TextBox { Text = "gemini-3.1-flash-lite", Width = 220 };
+        focused.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() => focused.Focus());
+        root.Children.Add(Wrap(
+            new Button { Content = "默认" },
+            new Button { Content = "强调", Classes = { "accent" } },
+            new Button { Content = "透明", Classes = { "subtle" } },
+            new Button { Content = "删除", Classes = { "danger" } },
+            new Button { Content = "不可用", IsEnabled = false },
+            new Button { Content = "不可用", Classes = { "accent" }, IsEnabled = false },
+            new ToggleButton { Content = "已选中", IsChecked = true }));
+        root.Children.Add(Wrap(
+            new TextBox { PlaceholderText = "搜索账号", Width = 220 },
+            focused,
+            new TextBox { Text = "只读", IsEnabled = false, Width = 160 },
+            new ComboBox { ItemsSource = new[] { "按模型", "按账号" }, SelectedIndex = 0, Width = 160 }));
+        root.Children.Add(Wrap(
+            new CheckBox { Content = "未选" },
+            new CheckBox { Content = "已选", IsChecked = true },
+            new CheckBox { Content = "部分", IsThreeState = true, IsChecked = null },
+            new RadioButton { Content = "本机", GroupName = "g", IsChecked = true },
+            new RadioButton { Content = "远程", GroupName = "g" },
+            new ToggleSwitch { IsChecked = false, OnContent = null, OffContent = null },
+            new ToggleSwitch { IsChecked = true, OnContent = null, OffContent = null }));
+        root.Children.Add(new Expander
+        {
+            Header = "本机初始化",
+            IsExpanded = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = new TextBlock { Text = "安装 Camoufox 并生成凭据库。", Classes = { "secondary" } },
         });
 
         root.Children.Add(Section("设置卡"));

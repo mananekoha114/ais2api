@@ -82,6 +82,329 @@
         <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#B2FFFFFF" />
         <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{DynamicResource Ais.AccentTextColor}" />
         <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="{DynamicResource Ais.AccentTextColor}" />
+
+        <!--
+          Fluent 2 control borders (WebUI controls.css): a darker bottom edge for buttons, a strong
+          bottom stroke for inputs and a 2px accent bottom edge for focused inputs. Each gradient is
+          defined over the top 3px or 2px and flipped to the bottom of whatever it paints, as in WinUI.
+        -->
+        <SolidColorBrush x:Key="Ais.TransparentBrush" Color="#00FFFFFF" />
+        <SolidColorBrush x:Key="Ais.AccentDisabledBrush" Color="#37000000" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentDisabledBrush" Color="#FFFFFFFF" />
+        <LinearGradientBrush x:Key="Ais.ControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#29000000" />
+          <GradientStop Offset="1" Color="#0F000000" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.AccentControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#66000000" />
+          <GradientStop Offset="1" Color="#14FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.5" Color="#72000000" />
+          <GradientStop Offset="0.5" Color="#0F000000" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlFocusedBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="1" Color="{DynamicResource SystemAccentColor}" />
+          <GradientStop Offset="1" Color="#0F000000" />
+        </LinearGradientBrush>
+
+        <!-- Fluent control resources mapped to the WebUI tokens above. -->
+        <!-- Buttons (.btn): control fills with an elevation border. -->
+        <StaticResource x:Key="ButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="RepeatButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="RepeatButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="RepeatButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="RepeatButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="RepeatButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RepeatButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RepeatButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="RepeatButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Toggle and split buttons: like buttons, accent while checked. -->
+        <StaticResource x:Key="ToggleButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="Ais.TextOnAccentSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminate" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminatePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminatePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminateDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminate" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminatePointerOver" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminatePressed" ResourceKey="Ais.TextOnAccentSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminateDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminate" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminatePointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminatePressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminateDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="SplitButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="SplitButtonForegroundChecked" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="SplitButtonForegroundCheckedPointerOver" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="SplitButtonForegroundCheckedPressed" ResourceKey="Ais.TextOnAccentSecondaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundCheckedDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushChecked" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushCheckedPointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushCheckedPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushCheckedDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Accent buttons (.btn.accent): fills come from the accent; borders and the disabled state. -->
+        <StaticResource x:Key="AccentButtonBackgroundDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="AccentButtonForegroundDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrush" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrushPointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Text boxes (.input): strong bottom stroke; solid fill and accent bottom edge when focused. -->
+        <StaticResource x:Key="TextControlBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="Ais.ControlInputActiveBrush" />
+        <StaticResource x:Key="TextControlBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="TextControlForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="TextControlForegroundFocused" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="TextControlForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="TextControlBorderBrush" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="Ais.TextControlFocusedBorderBrush" />
+        <StaticResource x:Key="TextControlBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Combo boxes (.select): styled like text boxes; the drop-down is a solid flyout surface. -->
+        <StaticResource x:Key="ComboBoxBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundUnfocused" ResourceKey="Ais.ControlInputActiveBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused" ResourceKey="Ais.TextControlFocusedBorderBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="Ais.TextControlFocusedBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushPressed" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ComboBoxForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ComboBoxForegroundFocused" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxForegroundFocusedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxPlaceHolderForeground" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxPlaceHolderForegroundFocusedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForeground" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocusedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="ComboBoxItemBackground" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundPointerOver" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundPressed" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelected" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelectedDisabled" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushPointerOver" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushPressed" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelected" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelectedPointerOver" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelectedPressed" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelectedDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelected" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelectedPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelectedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelectedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Check boxes and radio buttons (.check): strong stroke boxes that fill with the accent. -->
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUnchecked" ResourceKey="Ais.ControlAltSecondaryBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPressed" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUnchecked" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminate" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminateDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminateDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUnchecked" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundChecked" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminate" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUncheckedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="CheckBoxForegroundCheckedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminateDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStroke" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStrokePointerOver" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStrokePressed" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStrokeDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFill" ResourceKey="Ais.ControlAltSecondaryBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFillPointerOver" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFillPressed" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFillDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokeDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="RadioButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RadioButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RadioButtonForegroundPressed" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RadioButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Toggle switches (WebUI FToggle): strong stroke track when off, accent track when on. -->
+        <StaticResource x:Key="ToggleSwitchFillOff" ResourceKey="Ais.ControlAltSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOffPointerOver" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOffPressed" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOffDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOff" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOffPointerOver" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOffPressed" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOffDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOff" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOffPointerOver" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOffPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOffDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOnDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOnDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOnDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchContentForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ToggleSwitchHeaderForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Expanders: a card header over a secondary card body. -->
+        <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="Ais.CardDefaultBrush" />
+        <StaticResource x:Key="ExpanderHeaderBackgroundPointerOver" ResourceKey="Ais.CardDefaultBrush" />
+        <StaticResource x:Key="ExpanderHeaderBackgroundPressed" ResourceKey="Ais.CardDefaultBrush" />
+        <StaticResource x:Key="ExpanderHeaderBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrush" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrushPointerOver" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrushPressed" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrushDisabled" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderHeaderForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderHeaderForegroundPressed" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderHeaderForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ExpanderContentBackground" ResourceKey="Ais.CardSecondaryBrush" />
+        <StaticResource x:Key="ExpanderContentBorderBrush" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderChevronBackground" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBackgroundPointerOver" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ExpanderChevronBackgroundPressed" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="ExpanderChevronBackgroundDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrush" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrushPointerOver" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrushPressed" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrushDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderChevronForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderChevronForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ExpanderChevronForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Flyouts, menus and tool tips: solid flyout surfaces (WebUI FMenu without the blur). -->
+        <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="FlyoutBorderThemeBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="MenuFlyoutPresenterBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutPresenterBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackground" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackgroundPointerOver" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackgroundPressed" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackgroundDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevron" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronPointerOver" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronPressed" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronSubMenuOpened" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToolTipBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="ToolTipBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="ToolTipForeground" ResourceKey="Ais.TextPrimaryBrush" />
     </ResourceDictionary>
 
     <ResourceDictionary x:Key="Dark">
@@ -156,6 +479,329 @@
         <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#80000000" />
         <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{DynamicResource Ais.AccentTextColor}" />
         <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="{DynamicResource Ais.AccentTextColor}" />
+
+        <!--
+          Fluent 2 control borders (WebUI controls.css): a darker bottom edge for buttons, a strong
+          bottom stroke for inputs and a 2px accent bottom edge for focused inputs. Each gradient is
+          defined over the top 3px or 2px and flipped to the bottom of whatever it paints, as in WinUI.
+        -->
+        <SolidColorBrush x:Key="Ais.TransparentBrush" Color="#00FFFFFF" />
+        <SolidColorBrush x:Key="Ais.AccentDisabledBrush" Color="#28FFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentDisabledBrush" Color="#87FFFFFF" />
+        <LinearGradientBrush x:Key="Ais.ControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#18FFFFFF" />
+          <GradientStop Offset="1" Color="#12FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.AccentControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#24000000" />
+          <GradientStop Offset="1" Color="#14FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.5" Color="#8BFFFFFF" />
+          <GradientStop Offset="0.5" Color="#12FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlFocusedBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="1" Color="{DynamicResource SystemAccentColor}" />
+          <GradientStop Offset="1" Color="#12FFFFFF" />
+        </LinearGradientBrush>
+
+        <!-- Fluent control resources mapped to the WebUI tokens above. -->
+        <!-- Buttons (.btn): control fills with an elevation border. -->
+        <StaticResource x:Key="ButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="RepeatButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="RepeatButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="RepeatButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="RepeatButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="RepeatButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RepeatButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RepeatButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="RepeatButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="RepeatButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Toggle and split buttons: like buttons, accent while checked. -->
+        <StaticResource x:Key="ToggleButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="Ais.TextOnAccentSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminate" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminatePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminatePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundIndeterminateDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminate" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminatePointerOver" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminatePressed" ResourceKey="Ais.TextOnAccentSecondaryBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundIndeterminateDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminate" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminatePointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminatePressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushIndeterminateDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="SplitButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrush" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushPointerOver" ResourceKey="Ais.ControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="SplitButtonBackgroundCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="SplitButtonForegroundChecked" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="SplitButtonForegroundCheckedPointerOver" ResourceKey="Ais.TextOnAccentBrush" />
+        <StaticResource x:Key="SplitButtonForegroundCheckedPressed" ResourceKey="Ais.TextOnAccentSecondaryBrush" />
+        <StaticResource x:Key="SplitButtonForegroundCheckedDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushChecked" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushCheckedPointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushCheckedPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="SplitButtonBorderBrushCheckedDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Accent buttons (.btn.accent): fills come from the accent; borders and the disabled state. -->
+        <StaticResource x:Key="AccentButtonBackgroundDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="AccentButtonForegroundDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrush" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrushPointerOver" ResourceKey="Ais.AccentControlElevationBorderBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrushPressed" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="AccentButtonBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Text boxes (.input): strong bottom stroke; solid fill and accent bottom edge when focused. -->
+        <StaticResource x:Key="TextControlBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="Ais.ControlInputActiveBrush" />
+        <StaticResource x:Key="TextControlBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="TextControlForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="TextControlForegroundFocused" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="TextControlForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="TextControlBorderBrush" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="Ais.TextControlFocusedBorderBrush" />
+        <StaticResource x:Key="TextControlBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <!-- Combo boxes (.select): styled like text boxes; the drop-down is a solid flyout surface. -->
+        <StaticResource x:Key="ComboBoxBackground" ResourceKey="Ais.ControlDefaultBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="Ais.ControlSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundPressed" ResourceKey="Ais.ControlTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundUnfocused" ResourceKey="Ais.ControlInputActiveBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused" ResourceKey="Ais.TextControlFocusedBorderBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="Ais.TextControlFocusedBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushPressed" ResourceKey="Ais.TextControlElevationBorderBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushDisabled" ResourceKey="Ais.ControlStrokeBrush" />
+        <StaticResource x:Key="ComboBoxForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ComboBoxForegroundFocused" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxForegroundFocusedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxPlaceHolderForeground" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxPlaceHolderForegroundFocusedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForeground" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocusedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="ComboBoxItemBackground" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundPointerOver" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundPressed" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelected" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelectedDisabled" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushPointerOver" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushPressed" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelected" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelectedPointerOver" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelectedPressed" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemBorderBrushSelectedDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ComboBoxItemForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelected" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelectedPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelectedPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ComboBoxItemForegroundSelectedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Check boxes and radio buttons (.check): strong stroke boxes that fill with the accent. -->
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUnchecked" ResourceKey="Ais.ControlAltSecondaryBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPressed" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUnchecked" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminate" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminateDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminateDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUnchecked" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundChecked" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminate" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUncheckedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="CheckBoxForegroundCheckedDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminateDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStroke" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStrokePointerOver" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStrokePressed" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseStrokeDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFill" ResourceKey="Ais.ControlAltSecondaryBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFillPointerOver" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFillPressed" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseFillDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokeDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="RadioButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RadioButtonForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RadioButtonForegroundPressed" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="RadioButtonForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Toggle switches (WebUI FToggle): strong stroke track when off, accent track when on. -->
+        <StaticResource x:Key="ToggleSwitchFillOff" ResourceKey="Ais.ControlAltSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOffPointerOver" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOffPressed" ResourceKey="Ais.ControlAltTertiaryBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOffDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOff" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOffPointerOver" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOffPressed" ResourceKey="Ais.ControlStrongStrokeBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOffDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOff" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOffPointerOver" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOffPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOffDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleSwitchFillOnDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="Ais.AccentBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="Ais.AccentHoverBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="Ais.AccentPressedBrush" />
+        <StaticResource x:Key="ToggleSwitchStrokeOnDisabled" ResourceKey="Ais.AccentDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchKnobFillOnDisabled" ResourceKey="Ais.TextOnAccentDisabledBrush" />
+        <StaticResource x:Key="ToggleSwitchContentForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ToggleSwitchHeaderForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Expanders: a card header over a secondary card body. -->
+        <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="Ais.CardDefaultBrush" />
+        <StaticResource x:Key="ExpanderHeaderBackgroundPointerOver" ResourceKey="Ais.CardDefaultBrush" />
+        <StaticResource x:Key="ExpanderHeaderBackgroundPressed" ResourceKey="Ais.CardDefaultBrush" />
+        <StaticResource x:Key="ExpanderHeaderBackgroundDisabled" ResourceKey="Ais.ControlDisabledBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrush" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrushPointerOver" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrushPressed" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderBorderBrushDisabled" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderHeaderForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderHeaderForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderHeaderForegroundPressed" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderHeaderForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ExpanderContentBackground" ResourceKey="Ais.CardSecondaryBrush" />
+        <StaticResource x:Key="ExpanderContentBorderBrush" ResourceKey="Ais.CardStrokeBrush" />
+        <StaticResource x:Key="ExpanderChevronBackground" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBackgroundPointerOver" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="ExpanderChevronBackgroundPressed" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="ExpanderChevronBackgroundDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrush" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrushPointerOver" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrushPressed" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronBorderBrushDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="ExpanderChevronForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderChevronForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="ExpanderChevronForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="ExpanderChevronForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <!-- Flyouts, menus and tool tips: solid flyout surfaces (WebUI FMenu without the blur). -->
+        <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="FlyoutBorderThemeBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="MenuFlyoutPresenterBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutPresenterBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackground" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackgroundPointerOver" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackgroundPressed" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemBackgroundDisabled" ResourceKey="Ais.TransparentBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForegroundPointerOver" ResourceKey="Ais.TextPrimaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForegroundPressed" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevron" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronPointerOver" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronPressed" ResourceKey="Ais.TextTertiaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronSubMenuOpened" ResourceKey="Ais.TextSecondaryBrush" />
+        <StaticResource x:Key="MenuFlyoutSubItemChevronDisabled" ResourceKey="Ais.TextDisabledBrush" />
+        <StaticResource x:Key="ToolTipBackground" ResourceKey="Ais.SolidTertiaryBrush" />
+        <StaticResource x:Key="ToolTipBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
+        <StaticResource x:Key="ToolTipForeground" ResourceKey="Ais.TextPrimaryBrush" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 
@@ -174,6 +820,10 @@
 
   <!-- WinUI buttons: 32px tall with 12px side padding (Fluent default is 8px). -->
   <Thickness x:Key="ButtonPadding">12,5,12,6</Thickness>
+
+  <!-- WebUI inputs: 11px side padding and a 2px accent bottom edge while focused. -->
+  <Thickness x:Key="TextControlThemePadding">11,5,11,6</Thickness>
+  <Thickness x:Key="TextControlBorderThemeThicknessFocused">1,1,1,2</Thickness>
 
   <!--
     Type: platform font stacks. The first installed family renders Latin text; the families after
