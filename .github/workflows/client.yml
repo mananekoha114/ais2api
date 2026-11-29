@@ -64,6 +64,7 @@ jobs:
           sh -n client/installer/linux/AppRun
           python3 -m unittest -v tests/test_check_package.py tests/test_check_client_package.py
           python3 tests/client_desktop_smoke.py --selftest
+          python3 scripts/gen-client-icons.py --selftest
       - name: Run .NET 10 unit tests
         run: dotnet test client/Ais2Api.Client.slnx -c Release
       - name: Publish linux-x64 NativeAOT and run headless smoke

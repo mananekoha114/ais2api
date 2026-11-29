@@ -61,6 +61,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", "Source-generated AOT-compatible MVVM toolkit."));
         OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", "2D rendering, text shaping, and OpenGL ES translation layer."));
         OssNotices.Add(new OssLicenseNotice("Tmds.DBus.Protocol", "MIT", "Linux D-Bus protocol library for desktop integration & Secret Service."));
+        OssNotices.Add(new OssLicenseNotice("Fluent System Icons", "MIT", "Microsoft icon set shared with the WebUI, embedded as vector paths."));
         if (OperatingSystem.IsAndroid())
         {
             OssNotices.Add(new OssLicenseNotice("AndroidX / Kotlin / kotlinx / Guava ListenableFuture / JSpecify / JetBrains Annotations", "Apache-2.0", "Android support libraries bundled in the APK."));

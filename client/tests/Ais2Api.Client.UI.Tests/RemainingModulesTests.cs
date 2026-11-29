@@ -437,6 +437,7 @@ public sealed class RemainingModulesTests
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "fpgen & Embedded Model (model-2/2026)" && n.License == "Apache-2.0");
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "curl-impersonate / BoringSSL / nghttp2 / brotli" && n.License == "curl / MIT / Apache-2.0 / OpenSSL / ISC");
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Tmds.DBus.Protocol");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Fluent System Icons" && n.License == "MIT");
     }
 
     [Fact]

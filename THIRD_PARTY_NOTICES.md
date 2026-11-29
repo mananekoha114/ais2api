@@ -91,6 +91,7 @@ Google 的 WAA 解释器和 challenge program 不纳入仓库。上述许可不�
 | HarfBuzzSharp | MIT License | [HarfBuzzSharp-LICENSE.txt](licenses/client/HarfBuzzSharp-LICENSE.txt) |
 | ANGLE (`av_libglesv2`) | BSD-3-Clause License | [ANGLE-LICENSE.txt](licenses/client/ANGLE-LICENSE.txt) |
 | Tmds.DBus.Protocol | MIT License | [Tmds-DBus-Protocol-LICENSE.txt](licenses/client/Tmds-DBus-Protocol-LICENSE.txt) |
+| Fluent System Icons | MIT License | [Fluent-System-Icons-LICENSE.txt](licenses/client/Fluent-System-Icons-LICENSE.txt) |
 
 Android 安装包（APK）还经由 .NET for Android 绑定包（`Xamarin.*` NuGet 包）附带以下 Java / Kotlin 库，许可文本保存在 [`licenses/client/android/`](licenses/client/android/)，随 APK 放在 `assets/notices/share/doc/ais2api/licenses/client/android/`：
 

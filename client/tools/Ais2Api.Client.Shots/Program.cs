@@ -76,6 +76,11 @@ internal static class ShotRunner
         Logger.Sink = logSink;
         try
         {
+            if (options.IconSheet)
+            {
+                return await IconSheet.RenderAsync(options, logSink);
+            }
+
             await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
             var host = new ShotGatewayHost();
             UiAppContext context = ShotEnvironment.CreateContext(gateway.ClientTransport, host);
@@ -150,13 +155,16 @@ internal static class ShotRunner
         }
     }
 
-    private static async Task CaptureAsync(MainShellViewModel shell, ShotSize size, double scale, string path)
+    private static Task CaptureAsync(MainShellViewModel shell, ShotSize size, double scale, string path) =>
+        CaptureAsync(new MainShellView { DataContext = shell }, size, scale, path);
+
+    internal static async Task CaptureAsync(Control content, ShotSize size, double scale, string path)
     {
         var window = new Window
         {
             Width = size.Width,
             Height = size.Height,
-            Content = new MainShellView { DataContext = shell },
+            Content = content,
         };
         window.Show();
         try
@@ -190,7 +198,7 @@ internal static class ShotRunner
     }
 
     /// <summary>Runs dispatcher jobs and render ticks so bindings, layout and animations settle.</summary>
-    private static async Task PumpAsync(TimeSpan duration)
+    internal static async Task PumpAsync(TimeSpan duration)
     {
         var elapsed = Stopwatch.StartNew();
         while (elapsed.Elapsed < duration)

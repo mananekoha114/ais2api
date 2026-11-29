@@ -32,6 +32,7 @@ internal sealed class ShotOptions
           --scale <factor>   Render scaling, for example 2 for HiDPI images (default: 1)
           --accent <name>    Accent color: blue, teal, purple, plum, slate or system
                              (default: blue)
+          --icon-sheet       Render every icon resource to icons-<theme>.png instead of pages.
           -h, --help         Show this help.
 
         Files are named <page>-<theme>-<width>x<height>.png, with the accent added after the
@@ -64,6 +65,7 @@ internal sealed class ShotOptions
     public IReadOnlyList<ShotSize> Sizes { get; private init; } = DefaultSizes;
     public double Scale { get; private init; } = 1.0;
     public ClientAccent Accent { get; private init; } = ClientAccent.Blue;
+    public bool IconSheet { get; private init; }
     public bool ShowHelp { get; private init; }
 
     /// <summary>Output file name for one capture.</summary>
@@ -81,6 +83,7 @@ internal sealed class ShotOptions
         IReadOnlyList<ShotSize> sizes = DefaultSizes;
         double scale = 1.0;
         ClientAccent accent = ClientAccent.Blue;
+        bool iconSheet = false;
 
         for (int i = 0; i < args.Count; i++)
         {
@@ -113,6 +116,9 @@ internal sealed class ShotOptions
                 case "--accent":
                     accent = ParseAccent(Value(args, ref i, arg));
                     break;
+                case "--icon-sheet":
+                    iconSheet = true;
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{arg}'.");
             }
@@ -131,6 +137,7 @@ internal sealed class ShotOptions
             Sizes = sizes,
             Scale = scale,
             Accent = accent,
+            IconSheet = iconSheet,
         };
     }
 

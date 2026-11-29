@@ -244,6 +244,14 @@ class ClientPackageValidatorTests(unittest.TestCase):
             checker.check_package(path, **kwargs)
         self.assertIn(expected, str(ctx.exception))
 
+    def test_required_client_licenses_exist_in_repository(self):
+        # Packages copy licenses/client/ verbatim, so every required notice must be checked in.
+        license_dir = ROOT / 'licenses' / 'client'
+        for lic in sorted(checker.REQUIRED_CLIENT_LICENSES | checker.REQUIRED_ANDROID_LICENSES):
+            self.assertTrue((license_dir / lic).is_file(), f'licenses/client/{lic} is missing')
+        self.assertIn('Fluent-System-Icons-LICENSE.txt', checker.REQUIRED_CLIENT_LICENSES)
+        self.assertIn('Fluent-System-Icons-LICENSE.txt', checker.REQUIRED_ANDROID_LICENSES)
+
     # --- SHA-256 sidecar tests ---
     def test_sha256_sidecar_enforces_lf_and_exact_digest(self):
         msi = self._make_msi_file()
