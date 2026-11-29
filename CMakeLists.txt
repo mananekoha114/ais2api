@@ -108,6 +108,12 @@ if(MSVC)
 else()
   target_compile_options(ais2api_common PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+if(ANDROID AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Android NDK r27 (LLVM 18 libc++) gates C++20 <stop_token> and std::jthread behind -fexperimental-library.
+  # --driver-mode=g++ keeps C++ stdlib linkage intact even when Windows Ninja invokes clang++.exe via an 8.3 short path.
+  target_compile_options(ais2api_common PUBLIC -fexperimental-library)
+  target_link_options(ais2api_common PUBLIC --driver-mode=g++ -fexperimental-library)
+endif()
 if(AIS2API_SANITIZE AND NOT MSVC)
   target_compile_options(ais2api_common PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(ais2api_common PUBLIC -fsanitize=address,undefined)
@@ -207,6 +213,10 @@ if(NOT MSVC)
   # The prebuilt SpiderMonkey archives carry DWARF several times the size of
   # their code. Release executables keep their symbols but not that.
   target_link_options(ais2api PRIVATE "$<$<CONFIG:Release,MinSizeRel>:LINKER:--strip-debug>")
+endif()
+if(ANDROID)
+  # Android 15+ devices with 16 KB kernels require PT_LOAD segments aligned to 0x4000.
+  target_link_options(ais2api PRIVATE "LINKER:-z,max-page-size=16384")
 endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/userscript")
 configure_file(userscript/ais2api-cookie.user.js userscript/ais2api-cookie.user.js COPYONLY)

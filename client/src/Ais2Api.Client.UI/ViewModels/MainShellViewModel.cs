@@ -25,14 +25,19 @@ public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpCon
 
 /// <summary>
 /// Root responsive shell ViewModel managing desktop (&gt;= 720px SplitView) vs narrow/mobile
-/// (&lt; 720px bottom navigation + SafeArea) layouts, multi-gateway switching, forced password
-/// change interception, local service quick bar, notifications, and ACP push event fan-out.
+/// (&lt; 720px bottom navigation + SafeArea/InputPane avoidance), reflection-free in-shell modal dialogs,
+/// multi-gateway switching, forced password change interception, local service quick bar, notifications,
+/// and ACP push event fan-out.
 /// </summary>
-public sealed partial class MainShellViewModel : ObservableObject, IAsyncDisposable
+public sealed partial class MainShellViewModel : ObservableObject, IShellModalHost, IAsyncDisposable
 {
     public const double NarrowWidthBreakpoint = 720.0;
 
+    private readonly record struct ModalCompletion(bool Confirmed, string InputText);
+
     private readonly UiAppContext _context;
+    private readonly SemaphoreSlim _modalGate = new(1, 1);
+    private TaskCompletionSource<ModalCompletion>? _activeModalTcs;
     private IDisposable? _activeEventSubscription;
     private AcpSessionClient? _boundSession;
 
@@ -93,6 +98,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IAsyncDisposa
             };
         }
 
+        if (_context.Dialogs is AvaloniaDialogService avaloniaDialogs)
+        {
+            avaloniaDialogs.AttachModalHost(this);
+        }
+
         RefreshGatewaySwitcher();
     }
 
@@ -121,6 +131,39 @@ public sealed partial class MainShellViewModel : ObservableObject, IAsyncDisposa
 
     [ObservableProperty]
     private Thickness _safeAreaPadding;
+
+    [ObservableProperty]
+    private double _inputPaneBottomInset;
+
+    [ObservableProperty]
+    private bool _isModalOpen;
+
+    [ObservableProperty]
+    private string _modalTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _modalMessage = string.Empty;
+
+    [ObservableProperty]
+    private bool _isModalPromptVisible;
+
+    [ObservableProperty]
+    private string _modalPromptPlaceholder = string.Empty;
+
+    [ObservableProperty]
+    private string _modalPromptText = string.Empty;
+
+    [ObservableProperty]
+    private char _modalPasswordChar;
+
+    [ObservableProperty]
+    private string _modalConfirmText = "确定";
+
+    [ObservableProperty]
+    private string _modalCancelText = "取消";
+
+    [ObservableProperty]
+    private bool _isModalCancelVisible = true;
 
     [ObservableProperty]
     private ModuleViewModelBase _currentPage;
@@ -154,12 +197,17 @@ public sealed partial class MainShellViewModel : ObservableObject, IAsyncDisposa
 
     public bool IsNarrowMode => ViewportWidth < NarrowWidthBreakpoint;
     public bool IsDesktopMode => !IsNarrowMode;
+    public Thickness EffectiveShellPadding => ComputeEffectiveShellPadding(SafeAreaPadding, InputPaneBottomInset);
 
     partial void OnViewportWidthChanged(double value)
     {
         OnPropertyChanged(nameof(IsNarrowMode));
         OnPropertyChanged(nameof(IsDesktopMode));
     }
+
+    partial void OnSafeAreaPaddingChanged(Thickness value) => OnPropertyChanged(nameof(EffectiveShellPadding));
+
+    partial void OnInputPaneBottomInsetChanged(double value) => OnPropertyChanged(nameof(EffectiveShellPadding));
 
     partial void OnSelectedNavItemChanged(NavigationItemViewModel? value)
     {
@@ -194,6 +242,132 @@ public sealed partial class MainShellViewModel : ObservableObject, IAsyncDisposa
     }
 
     public void UpdateSafeAreaPadding(Thickness padding) => SafeAreaPadding = padding;
+
+    public void UpdateInputPaneBottomInset(double bottomInset)
+    {
+        InputPaneBottomInset = double.IsFinite(bottomInset) && bottomInset > 0.0 ? bottomInset : 0.0;
+    }
+
+    /// <summary>
+    /// Combines system safe area insets with the soft keyboard (<c>InputPane</c>) occluded bottom height
+    /// without double-counting the bottom system navigation bar.
+    /// </summary>
+    public static Thickness ComputeEffectiveShellPadding(Thickness safeArea, double inputPaneBottomInset)
+    {
+        static double Sanitize(double v) => double.IsFinite(v) && v > 0.0 ? v : 0.0;
+
+        double left = Sanitize(safeArea.Left);
+        double top = Sanitize(safeArea.Top);
+        double right = Sanitize(safeArea.Right);
+        double bottom = Math.Max(Sanitize(safeArea.Bottom), Sanitize(inputPaneBottomInset));
+        return new Thickness(left, top, right, bottom);
+    }
+
+    public async Task<bool> ConfirmAsync(
+        string title,
+        string message,
+        string confirmText = "确认",
+        string cancelText = "取消")
+    {
+        ModalCompletion result = await ShowModalCoreAsync(
+            title,
+            message,
+            showPrompt: false,
+            placeholder: string.Empty,
+            isSecret: false,
+            confirmText: confirmText,
+            cancelText: cancelText,
+            showCancel: true).ConfigureAwait(false);
+        return result.Confirmed;
+    }
+
+    public async Task<string?> PromptAsync(
+        string title,
+        string message,
+        string placeholder = "",
+        bool isSecret = false,
+        string confirmText = "确定")
+    {
+        ModalCompletion result = await ShowModalCoreAsync(
+            title,
+            message,
+            showPrompt: true,
+            placeholder: placeholder,
+            isSecret: isSecret,
+            confirmText: confirmText,
+            cancelText: "取消",
+            showCancel: true).ConfigureAwait(false);
+        return result.Confirmed ? result.InputText : null;
+    }
+
+    public async Task ShowInfoAsync(string title, string message)
+    {
+        await ShowModalCoreAsync(
+            title,
+            message,
+            showPrompt: false,
+            placeholder: string.Empty,
+            isSecret: false,
+            confirmText: "关闭",
+            cancelText: string.Empty,
+            showCancel: false).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    public void ConfirmModal()
+    {
+        _activeModalTcs?.TrySetResult(new ModalCompletion(true, ModalPromptText ?? string.Empty));
+    }
+
+    [RelayCommand]
+    public void CancelModal()
+    {
+        _activeModalTcs?.TrySetResult(new ModalCompletion(false, string.Empty));
+    }
+
+    private async Task<ModalCompletion> ShowModalCoreAsync(
+        string title,
+        string message,
+        bool showPrompt,
+        string placeholder,
+        bool isSecret,
+        string confirmText,
+        string cancelText,
+        bool showCancel)
+    {
+        await _modalGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var tcs = new TaskCompletionSource<ModalCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _activeModalTcs = tcs;
+
+            _context.Dispatcher.Post(() =>
+            {
+                ModalTitle = title;
+                ModalMessage = message;
+                IsModalPromptVisible = showPrompt;
+                ModalPromptPlaceholder = placeholder;
+                ModalPromptText = string.Empty;
+                ModalPasswordChar = isSecret ? '●' : '\0';
+                ModalConfirmText = confirmText;
+                ModalCancelText = cancelText;
+                IsModalCancelVisible = showCancel;
+                IsModalOpen = true;
+            });
+
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _activeModalTcs = null;
+            _context.Dispatcher.Post(() =>
+            {
+                IsModalOpen = false;
+                ModalPromptText = string.Empty;
+            });
+            _modalGate.Release();
+        }
+    }
 
     [RelayCommand]
     public async Task NavigateToAsync(NavigationModule module)
@@ -454,6 +628,12 @@ public sealed partial class MainShellViewModel : ObservableObject, IAsyncDisposa
 
     public async ValueTask DisposeAsync()
     {
+        _activeModalTcs?.TrySetResult(new ModalCompletion(false, string.Empty));
+        if (_context.Dialogs is AvaloniaDialogService avaloniaDialogs)
+        {
+            avaloniaDialogs.AttachModalHost(null);
+        }
+
         _activeEventSubscription?.Dispose();
         await Logs.DisposeAsync().ConfigureAwait(false);
         await _context.Workspace.DisposeAsync().ConfigureAwait(false);

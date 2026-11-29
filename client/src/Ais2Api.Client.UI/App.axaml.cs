@@ -18,6 +18,8 @@ namespace Ais2Api.Client.UI;
 /// </summary>
 public partial class Ais2ApiApp : Application
 {
+    public static Func<MainShellViewModel>? DefaultShellFactory { get; set; }
+
     public Func<MainShellViewModel>? ShellFactory { get; set; }
     public Action<Window, MainShellViewModel>? ConfigureDesktopWindow { get; set; }
 
@@ -28,9 +30,10 @@ public partial class Ais2ApiApp : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        if (ShellFactory is not null)
+        Func<MainShellViewModel>? factory = ShellFactory ?? DefaultShellFactory;
+        if (factory is not null)
         {
-            MainShellViewModel shellVm = ShellFactory();
+            MainShellViewModel shellVm = factory();
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
                 var window = new Window

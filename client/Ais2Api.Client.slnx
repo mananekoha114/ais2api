@@ -10,5 +10,6 @@
     <Project Path="tests/Ais2Api.Client.Core.Tests/Ais2Api.Client.Core.Tests.csproj" />
     <Project Path="tests/Ais2Api.Client.UI.Tests/Ais2Api.Client.UI.Tests.csproj" />
     <Project Path="tests/Ais2Api.Client.Desktop.Tests/Ais2Api.Client.Desktop.Tests.csproj" />
+    <Project Path="tests/Ais2Api.Client.Android.Tests/Ais2Api.Client.Android.Tests.csproj" />
   </Folder>
 </Solution>

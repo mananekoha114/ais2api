@@ -4,7 +4,8 @@
              xmlns:svc="using:Ais2Api.Client.UI.Services"
              x:Class="Ais2Api.Client.UI.Views.MainShellView"
              x:DataType="vm:MainShellViewModel">
-  <Border Padding="{Binding SafeAreaPadding}">
+  <Grid>
+  <Border Padding="{Binding EffectiveShellPadding}">
   <Grid RowDefinitions="Auto,*">
     <!-- Top non-blocking notification banner -->
     <Border Grid.Row="0"
@@ -100,6 +101,24 @@
         </DockPanel>
       </Border>
 
+      <Border DockPanel.Dock="Top"
+              IsVisible="{Binding SupportsLocalGatewayHost}"
+              Padding="10,6"
+              BorderThickness="0,0,0,1"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+        <DockPanel LastChildFill="True">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" Margin="8,0,0,0">
+            <Button Content="启动" Command="{Binding StartLocalServiceCommand}" Padding="8,4" />
+            <Button Content="停止" Command="{Binding StopLocalServiceCommand}" Padding="8,4" />
+            <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" Padding="8,4" />
+          </StackPanel>
+          <TextBlock Text="{Binding LocalServiceStatusText}"
+                     FontSize="12"
+                     VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" />
+        </DockPanel>
+      </Border>
+
       <Border DockPanel.Dock="Bottom"
               Padding="6"
               BorderThickness="0,1,0,0"
@@ -127,4 +146,40 @@
     </DockPanel>
   </Grid>
   </Border>
+
+  <!-- Top-most reflection-free in-shell modal dialog overlay (used under ISingleViewApplicationLifetime) -->
+  <Border IsVisible="{Binding IsModalOpen}"
+          Background="#80000000"
+          Padding="{Binding EffectiveShellPadding}">
+    <Border MaxWidth="480"
+            Margin="16"
+            Padding="18"
+            CornerRadius="8"
+            BorderThickness="1"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Background="{DynamicResource SystemRegionBrush}"
+            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+      <StackPanel Spacing="12">
+        <TextBlock Text="{Binding ModalTitle}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
+          <TextBlock Text="{Binding ModalMessage}" TextWrapping="Wrap" />
+        </ScrollViewer>
+        <TextBox IsVisible="{Binding IsModalPromptVisible}"
+                 Watermark="{Binding ModalPromptPlaceholder}"
+                 Text="{Binding ModalPromptText}"
+                 PasswordChar="{Binding ModalPasswordChar}" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+          <Button Content="{Binding ModalCancelText}"
+                  IsVisible="{Binding IsModalCancelVisible}"
+                  Command="{Binding CancelModalCommand}"
+                  MinWidth="84" />
+          <Button Content="{Binding ModalConfirmText}"
+                  Command="{Binding ConfirmModalCommand}"
+                  MinWidth="84" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Border>
+  </Grid>
 </UserControl>

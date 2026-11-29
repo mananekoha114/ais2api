@@ -14,10 +14,17 @@ public interface ISystemIntegration
 {
     bool SupportsTray { get; }
     bool SupportsAutoStart { get; }
+    bool SupportsBatteryOptimizationGuide => false;
 
     ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default);
     ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
     ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default);
     ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default);
     ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default);
+
+    ValueTask<bool> IsIgnoringBatteryOptimizationsAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(true);
+
+    ValueTask RequestIgnoreBatteryOptimizationsAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
 }

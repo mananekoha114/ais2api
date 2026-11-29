@@ -86,6 +86,28 @@ public interface IDialogService
     Task ShowInfoAsync(string title, string message);
 }
 
+/// <summary>
+/// Reflection-free in-shell modal dialog host used when no desktop <see cref="Window"/>
+/// is available (such as Android <see cref="ISingleViewApplicationLifetime"/>).
+/// </summary>
+public interface IShellModalHost
+{
+    Task<bool> ConfirmAsync(
+        string title,
+        string message,
+        string confirmText = "确认",
+        string cancelText = "取消");
+
+    Task<string?> PromptAsync(
+        string title,
+        string message,
+        string placeholder = "",
+        bool isSecret = false,
+        string confirmText = "确定");
+
+    Task ShowInfoAsync(string title, string message);
+}
+
 public interface IFileTransferService
 {
     Task<bool> SaveBytesAsync(
@@ -163,11 +185,18 @@ public sealed class AvaloniaThemeService : IThemeService
 public sealed class AvaloniaDialogService : IDialogService
 {
     private readonly Func<Window?> _ownerWindowProvider;
+    private readonly Func<IShellModalHost?>? _modalHostProvider;
+    private IShellModalHost? _attachedModalHost;
 
-    public AvaloniaDialogService(Func<Window?>? ownerWindowProvider = null)
+    public AvaloniaDialogService(
+        Func<Window?>? ownerWindowProvider = null,
+        Func<IShellModalHost?>? modalHostProvider = null)
     {
         _ownerWindowProvider = ownerWindowProvider ?? ResolveMainWindow;
+        _modalHostProvider = modalHostProvider;
     }
+
+    public void AttachModalHost(IShellModalHost? modalHost) => _attachedModalHost = modalHost;
 
     public async Task<bool> ConfirmAsync(
         string title,
@@ -178,7 +207,9 @@ public sealed class AvaloniaDialogService : IDialogService
         Window? owner = _ownerWindowProvider();
         if (owner is null)
         {
-            return false;
+            IShellModalHost? modalHost = ResolveModalHost();
+            return modalHost is not null
+                && await modalHost.ConfirmAsync(title, message, confirmText, cancelText).ConfigureAwait(false);
         }
 
         bool confirmed = false;
@@ -203,7 +234,10 @@ public sealed class AvaloniaDialogService : IDialogService
         Window? owner = _ownerWindowProvider();
         if (owner is null)
         {
-            return null;
+            IShellModalHost? modalHost = ResolveModalHost();
+            return modalHost is not null
+                ? await modalHost.PromptAsync(title, message, placeholder, isSecret, confirmText).ConfigureAwait(false)
+                : null;
         }
 
         string? result = null;
@@ -228,6 +262,12 @@ public sealed class AvaloniaDialogService : IDialogService
         Window? owner = _ownerWindowProvider();
         if (owner is null)
         {
+            IShellModalHost? modalHost = ResolveModalHost();
+            if (modalHost is not null)
+            {
+                await modalHost.ShowInfoAsync(title, message).ConfigureAwait(false);
+            }
+
             return;
         }
 
@@ -235,6 +275,27 @@ public sealed class AvaloniaDialogService : IDialogService
         var dialog = BuildStandardDialog(title, message, null, okBtn, null);
         okBtn.Click += (_, _) => dialog.Close();
         await dialog.ShowDialog(owner).ConfigureAwait(true);
+    }
+
+    private IShellModalHost? ResolveModalHost()
+    {
+        if (_modalHostProvider?.Invoke() is IShellModalHost provided)
+        {
+            return provided;
+        }
+
+        if (_attachedModalHost is not null)
+        {
+            return _attachedModalHost;
+        }
+
+        if (Application.Current?.ApplicationLifetime is ISingleViewApplicationLifetime singleView &&
+            singleView.MainView?.DataContext is IShellModalHost singleViewHost)
+        {
+            return singleViewHost;
+        }
+
+        return null;
     }
 
     private static Window BuildStandardDialog(
@@ -344,11 +405,19 @@ public sealed class AvaloniaFileTransferService : IFileTransferService
         }
 
         var patterns = extensions.Select(e => e.StartsWith("*.", StringComparison.Ordinal) ? e : $"*.{e.TrimStart('.')}").ToList();
+        FilePickerFileType? filter = null;
+        if (patterns.Count > 0)
+        {
+            filter = OperatingSystem.IsAndroid()
+                ? new FilePickerFileType(title) { Patterns = patterns, MimeTypes = ["*/*"] }
+                : new FilePickerFileType(title) { Patterns = patterns };
+        }
+
         IReadOnlyList<IStorageFile> files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = title,
             AllowMultiple = false,
-            FileTypeFilter = patterns.Count > 0 ? [new FilePickerFileType(title) { Patterns = patterns }] : null,
+            FileTypeFilter = filter is not null ? [filter] : null,
         }).ConfigureAwait(true);
 
         if (files.Count == 0)

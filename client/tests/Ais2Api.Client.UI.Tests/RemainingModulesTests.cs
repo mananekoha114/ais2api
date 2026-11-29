@@ -438,4 +438,56 @@ public sealed class RemainingModulesTests
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "curl-impersonate / BoringSSL / nghttp2 / brotli" && n.License == "curl / MIT / Apache-2.0 / OpenSSL / ISC");
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Tmds.DBus.Protocol");
     }
+
+    [Fact]
+    public async Task MobileSettingsAndShell_SupportBatteryGuide_NoticesFallback_AndEffectiveInsets()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await using var server = new MockAcpServer(serverT, (_, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}")));
+        await server.StartAsync();
+
+        string tempNoticesDir = Path.Combine(Path.GetTempPath(), $"ais2api-ui-notices-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempNoticesDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempNoticesDir, "SOURCE_OFFER.md"), "MPL-2.0 source offer text");
+            File.WriteAllText(Path.Combine(tempNoticesDir, "THIRD_PARTY_NOTICES.md"), "Third-party notice summary");
+
+            var (ctx, dialogs, _, _, sys, _) = TestContextFactory.Create((_, _) => clientT);
+            sys.SupportsBatteryOptimizationGuide = true;
+            sys.IsIgnoringBatteryOptimizations = false;
+            sys.ThrowPlatformNotSupportedOnOpenDirectory = true;
+            ((FakePlatformPaths)ctx.PlatformPaths).BundledNoticesDirectory = tempNoticesDir;
+
+            await using var shell = new MainShellViewModel(ctx);
+
+            // Narrow mode + SafeArea + soft keyboard inset calculation.
+            shell.UpdateViewportWidth(390);
+            Assert.True(shell.IsNarrowMode);
+            shell.UpdateSafeAreaPadding(new Avalonia.Thickness(4, 28, 4, 20));
+            shell.UpdateInputPaneBottomInset(280);
+            Assert.Equal(new Avalonia.Thickness(4, 28, 4, 280), shell.EffectiveShellPadding);
+            shell.UpdateInputPaneBottomInset(0);
+            Assert.Equal(new Avalonia.Thickness(4, 28, 4, 20), shell.EffectiveShellPadding);
+
+            // Battery optimization guide activation and request.
+            Assert.True(shell.Settings.SupportsBatteryOptimizationGuide);
+            await shell.Settings.ActivateAsync();
+            Assert.False(shell.Settings.IsIgnoringBatteryOptimizations);
+            await shell.Settings.RequestIgnoreBatteryOptimizationsAsync();
+            Assert.Equal(1, sys.BatteryOptimizationRequestCount);
+            Assert.True(shell.Settings.IsIgnoringBatteryOptimizations);
+
+            // Notices directory falls back to ShowInfoAsync when OpenDirectoryAsync throws PlatformNotSupportedException.
+            await shell.Settings.OpenBundledNoticesDirectoryAsync();
+            Assert.Equal("随包许可证与 MPL-2.0 源码声明", dialogs.LastInfoTitle);
+            Assert.Contains("MPL-2.0 source offer text", dialogs.LastInfoMessage);
+            Assert.Contains("Third-party notice summary", dialogs.LastInfoMessage);
+        }
+        finally
+        {
+            Directory.Delete(tempNoticesDir, recursive: true);
+        }
+    }
 }

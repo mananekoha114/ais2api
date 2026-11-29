@@ -19,6 +19,16 @@ void ensure_curl_initialized();
 std::string fetch_small_https(std::string_view url, const std::string &proxy, std::stop_token token,
                               std::size_t limit, std::string_view error_prefix);
 namespace download_detail {
+// Resolves the CA bundle path from environment variables: AIS2API_CA_BUNDLE first,
+// and on Android (or when allow_android_fallbacks is true) falling back to
+// SSL_CERT_FILE and CURL_CA_BUNDLE. Returns an empty string when unset or empty.
+std::string resolve_env_ca_bundle(bool allow_android_fallbacks =
+#ifdef __ANDROID__
+                                      true
+#else
+                                      false
+#endif
+);
 struct Options {
     unsigned connections = 4;
     fs::path ca_file;

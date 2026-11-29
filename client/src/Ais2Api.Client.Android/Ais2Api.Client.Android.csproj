@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>28.0</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Ais2Api.Client.Android</AssemblyName>
+    <RootNamespace>Ais2Api.Client.Android</RootNamespace>
+    <ApplicationId>io.github.mananekoha114.ais2api</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <AndroidUseDefaultAotProfile>false</AndroidUseDefaultAotProfile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <AndroidLinkTool>r8</AndroidLinkTool>
+    <AndroidEnableSGenConcurrent>true</AndroidEnableSGenConcurrent>
+    <!-- Suppress upstream third-party NuGet ILLink warnings (Avalonia.Android 11.3.0 IL2075; SkiaSharp/HarfBuzzSharp/Xamarin.Kotlin.StdLib IL2122) while keeping Roslyn trim analyzers strict on all Ais2Api.* code. -->
+    <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --nowarn IL2075 --nowarn IL2122</_ExtraTrimmerArgs>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Ais2ApiAndroidNativeExecPath Condition="'$(Ais2ApiAndroidNativeExecPath)' == '' and Exists('$(MSBuildThisFileDirectory)libs\arm64-v8a\libais2api_exec.so')">$(MSBuildThisFileDirectory)libs\arm64-v8a\libais2api_exec.so</Ais2ApiAndroidNativeExecPath>
+    <Ais2ApiAndroidNativeExecPath Condition="'$(Ais2ApiAndroidNativeExecPath)' == ''">$(MSBuildThisFileDirectory)..\..\..\build\android-arm64\libais2api_exec.so</Ais2ApiAndroidNativeExecPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Android" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
+    <ProjectReference Include="..\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
+    <ProjectReference Include="..\Ais2Api.Client.UI\Ais2Api.Client.UI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(Ais2ApiAndroidNativeExecPath)')">
+    <AndroidNativeLibrary Include="$(Ais2ApiAndroidNativeExecPath)"
+                          Link="libs\arm64-v8a\libais2api_exec.so"
+                          Abi="arm64-v8a" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AndroidAsset Include="..\..\..\LICENSE" Link="Assets\notices\share\doc\ais2api\LICENSE" />
+    <AndroidAsset Include="..\..\..\NOTICE" Link="Assets\notices\share\doc\ais2api\NOTICE" />
+    <AndroidAsset Include="..\..\..\SOURCE_OFFER.md" Link="Assets\notices\share\doc\ais2api\SOURCE_OFFER.md" />
+    <AndroidAsset Include="..\..\..\THIRD_PARTY_NOTICES.md" Link="Assets\notices\share\doc\ais2api\THIRD_PARTY_NOTICES.md" />
+    <AndroidAsset Include="..\..\..\licenses\**\*" Link="Assets\notices\share\doc\ais2api\licenses\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <Target Name="VerifyNativeGatewayPresent"
+          BeforeTargets="PrepareForBuild"
+          Condition="'$(RequireNativeGateway)' == 'true' and !Exists('$(Ais2ApiAndroidNativeExecPath)')">
+    <Error Text="Required Android native gateway binary not found at '$(Ais2ApiAndroidNativeExecPath)'. Build libais2api_exec.so or pass -p:Ais2ApiAndroidNativeExecPath=&lt;path&gt;." />
+  </Target>
+</Project>

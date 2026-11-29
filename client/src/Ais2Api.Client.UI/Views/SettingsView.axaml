@@ -40,6 +40,18 @@
             <Button Content="打开客户端状态目录" Command="{Binding OpenClientStateDirectoryCommand}" />
             <Button Content="清空本地凭据库" Command="{Binding ClearCredentialVaultCommand}" />
           </StackPanel>
+          <Border IsVisible="{Binding SupportsBatteryOptimizationGuide}"
+                  Padding="10"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Android 后台常驻保活" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding BatteryOptimizationStatusText}" FontSize="12" TextWrapping="Wrap" />
+              <Button Content="请求忽略电池优化（后台常驻保活）"
+                      Command="{Binding RequestIgnoreBatteryOptimizationsCommand}" />
+            </StackPanel>
+          </Border>
         </StackPanel>
       </Border>
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">ais2api</string>
+  <string name="gateway_channel_name">本地网关服务</string>
+  <string name="gateway_channel_desc">ais2api 本地 API 网关常驻后台运行状态</string>
+  <string name="alerts_channel_name">客户端通知</string>
+</resources>

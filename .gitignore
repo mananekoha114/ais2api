@@ -57,10 +57,17 @@ browser-runtime/
 *.key
 *.p12
 *.pfx
+*.keystore
+*.jks
+*.wixpdb
 .env
 .env.*
 !.env.example
 DevToolsActivePort
+
+# Client native/mobile staging artifacts (generated during builds)
+client/src/Ais2Api.Client.Android/libs/
+client/src/Ais2Api.Client.Android/Assets/notices/
 
 # Agent and local cloud account state
 .agents/

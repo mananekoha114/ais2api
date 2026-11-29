@@ -93,6 +93,8 @@ public static class PathResolutionRules
         };
     }
 
+    public const string AndroidNativeExecutableName = "libais2api_exec.so";
+
     /// <summary>
     /// Resolves the macOS remote-only client layout (<c>~/Library/Application Support/ais2api/client</c>).
     /// </summary>
@@ -101,8 +103,8 @@ public static class PathResolutionRules
         ArgumentException.ThrowIfNullOrWhiteSpace(appDir);
         ArgumentException.ThrowIfNullOrWhiteSpace(appSupportDir);
 
-        string root = Path.Combine(Path.GetFullPath(appSupportDir), "ais2api");
-        string clientDir = Path.Combine(root, "client");
+        string supportRoot = Path.Combine(Path.GetFullPath(appSupportDir), "ais2api");
+        string clientDir = Path.Combine(supportRoot, "client");
         return new PlatformPaths
         {
             AppDir = Path.GetFullPath(appDir),
@@ -117,8 +119,45 @@ public static class PathResolutionRules
     }
 
     /// <summary>
+    /// Resolves the Android all-in-one APK layout:
+    /// <c>AppDir = nativeLibDir</c> (read-only executable dir containing <c>libais2api_exec.so</c>),
+    /// <c>ConfigFile = &lt;filesDir&gt;/config.json</c>,
+    /// <c>DataDir = &lt;filesDir&gt;/data</c>,
+    /// <c>ClientStateDir = &lt;filesDir&gt;/client</c>,
+    /// and rotated logs under <c>&lt;filesDir&gt;/data/service(.1).log</c>.
+    /// </summary>
+    public static PlatformPaths ResolveAndroidLayout(string nativeLibDir, string filesDir)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nativeLibDir);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filesDir);
+
+        bool usePosixStyle = filesDir.StartsWith('/') || nativeLibDir.StartsWith('/');
+        string normalizedNativeLibDir = NormalizeAndroidPath(nativeLibDir, usePosixStyle);
+        string normalizedFilesDir = NormalizeAndroidPath(filesDir, usePosixStyle);
+
+        string configFile = CombineAndroidPath(normalizedFilesDir, "config.json", usePosixStyle);
+        string dataDir = CombineAndroidPath(normalizedFilesDir, "data", usePosixStyle);
+        string clientStateDir = CombineAndroidPath(normalizedFilesDir, "client", usePosixStyle);
+        string serviceLogFile = CombineAndroidPath(dataDir, "service.log", usePosixStyle);
+        string serviceLogRotatedFile = CombineAndroidPath(dataDir, "service.1.log", usePosixStyle);
+
+        return new PlatformPaths
+        {
+            AppDir = normalizedNativeLibDir,
+            IsPortable = false,
+            ConfigFile = configFile,
+            DataDir = dataDir,
+            ClientStateDir = clientStateDir,
+            ServiceLogFile = serviceLogFile,
+            ServiceLogRotatedFile = serviceLogRotatedFile,
+            SupportsLocalGatewayHost = true,
+        };
+    }
+
+    /// <summary>
     /// Searches for the gateway binary in strict priority order:
-    /// <c>explicitOverride</c> &gt; <c>&lt;appDir&gt;/bin/&lt;exeName&gt;</c> &gt; <c>&lt;appDir&gt;/&lt;exeName&gt;</c>.
+    /// <c>explicitOverride</c> &gt; <c>&lt;appDir&gt;/bin/&lt;exeName&gt;</c> &gt; <c>&lt;appDir&gt;/&lt;exeName&gt;</c>
+    /// (also probing <c>libais2api_exec.so</c> when <paramref name="executableName"/> is omitted).
     /// </summary>
     public static string? FindServiceExecutable(
         string appDir,
@@ -137,7 +176,9 @@ public static class PathResolutionRules
 
         string exe = !string.IsNullOrWhiteSpace(executableName)
             ? executableName
-            : (OperatingSystem.IsWindows() ? "ais2api.exe" : "ais2api");
+            : (OperatingSystem.IsAndroid()
+                ? AndroidNativeExecutableName
+                : (OperatingSystem.IsWindows() ? "ais2api.exe" : "ais2api"));
 
         string binCandidate = Path.Combine(appDir, "bin", exe);
         if (File.Exists(binCandidate))
@@ -151,7 +192,43 @@ public static class PathResolutionRules
             return Path.GetFullPath(rootCandidate);
         }
 
+        if (string.IsNullOrWhiteSpace(executableName) &&
+            !string.Equals(exe, AndroidNativeExecutableName, StringComparison.Ordinal))
+        {
+            string androidCandidate = Path.Combine(appDir, AndroidNativeExecutableName);
+            if (File.Exists(androidCandidate))
+            {
+                return Path.GetFullPath(androidCandidate);
+            }
+        }
+
         return null;
+    }
+
+    private static string NormalizeAndroidPath(string path, bool usePosixStyle)
+    {
+        if (usePosixStyle)
+        {
+            string normalized = path.Replace('\\', '/');
+            while (normalized.Contains("//", StringComparison.Ordinal))
+            {
+                normalized = normalized.Replace("//", "/", StringComparison.Ordinal);
+            }
+
+            return normalized.Length > 1 ? normalized.TrimEnd('/') : normalized;
+        }
+
+        return Path.GetFullPath(path);
+    }
+
+    private static string CombineAndroidPath(string baseDir, string child, bool usePosixStyle)
+    {
+        if (usePosixStyle)
+        {
+            return baseDir == "/" ? $"/{child}" : $"{baseDir}/{child}";
+        }
+
+        return Path.GetFullPath(Path.Combine(baseDir, child));
     }
 
     /// <summary>

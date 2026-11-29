@@ -65,6 +65,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
     public bool SupportsTray => Context.SystemIntegration.SupportsTray;
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
+    public bool SupportsBatteryOptimizationGuide => Context.SystemIntegration.SupportsBatteryOptimizationGuide;
     public bool IsPersistentVaultAvailable => Context.CredentialVault.IsPersistentStorageAvailable;
     public string ClientStateDir => Context.PlatformPaths.Resolve().ClientStateDir;
     public bool HasBundledNoticesDirectory => !string.IsNullOrWhiteSpace(Context.PlatformPaths.FindBundledNoticesDirectory());
@@ -80,6 +81,12 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
     [ObservableProperty]
     private bool _autoStartEnabled;
+
+    [ObservableProperty]
+    private bool _isIgnoringBatteryOptimizations = true;
+
+    [ObservableProperty]
+    private string _batteryOptimizationStatusText = "后台保活状态：已豁免电池优化";
 
     partial void OnSelectedThemeModeChanged(ClientThemeMode value)
     {
@@ -99,6 +106,44 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             {
                 // Ignore platform auto-start read errors.
             }
+        }
+
+        if (SupportsBatteryOptimizationGuide)
+        {
+            await RefreshBatteryOptimizationStatusAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    [RelayCommand]
+    public Task RequestIgnoreBatteryOptimizationsAsync() => RunSafelyAsync(async () =>
+    {
+        if (!SupportsBatteryOptimizationGuide)
+        {
+            return;
+        }
+
+        await Context.SystemIntegration.RequestIgnoreBatteryOptimizationsAsync().ConfigureAwait(false);
+        await RefreshBatteryOptimizationStatusAsync().ConfigureAwait(false);
+    }, "已打开系统电池优化设置");
+
+    private async Task RefreshBatteryOptimizationStatusAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            bool ignoring = await Context.SystemIntegration
+                .IsIgnoringBatteryOptimizationsAsync(cancellationToken)
+                .ConfigureAwait(false);
+            Context.Dispatcher.Post(() =>
+            {
+                IsIgnoringBatteryOptimizations = ignoring;
+                BatteryOptimizationStatusText = ignoring
+                    ? "后台保活状态：已豁免电池优化（推荐）"
+                    : "后台保活状态：受系统省电限制，建议请求忽略电池优化以防后台网关被系统回收";
+            });
+        }
+        catch
+        {
+            // Ignore platform battery status query errors.
         }
     }
 
@@ -166,6 +211,55 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             throw new DirectoryNotFoundException("当前运行环境未找到随包许可证与源码声明目录（share/doc/ais2api 或 licenses）。");
         }
 
-        await Context.SystemIntegration.OpenDirectoryAsync(dir).ConfigureAwait(false);
+        try
+        {
+            await Context.SystemIntegration.OpenDirectoryAsync(dir).ConfigureAwait(false);
+        }
+        catch (PlatformNotSupportedException)
+        {
+            string summary = ReadBundledNoticesSummary(dir);
+            await Context.Dialogs.ShowInfoAsync("随包许可证与 MPL-2.0 源码声明", summary).ConfigureAwait(false);
+        }
     });
+
+    internal static string ReadBundledNoticesSummary(string noticesDir)
+    {
+        var sb = new StringBuilder();
+        sb.Append("随包目录：").AppendLine(noticesDir);
+
+        string sourceOfferPath = Path.Combine(noticesDir, "SOURCE_OFFER.md");
+        if (File.Exists(sourceOfferPath))
+        {
+            sb.AppendLine();
+            sb.AppendLine("── SOURCE_OFFER.md ──");
+            sb.AppendLine(ReadBoundedText(sourceOfferPath, 6000));
+        }
+
+        string noticesPath = Path.Combine(noticesDir, "THIRD_PARTY_NOTICES.md");
+        if (File.Exists(noticesPath))
+        {
+            sb.AppendLine();
+            sb.AppendLine("── THIRD_PARTY_NOTICES.md ──");
+            sb.AppendLine(ReadBoundedText(noticesPath, 6000));
+        }
+
+        if (!File.Exists(sourceOfferPath) && !File.Exists(noticesPath))
+        {
+            sb.AppendLine();
+            sb.AppendLine("目录中未找到 SOURCE_OFFER.md 或 THIRD_PARTY_NOTICES.md。");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string ReadBoundedText(string filePath, int maxChars)
+    {
+        string content = File.ReadAllText(filePath, Encoding.UTF8).Trim();
+        if (content.Length <= maxChars)
+        {
+            return content;
+        }
+
+        return string.Concat(content.AsSpan(0, maxChars), "\n…（内容较长，已截断展示）");
+    }
 }

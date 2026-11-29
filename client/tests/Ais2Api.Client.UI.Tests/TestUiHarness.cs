@@ -33,6 +33,8 @@ internal sealed class FakeDialogService : IDialogService
     public bool ConfirmResult { get; set; } = true;
     public string? PromptResult { get; set; } = "vault-passphrase-123";
     public List<string> ConfirmTitles { get; } = [];
+    public string? LastInfoTitle { get; private set; }
+    public string? LastInfoMessage { get; private set; }
 
     public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消")
     {
@@ -43,7 +45,12 @@ internal sealed class FakeDialogService : IDialogService
     public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string confirmText = "确定") =>
         Task.FromResult(PromptResult);
 
-    public Task ShowInfoAsync(string title, string message) => Task.CompletedTask;
+    public Task ShowInfoAsync(string title, string message)
+    {
+        LastInfoTitle = title;
+        LastInfoMessage = message;
+        return Task.CompletedTask;
+    }
 }
 
 internal sealed class FakeFileTransferService : IFileTransferService
@@ -98,9 +105,13 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
 {
     public bool SupportsTray { get; set; } = true;
     public bool SupportsAutoStart { get; set; } = true;
+    public bool SupportsBatteryOptimizationGuide { get; set; }
+    public bool IsIgnoringBatteryOptimizations { get; set; } = true;
+    public bool ThrowPlatformNotSupportedOnOpenDirectory { get; set; }
     public bool AutoStartValue { get; set; }
     public string? LastCopiedText { get; private set; }
     public string? LastOpenedDirectory { get; private set; }
+    public int BatteryOptimizationRequestCount { get; private set; }
 
     public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(AutoStartValue);
@@ -116,6 +127,11 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
     {
+        if (ThrowPlatformNotSupportedOnOpenDirectory)
+        {
+            throw new PlatformNotSupportedException("External file manager unavailable.");
+        }
+
         LastOpenedDirectory = directoryPath;
         return ValueTask.CompletedTask;
     }
@@ -123,6 +139,16 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
     public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default)
     {
         LastCopiedText = text;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<bool> IsIgnoringBatteryOptimizationsAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(IsIgnoringBatteryOptimizations);
+
+    public ValueTask RequestIgnoreBatteryOptimizationsAsync(CancellationToken cancellationToken = default)
+    {
+        BatteryOptimizationRequestCount++;
+        IsIgnoringBatteryOptimizations = true;
         return ValueTask.CompletedTask;
     }
 }

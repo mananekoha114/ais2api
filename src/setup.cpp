@@ -52,6 +52,8 @@ Curl curl_handle() {
     curl_easy_setopt(c.get(), CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(c.get(), CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(c.get(), CURLOPT_USERAGENT, "ais2api/0.1");
+    if (auto env_ca = download_detail::resolve_env_ca_bundle(); !env_ca.empty())
+        curl_easy_setopt(c.get(), CURLOPT_CAINFO, env_ca.c_str());
     return c;
 }
 std::string platform() {
