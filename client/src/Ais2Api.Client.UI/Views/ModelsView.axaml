@@ -17,7 +17,7 @@
       <TextBlock Text="{Binding DiscoveryStatusText}" FontSize="12" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
-      <TextBox Width="300" HorizontalAlignment="Left" Watermark="搜索模型 ID 或名称" Text="{Binding SearchQuery}" />
+      <TextBox Width="300" HorizontalAlignment="Left" PlaceholderText="搜索模型 ID 或名称" Text="{Binding SearchQuery}" />
 
       <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
         <StackPanel>

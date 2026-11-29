@@ -17,8 +17,8 @@
       </DockPanel>
 
       <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBox Width="180" Watermark="日志源 ID（如 journal）" Text="{Binding SelectedSourceId}" />
-        <TextBox Width="280" Watermark="关键词过滤（实时匹配）" Text="{Binding KeywordFilter}" />
+        <TextBox Width="180" PlaceholderText="日志源 ID（如 journal）" Text="{Binding SelectedSourceId}" />
+        <TextBox Width="280" PlaceholderText="关键词过滤（实时匹配）" Text="{Binding KeywordFilter}" />
         <TextBlock Text="{Binding LineCountSummary}" VerticalAlignment="Center" FontSize="12" Opacity="0.8" />
       </StackPanel>
 

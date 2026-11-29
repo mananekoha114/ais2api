@@ -166,7 +166,7 @@
           <TextBlock Text="{Binding ModalMessage}" TextWrapping="Wrap" />
         </ScrollViewer>
         <TextBox IsVisible="{Binding IsModalPromptVisible}"
-                 Watermark="{Binding ModalPromptPlaceholder}"
+                 PlaceholderText="{Binding ModalPromptPlaceholder}"
                  Text="{Binding ModalPromptText}"
                  PasswordChar="{Binding ModalPasswordChar}" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">

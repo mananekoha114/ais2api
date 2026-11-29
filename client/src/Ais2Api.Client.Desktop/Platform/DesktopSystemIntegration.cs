@@ -12,6 +12,7 @@ using Ais2Api.Client.Core.Abstractions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input.Platform;
 
 namespace Ais2Api.Client.Desktop.Platform;
 

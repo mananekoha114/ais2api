@@ -19,7 +19,7 @@
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
       <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBox Width="240" Watermark="新托管密钥名称" Text="{Binding NewKeyName}" />
+        <TextBox Width="240" PlaceholderText="新托管密钥名称" Text="{Binding NewKeyName}" />
         <Button Content="创建密钥" Command="{Binding CreateKeyCommand}" IsEnabled="{Binding !IsBusy}" />
       </StackPanel>
 

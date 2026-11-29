@@ -243,7 +243,7 @@ public sealed class AvaloniaDialogService : IDialogService
         string? result = null;
         var input = new TextBox
         {
-            Watermark = placeholder,
+            PlaceholderText = placeholder,
             PasswordChar = isSecret ? '●' : '\0',
         };
         var confirmBtn = new Button { Content = confirmText, MinWidth = 88 };

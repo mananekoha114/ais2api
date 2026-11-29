@@ -155,7 +155,6 @@ public static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<Ais2ApiApp>()
             .UsePlatformDetect()
-            .WithInterFont()
             .LogToTrace();
 
     private static AppBuilder BuildAvaloniaApp(
@@ -183,7 +182,6 @@ public static class Program
                 return app;
             })
             .UsePlatformDetect()
-            .WithInterFont()
             .LogToTrace();
     }
 

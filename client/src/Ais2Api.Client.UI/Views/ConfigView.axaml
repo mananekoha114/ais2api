@@ -41,11 +41,11 @@
       <Expander Header="1. 网络监听与数据目录" IsExpanded="True">
         <StackPanel Spacing="8" Margin="0,8,0,0">
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox Width="200" Watermark="bind（如 127.0.0.1）" Text="{Binding Bind}" />
+            <TextBox Width="200" PlaceholderText="bind（如 127.0.0.1）" Text="{Binding Bind}" />
             <NumericUpDown Width="150" Minimum="1" Maximum="65535" Value="{Binding Port}" />
           </StackPanel>
-          <TextBox Watermark="data_dir" Text="{Binding DataDir}" />
-          <TextBox AcceptsReturn="True" Height="64" Watermark="admin_origins（每行一个精确 HTTP(S) Origin）" Text="{Binding AdminOriginsText}" />
+          <TextBox PlaceholderText="data_dir" Text="{Binding DataDir}" />
+          <TextBox AcceptsReturn="True" Height="64" PlaceholderText="admin_origins（每行一个精确 HTTP(S) Origin）" Text="{Binding AdminOriginsText}" />
         </StackPanel>
       </Expander>
 
@@ -54,8 +54,8 @@
         <StackPanel Spacing="8" Margin="0,8,0,0">
           <ToggleSwitch Content="开放网页管理端口（HTTP WebUI、/api/admin/v1 与远程 /api/acp/v1；关闭后仅允许本机客户端通过系统管道免密管理，热生效免重启）"
                         IsChecked="{Binding AdminHttpEnabled}" />
-          <TextBox PasswordChar="●" Watermark="api_key（留空保持不变或禁用）" Text="{Binding ApiKey}" />
-          <TextBox PasswordChar="●" Watermark="cookie_import_key" Text="{Binding CookieImportKey}" />
+          <TextBox PasswordChar="●" PlaceholderText="api_key（留空保持不变或禁用）" Text="{Binding ApiKey}" />
+          <TextBox PasswordChar="●" PlaceholderText="cookie_import_key" Text="{Binding CookieImportKey}" />
           <StackPanel Orientation="Horizontal" Spacing="8">
             <NumericUpDown Width="160" Minimum="1" Maximum="32" Value="{Binding CookieImportMaxAccounts}" />
             <NumericUpDown Width="160" Minimum="1" Maximum="240" Value="{Binding CookieImportTimeoutSeconds}" />
@@ -66,8 +66,8 @@
       <!-- Group 3: Browser & Proxy -->
       <Expander Header="3. 浏览器与代理">
         <StackPanel Spacing="8" Margin="0,8,0,0">
-          <TextBox Watermark="browser_executable（留空自动查找）" Text="{Binding BrowserExecutable}" />
-          <TextBox Watermark="proxy（http:// 或 socks5://）" Text="{Binding Proxy}" />
+          <TextBox PlaceholderText="browser_executable（留空自动查找）" Text="{Binding BrowserExecutable}" />
+          <TextBox PlaceholderText="proxy（http:// 或 socks5://）" Text="{Binding Proxy}" />
           <CheckBox Content="启用本机代理转发器（browser_proxy_relay）" IsChecked="{Binding BrowserProxyRelay}" />
           <CheckBox Content="无头模式（headless）" IsChecked="{Binding Headless}" />
           <NumericUpDown Width="180" Minimum="0" Maximum="86400" Value="{Binding BrowserIdleSeconds}" />

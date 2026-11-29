@@ -33,24 +33,37 @@ public partial class Ais2ApiApp : Application
         Func<MainShellViewModel>? factory = ShellFactory ?? DefaultShellFactory;
         if (factory is not null)
         {
-            MainShellViewModel shellVm = factory();
-            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            switch (ApplicationLifetime)
             {
-                var window = new Window
+                case IClassicDesktopStyleApplicationLifetime desktop:
                 {
-                    Title = "ais2api",
-                    Width = 1180,
-                    Height = 760,
-                    MinWidth = 420,
-                    MinHeight = 520,
-                    Content = new MainShellView { DataContext = shellVm },
-                };
-                ConfigureDesktopWindow?.Invoke(window, shellVm);
-                desktop.MainWindow = window;
-            }
-            else if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
-            {
-                singleView.MainView = new MainShellView { DataContext = shellVm };
+                    MainShellViewModel shellVm = factory();
+                    var window = new Window
+                    {
+                        Title = "ais2api",
+                        Width = 1180,
+                        Height = 760,
+                        MinWidth = 420,
+                        MinHeight = 520,
+                        Content = new MainShellView { DataContext = shellVm },
+                    };
+                    ConfigureDesktopWindow?.Invoke(window, shellVm);
+                    desktop.MainWindow = window;
+                    break;
+                }
+
+                case IActivityApplicationLifetime activity:
+                {
+                    // Android (Avalonia 12): the framework may initialize for a service-only process,
+                    // so the shell is created on first view request and reused when the activity is recreated.
+                    MainShellViewModel? shellVm = null;
+                    activity.MainViewFactory = () => new MainShellView { DataContext = shellVm ??= factory() };
+                    break;
+                }
+
+                case ISingleViewApplicationLifetime singleView:
+                    singleView.MainView = new MainShellView { DataContext = factory() };
+                    break;
             }
         }
 

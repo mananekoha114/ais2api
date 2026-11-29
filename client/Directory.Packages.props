@@ -5,16 +5,17 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- UI / MVVM (MIT) -->
-    <PackageVersion Include="Avalonia" Version="11.3.0" />
-    <PackageVersion Include="Avalonia.Android" Version="11.3.0" />
-    <PackageVersion Include="Avalonia.Desktop" Version="11.3.0" />
-    <PackageVersion Include="Avalonia.Themes.Fluent" Version="11.3.0" />
-    <PackageVersion Include="Avalonia.Fonts.Inter" Version="11.3.0" />
-    <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.0" />
-    <!-- Transitive security pin for GHSA-xrw6-gwf8-vvr9 (MIT) -->
-    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.21.3" />
+    <PackageVersion Include="Avalonia" Version="12.2.0" />
+    <PackageVersion Include="Avalonia.Android" Version="12.2.0" />
+    <PackageVersion Include="Avalonia.Desktop" Version="12.2.0" />
+    <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <!-- Transitive security pin (MIT): GHSA-xrw6-gwf8-vvr9 is fixed in 0.92.0+;
+         0.94.1 is the minimum required by Avalonia.FreeDesktop 12.2.0. -->
+    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.94.1" />
 
-    <!-- Testing (MIT / Apache-2.0) -->
+    <!-- Testing (MIT / Apache-2.0); never shipped in client packages -->
+    <PackageVersion Include="Avalonia.Headless" Version="12.2.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.1" />
