@@ -1,0 +1,513 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:c="using:Ais2Api.Client.UI.Controls">
+  <!--
+    Default themes of the custom controls in Ais2Api.Client.UI.Controls, after the WebUI components of
+    the same names. Template parts set their base values as attributes; state styles (pseudo-classes and
+    classes) override them, because trigger styles outrank template values while plain styles do not.
+    Templates avoid the global style classes so that a theme state can always restyle its parts.
+  -->
+
+  <!-- StatusBadge: WebUI .badge with a filled 12px icon. -->
+  <ControlTheme x:Key="{x:Type c:StatusBadge}" TargetType="c:StatusBadge">
+    <Setter Property="Height" Value="22" />
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusPill}" />
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}">
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <c:FluentIcon Name="PART_Icon"
+                          Width="12"
+                          Height="12"
+                          VerticalAlignment="Center"
+                          Icon="{TemplateBinding Icon}"
+                          IsFilled="True"
+                          IsVisible="{TemplateBinding Icon, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <TextBlock Name="PART_Text" Text="{TemplateBinding Text}" LineHeight="16" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:success">
+      <Setter Property="Background" Value="{DynamicResource Ais.SuccessBackgroundBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.SuccessBrush}" />
+    </Style>
+    <Style Selector="^:caution">
+      <Setter Property="Background" Value="{DynamicResource Ais.CautionBackgroundBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBadgeForegroundBrush}" />
+    </Style>
+    <Style Selector="^:critical">
+      <Setter Property="Background" Value="{DynamicResource Ais.CriticalBackgroundBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CriticalBrush}" />
+    </Style>
+  </ControlTheme>
+
+  <!-- HealthPill: title bar service status (WebUI AppShell .health). -->
+  <ControlTheme x:Key="{x:Type c:HealthPill}" TargetType="c:HealthPill">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="Padding" Value="9,3" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusPill}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="PART_Border"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Ellipse Name="PART_Dot" Width="8" Height="8" VerticalAlignment="Center" Fill="{DynamicResource Ais.NeutralStatusBrush}" />
+            <TextBlock Name="PART_Text" Text="{TemplateBinding Text}" LineHeight="16" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:pointerover /template/ Border#PART_Border">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+    <Style Selector="^:pressed /template/ Border#PART_Border">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleTertiaryBrush}" />
+    </Style>
+    <Style Selector="^:focus-visible /template/ Border#PART_Border">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="^:success /template/ Ellipse#PART_Dot">
+      <Setter Property="Fill" Value="{DynamicResource Ais.SuccessBrush}" />
+    </Style>
+    <Style Selector="^:caution /template/ Ellipse#PART_Dot">
+      <Setter Property="Fill" Value="{DynamicResource Ais.CautionBrush}" />
+    </Style>
+    <Style Selector="^:critical /template/ Ellipse#PART_Dot">
+      <Setter Property="Fill" Value="{DynamicResource Ais.CriticalBrush}" />
+    </Style>
+  </ControlTheme>
+
+  <!-- StatTile: key figure card (WebUI StatTile). The compact class shrinks the value. -->
+  <ControlTheme x:Key="{x:Type c:StatTile}" TargetType="c:StatTile">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="Padding" Value="16,14,16,16" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}"
+                BackgroundSizing="InnerBorderEdge"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}">
+          <StackPanel Spacing="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Name="PART_Label"
+                         Text="{TemplateBinding Label}"
+                         Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                         LineHeight="20"
+                         VerticalAlignment="Center"
+                         TextTrimming="CharacterEllipsis" />
+              <c:FluentIcon Name="PART_Icon"
+                            Grid.Column="1"
+                            Width="16"
+                            Height="16"
+                            Margin="8,0,0,0"
+                            Foreground="{DynamicResource Ais.TextTertiaryBrush}"
+                            Icon="{TemplateBinding Icon}"
+                            IsVisible="{TemplateBinding Icon, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </Grid>
+            <TextBlock Name="PART_Value"
+                       Text="{TemplateBinding Value}"
+                       FontFamily="{DynamicResource Ais.FontDisplay}"
+                       FontWeight="SemiBold"
+                       FontSize="28"
+                       LineHeight="36"
+                       FontFeatures="+tnum"
+                       TextWrapping="Wrap" />
+            <Grid MinHeight="22" ColumnDefinitions="Auto,*">
+              <c:StatusBadge Name="PART_Status"
+                             Margin="0,0,8,0"
+                             Text="{TemplateBinding StatusText}"
+                             Tone="{TemplateBinding StatusTone}"
+                             Icon="{TemplateBinding StatusIcon}"
+                             IsVisible="{TemplateBinding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock Name="PART_Caption"
+                         Grid.Column="1"
+                         Text="{TemplateBinding Caption}"
+                         Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                         FontSize="{DynamicResource Ais.FontSizeCaption}"
+                         LineHeight="16"
+                         VerticalAlignment="Center"
+                         TextTrimming="CharacterEllipsis" />
+            </Grid>
+          </StackPanel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^.compact /template/ TextBlock#PART_Value">
+      <Setter Property="FontSize" Value="22" />
+      <Setter Property="LineHeight" Value="28" />
+    </Style>
+  </ControlTheme>
+
+  <!-- MeterBar: 6px rounded bar; value changes ease in like the WebUI meter fill. -->
+  <ControlTheme x:Key="{x:Type c:MeterBar}" TargetType="c:MeterBar">
+    <Setter Property="Height" Value="6" />
+    <Setter Property="TrackBrush" Value="{DynamicResource Ais.AccentTrackBrush}" />
+    <Setter Property="FillBrush" Value="{DynamicResource Ais.AccentBrush}" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="c:MeterBar.Value" Duration="0:0:0.25">
+          <DoubleTransition.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </DoubleTransition.Easing>
+        </DoubleTransition>
+      </Transitions>
+    </Setter>
+  </ControlTheme>
+
+  <!-- SuccessMeter: accent fill, caution below 90%, critical below 60%, neutral track without data. -->
+  <ControlTheme x:Key="{x:Type c:SuccessMeter}" TargetType="c:SuccessMeter">
+    <Setter Property="MinWidth" Value="120" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid ColumnDefinitions="*,Auto" Background="Transparent">
+          <c:MeterBar Name="PART_Bar" Value="{TemplateBinding Ratio}" VerticalAlignment="Center" />
+          <TextBlock Name="PART_Text"
+                     Grid.Column="1"
+                     MinWidth="43"
+                     Margin="8,0,0,0"
+                     Text="{TemplateBinding PercentText}"
+                     TextAlignment="Right"
+                     LineHeight="16"
+                     FontFeatures="+tnum"
+                     VerticalAlignment="Center" />
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^ /template/ c|MeterBar#PART_Bar">
+      <Setter Property="TrackBrush" Value="{DynamicResource Ais.AccentTrackBrush}" />
+      <Setter Property="FillBrush" Value="{DynamicResource Ais.AccentBrush}" />
+    </Style>
+    <Style Selector="^:warn /template/ c|MeterBar#PART_Bar">
+      <Setter Property="FillBrush" Value="{DynamicResource Ais.CautionBrush}" />
+    </Style>
+    <Style Selector="^:bad /template/ c|MeterBar#PART_Bar">
+      <Setter Property="FillBrush" Value="{DynamicResource Ais.CriticalBrush}" />
+    </Style>
+    <Style Selector="^:empty /template/ c|MeterBar#PART_Bar">
+      <Setter Property="TrackBrush" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+  </ControlTheme>
+
+  <!-- Sparkline: accent line over a faint accent area. -->
+  <ControlTheme x:Key="{x:Type c:Sparkline}" TargetType="c:Sparkline">
+    <Setter Property="MinHeight" Value="16" />
+    <Setter Property="Stroke" Value="{DynamicResource Ais.AccentBrush}" />
+    <Setter Property="Fill" Value="{DynamicResource Ais.AccentTrackBrush}" />
+  </ControlTheme>
+
+  <!-- ProgressRing: the WebUI ring, a spinning arc whose length breathes between 33 and 262 degrees. -->
+  <ControlTheme x:Key="{x:Type c:ProgressRing}" TargetType="c:ProgressRing">
+    <Setter Property="Width" Value="16" />
+    <Setter Property="Height" Value="16" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.AccentBrush}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Arc Name="PART_Arc"
+             Stroke="{TemplateBinding Foreground}"
+             StrokeThickness="{TemplateBinding RingThickness}"
+             StrokeLineCap="Round"
+             StartAngle="-90"
+             SweepAngle="262"
+             IsVisible="{TemplateBinding IsActive}" />
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:active /template/ Arc#PART_Arc">
+      <Style.Animations>
+        <Animation Duration="0:0:2" IterationCount="Infinite">
+          <KeyFrame Cue="0%">
+            <Setter Property="RotateTransform.Angle" Value="0" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RotateTransform.Angle" Value="360" />
+          </KeyFrame>
+        </Animation>
+        <Animation Duration="0:0:1.6" IterationCount="Infinite" PlaybackDirection="Alternate">
+          <Animation.Easing>
+            <SplineEasing X1="0.1" Y1="0.9" X2="0.2" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="SweepAngle" Value="33" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="SweepAngle" Value="262" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+  </ControlTheme>
+
+  <!-- InfoBar: WebUI FInfoBar. Title and message share a line while they fit. -->
+  <ControlTheme x:Key="{x:Type c:InfoBar}" TargetType="c:InfoBar">
+    <Setter Property="Background" Value="{DynamicResource Ais.AttentionBackgroundBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="Padding" Value="16,8,8,8" />
+    <Setter Property="MinHeight" Value="48" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}"
+                BackgroundSizing="InnerBorderEdge"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+            <c:FluentIcon Name="PART_Icon"
+                          Width="16"
+                          Height="16"
+                          Margin="0,8,12,0"
+                          VerticalAlignment="Top"
+                          Foreground="{DynamicResource Ais.AccentBrush}"
+                          Icon="info"
+                          IsFilled="True" />
+            <WrapPanel Grid.Column="1" Margin="0,6" ItemSpacing="12" LineSpacing="2" VerticalAlignment="Center">
+              <TextBlock Name="PART_Title"
+                         Text="{TemplateBinding Title}"
+                         FontWeight="SemiBold"
+                         LineHeight="20"
+                         TextWrapping="Wrap"
+                         IsVisible="{TemplateBinding Title, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock Name="PART_Message"
+                         Text="{TemplateBinding Message}"
+                         LineHeight="20"
+                         TextWrapping="Wrap"
+                         IsVisible="{TemplateBinding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </WrapPanel>
+            <ContentPresenter Name="PART_ContentPresenter"
+                              Grid.Column="2"
+                              Margin="12,0,0,0"
+                              VerticalAlignment="Center"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <Button Name="PART_CloseButton"
+                    Grid.Column="3"
+                    Classes="subtle icon"
+                    Margin="12,0,0,0"
+                    VerticalAlignment="Top"
+                    ToolTip.Tip="关闭"
+                    AutomationProperties.Name="关闭"
+                    IsVisible="{TemplateBinding IsClosable}">
+              <c:FluentIcon Icon="dismiss" />
+            </Button>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^[IsOpen=False]">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="^:success">
+      <Setter Property="Background" Value="{DynamicResource Ais.SuccessBackgroundBrush}" />
+    </Style>
+    <Style Selector="^:success /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.SuccessBrush}" />
+      <Setter Property="Icon" Value="checkmark_circle" />
+    </Style>
+    <Style Selector="^:warning">
+      <Setter Property="Background" Value="{DynamicResource Ais.CautionBackgroundBrush}" />
+    </Style>
+    <Style Selector="^:warning /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBrush}" />
+      <Setter Property="Icon" Value="warning" />
+    </Style>
+    <Style Selector="^:error">
+      <Setter Property="Background" Value="{DynamicResource Ais.CriticalBackgroundBrush}" />
+    </Style>
+    <Style Selector="^:error /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CriticalBrush}" />
+      <Setter Property="Icon" Value="error_circle" />
+    </Style>
+  </ControlTheme>
+
+  <!-- PageHeader: WebUI PageHeader; :compact matches its 640px phone layout. -->
+  <ControlTheme x:Key="{x:Type c:PageHeader}" TargetType="c:PageHeader">
+    <Setter Property="Margin" Value="0,0,0,20" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+          <StackPanel Name="PART_Heading" Spacing="4" VerticalAlignment="Bottom">
+            <TextBlock Name="PART_Title"
+                       Text="{TemplateBinding Title}"
+                       FontFamily="{DynamicResource Ais.FontDisplay}"
+                       FontWeight="SemiBold"
+                       FontSize="{DynamicResource Ais.FontSizeTitle}"
+                       LineHeight="36"
+                       TextWrapping="Wrap" />
+            <TextBlock Name="PART_Subtitle"
+                       MaxWidth="640"
+                       HorizontalAlignment="Left"
+                       Text="{TemplateBinding Subtitle}"
+                       Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                       LineHeight="20"
+                       TextWrapping="Wrap"
+                       IsVisible="{TemplateBinding Subtitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+          <ContentPresenter Name="PART_ContentPresenter"
+                            Grid.Column="1"
+                            Margin="24,0,0,0"
+                            VerticalAlignment="Bottom"
+                            Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                            IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:compact /template/ StackPanel#PART_Heading">
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+    </Style>
+    <Style Selector="^:compact /template/ TextBlock#PART_Title">
+      <Setter Property="FontSize" Value="24" />
+      <Setter Property="LineHeight" Value="32" />
+    </Style>
+    <Style Selector="^:compact /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Grid.Column" Value="0" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+      <Setter Property="Margin" Value="0,12,0,0" />
+    </Style>
+  </ControlTheme>
+
+  <!-- SettingsCard: Fluent settings row; :stacked puts the control under the text. -->
+  <ControlTheme x:Key="{x:Type c:SettingsCard}" TargetType="c:SettingsCard">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="Padding" Value="16,12" />
+    <Setter Property="MinHeight" Value="68" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}"
+                BackgroundSizing="InnerBorderEdge"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}">
+          <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" VerticalAlignment="Center">
+            <c:FluentIcon Name="PART_Icon"
+                          Grid.RowSpan="2"
+                          Width="20"
+                          Height="20"
+                          Margin="0,0,16,0"
+                          VerticalAlignment="Center"
+                          Icon="{TemplateBinding Icon}"
+                          IsVisible="{TemplateBinding Icon, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <StackPanel Name="PART_Text" Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Name="PART_Header" Text="{TemplateBinding Header}" LineHeight="20" TextWrapping="Wrap" />
+              <TextBlock Name="PART_Description"
+                         Text="{TemplateBinding Description}"
+                         Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                         FontSize="{DynamicResource Ais.FontSizeCaption}"
+                         LineHeight="16"
+                         TextWrapping="Wrap"
+                         IsVisible="{TemplateBinding Description, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
+            <ContentPresenter Name="PART_ContentPresenter"
+                              Grid.Column="2"
+                              Margin="16,0,0,0"
+                              VerticalAlignment="Center"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:stacked /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Grid.RowSpan" Value="1" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+    <Style Selector="^:stacked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Grid.Column" Value="1" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+      <Setter Property="Margin" Value="0,8,0,0" />
+    </Style>
+  </ControlTheme>
+
+  <!-- EmptyState: WebUI EmptyState. -->
+  <ControlTheme x:Key="{x:Type c:EmptyState}" TargetType="c:EmptyState">
+    <Setter Property="Padding" Value="16,48" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <StackPanel Margin="{TemplateBinding Padding}" Spacing="8" HorizontalAlignment="Center">
+          <Border Width="64"
+                  Height="64"
+                  Margin="0,0,0,4"
+                  HorizontalAlignment="Center"
+                  CornerRadius="32"
+                  Background="{DynamicResource Ais.SubtleSecondaryBrush}">
+            <c:FluentIcon Name="PART_Icon"
+                          Width="32"
+                          Height="32"
+                          Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                          Icon="{TemplateBinding Icon}" />
+          </Border>
+          <TextBlock Name="PART_Title"
+                     HorizontalAlignment="Center"
+                     Text="{TemplateBinding Title}"
+                     FontWeight="SemiBold"
+                     LineHeight="20"
+                     TextAlignment="Center"
+                     TextWrapping="Wrap" />
+          <TextBlock Name="PART_Message"
+                     MaxWidth="420"
+                     HorizontalAlignment="Center"
+                     Text="{TemplateBinding Message}"
+                     Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                     LineHeight="20"
+                     TextAlignment="Center"
+                     TextWrapping="Wrap"
+                     IsVisible="{TemplateBinding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          <ContentPresenter Name="PART_ContentPresenter"
+                            Margin="0,8,0,0"
+                            HorizontalAlignment="Center"
+                            Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                            IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </StackPanel>
+      </ControlTemplate>
+    </Setter>
+  </ControlTheme>
+</ResourceDictionary>

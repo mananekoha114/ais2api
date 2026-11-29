@@ -4,9 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Globalization;
 using Avalonia;
-using Avalonia.Data.Converters;
 using Avalonia.Media;
 
 namespace Ais2Api.Client.UI.Themes;
@@ -14,6 +12,7 @@ namespace Ais2Api.Client.UI.Themes;
 /// <summary>
 /// Finds the Fluent System Icons generated into Icons.axaml by name, such as <c>timer</c> or
 /// <c>home</c>. Names are the WebUI names (<c>webui/src/icons.ts</c>), which view models also use.
+/// Views show icons with <see cref="Controls.FluentIcon"/>.
 /// </summary>
 public static class IconGeometry
 {
@@ -39,26 +38,4 @@ public static class IconGeometry
 
         return app.TryGetResource(KeyPrefix + name, null, out object? icon) ? icon as Geometry : null;
     }
-}
-
-/// <summary>
-/// Converts an icon name to its geometry for <see cref="Avalonia.Controls.PathIcon.Data"/>, for example
-/// <c>Data="{Binding Icon, Converter={x:Static t:IconNameConverter.Regular}}"</c>.
-/// </summary>
-public sealed class IconNameConverter : IValueConverter
-{
-    private readonly bool _filled;
-
-    private IconNameConverter(bool filled) => _filled = filled;
-
-    public static IconNameConverter Regular { get; } = new(filled: false);
-
-    /// <summary>Prefers the filled style, as used for selected navigation items.</summary>
-    public static IconNameConverter Filled { get; } = new(filled: true);
-
-    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        IconGeometry.Find(value as string, _filled);
-
-    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
 }

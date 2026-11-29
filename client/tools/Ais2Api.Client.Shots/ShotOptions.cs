@@ -33,6 +33,8 @@ internal sealed class ShotOptions
           --accent <name>    Accent color: blue, teal, purple, plum, slate or system
                              (default: blue)
           --icon-sheet       Render every icon resource to icons-<theme>.png instead of pages.
+          --gallery          Render every custom control to gallery-<theme>-<size>.png instead
+                             of pages (default sizes: 1100x1700,412x3000).
           -h, --help         Show this help.
 
         Files are named <page>-<theme>-<width>x<height>.png, with the accent added after the
@@ -59,6 +61,8 @@ internal sealed class ShotOptions
 
     public static IReadOnlyList<ShotSize> DefaultSizes { get; } = [new(1280, 800), new(900, 700), new(412, 915)];
 
+    public static IReadOnlyList<ShotSize> GallerySizes { get; } = [new(1100, 1700), new(412, 3000)];
+
     public string OutputDirectory { get; private init; } = string.Empty;
     public IReadOnlyList<ShotPage> Pages { get; private init; } = AllPages;
     public IReadOnlyList<string> Themes { get; private init; } = AllThemes;
@@ -66,6 +70,7 @@ internal sealed class ShotOptions
     public double Scale { get; private init; } = 1.0;
     public ClientAccent Accent { get; private init; } = ClientAccent.Blue;
     public bool IconSheet { get; private init; }
+    public bool Gallery { get; private init; }
     public bool ShowHelp { get; private init; }
 
     /// <summary>Output file name for one capture.</summary>
@@ -80,10 +85,11 @@ internal sealed class ShotOptions
         string? output = null;
         IReadOnlyList<ShotPage> pages = AllPages;
         IReadOnlyList<string> themes = AllThemes;
-        IReadOnlyList<ShotSize> sizes = DefaultSizes;
+        IReadOnlyList<ShotSize>? sizes = null;
         double scale = 1.0;
         ClientAccent accent = ClientAccent.Blue;
         bool iconSheet = false;
+        bool gallery = false;
 
         for (int i = 0; i < args.Count; i++)
         {
@@ -119,6 +125,9 @@ internal sealed class ShotOptions
                 case "--icon-sheet":
                     iconSheet = true;
                     break;
+                case "--gallery":
+                    gallery = true;
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{arg}'.");
             }
@@ -134,10 +143,11 @@ internal sealed class ShotOptions
             OutputDirectory = Path.GetFullPath(output),
             Pages = pages,
             Themes = themes,
-            Sizes = sizes,
+            Sizes = sizes ?? (gallery ? GallerySizes : DefaultSizes),
             Scale = scale,
             Accent = accent,
             IconSheet = iconSheet,
+            Gallery = gallery,
         };
     }
 

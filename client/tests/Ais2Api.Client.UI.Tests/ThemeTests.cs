@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.Themes;
 using Avalonia;
@@ -279,7 +280,8 @@ public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
                 var mono = new TextBlock { Text = "req-demo-7f3a", Classes = { "mono" } };
                 var subtle = new Button { Content = "subtle", Classes = { "subtle" } };
                 var danger = new Button { Content = "danger", Classes = { "danger" } };
-                var icon = new Button { Content = new PathIcon { Data = Geometry.Parse("M0,0 L10,10") }, Classes = { "icon" } };
+                var glyph = new FluentIcon { Icon = "add" };
+                var icon = new Button { Content = glyph, Classes = { "icon" } };
                 var card = new Border { Classes = { "card" }, Child = new TextBlock { Text = "card" } };
                 var badgeText = new TextBlock { Text = "可用" };
                 var badge = new Border { Classes = { "badge", "success" }, Child = badgeText };
@@ -336,6 +338,7 @@ public sealed class ThemeResourceTests(HeadlessSessionFixture fixture)
                 Assert.Equal(Color.Parse("#C42B1C"), SolidColor(TemplatePart(danger).Background, "Button.danger"));
                 Assert.Equal(32, icon.Bounds.Width);
                 Assert.Equal(32, icon.Bounds.Height);
+                Assert.Equal(new Size(16, 16), glyph.Bounds.Size);
 
                 Assert.Equal(new CornerRadius(8), card.CornerRadius);
                 Assert.Equal(new Thickness(16), card.Padding);

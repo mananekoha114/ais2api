@@ -4,15 +4,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Xunit;
 
 namespace Ais2Api.Client.UI.Tests;
@@ -68,15 +69,39 @@ public sealed partial class IconTests(HeadlessSessionFixture fixture)
             Assert.Null(IconGeometry.Find(null));
             Assert.Null(IconGeometry.Find(string.Empty, filled: true));
 
-            Assert.Same(home, IconNameConverter.Regular.Convert("home", typeof(Geometry), null, CultureInfo.InvariantCulture));
-            Assert.Same(homeFilled, IconNameConverter.Filled.Convert("home", typeof(Geometry), null, CultureInfo.InvariantCulture));
-            Assert.Null(IconNameConverter.Regular.Convert(42, typeof(Geometry), null, CultureInfo.InvariantCulture));
+        }, CancellationToken.None);
 
-            var icon = new PathIcon { Data = IconGeometry.Find("server", filled: true) };
-            var window = new Window { Width = 100, Height = 100, Content = icon };
+    [Fact]
+    public Task FluentIconResolvesItsGeometryAndDefaultsToSixteenPixels() =>
+        fixture.Session.Dispatch(() =>
+        {
+            var icon = new FluentIcon { Icon = "home" };
+            var unknown = new FluentIcon { Icon = "no_such_icon" };
+            var large = new FluentIcon { Icon = "server", IsFilled = true, Width = 32, Height = 24 };
+            var window = new Window
+            {
+                Width = 200,
+                Height = 100,
+                Content = new StackPanel { Children = { icon, unknown, large } },
+            };
             window.Show();
             window.UpdateLayout();
-            Assert.True(icon.Bounds.Width > 0);
+
+            Assert.Same(IconGeometry.Find("home"), icon.Geometry);
+            Assert.Equal(new Size(FluentIcon.DefaultSize, FluentIcon.DefaultSize), icon.Bounds.Size);
+            Assert.Null(unknown.Geometry);
+            Assert.Same(IconGeometry.Find("server", filled: true), large.Geometry);
+
+            icon.IsFilled = true;
+            Assert.Same(IconGeometry.Find("home", filled: true), icon.Geometry);
+            icon.Icon = "copy";
+            Assert.Same(IconGeometry.Find("copy"), icon.Geometry);
+
+            // Drawing scales the 20px grid to the shorter side and centers it; unknown names draw nothing.
+            using var bitmap = new RenderTargetBitmap(new PixelSize(64, 64));
+            bitmap.Render(icon);
+            bitmap.Render(unknown);
+            bitmap.Render(large);
             window.Close();
         }, CancellationToken.None);
 

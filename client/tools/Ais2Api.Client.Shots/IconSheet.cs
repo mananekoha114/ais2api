@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
@@ -74,12 +75,13 @@ internal static class IconSheet
                 Spacing = 6,
                 Children =
                 {
-                    new PathIcon
+                    new FluentIcon
                     {
                         Width = 20,
                         Height = 20,
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Data = (Geometry)Application.Current!.FindResource(key)!,
+                        Icon = IconName(key),
+                        IsFilled = key.EndsWith(IconGeometry.FilledSuffix, StringComparison.Ordinal),
                     },
                     new TextBlock
                     {
@@ -93,5 +95,11 @@ internal static class IconSheet
         }
 
         return new Border { Child = panel };
+    }
+
+    private static string IconName(string key)
+    {
+        string name = key[IconGeometry.KeyPrefix.Length..];
+        return name.EndsWith(IconGeometry.FilledSuffix, StringComparison.Ordinal) ? name[..^IconGeometry.FilledSuffix.Length] : name;
     }
 }

@@ -81,6 +81,11 @@ internal static class ShotRunner
                 return await IconSheet.RenderAsync(options, logSink);
             }
 
+            if (options.Gallery)
+            {
+                return await Gallery.RenderAsync(options, logSink);
+            }
+
             await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
             var host = new ShotGatewayHost();
             UiAppContext context = ShotEnvironment.CreateContext(gateway.ClientTransport, host);

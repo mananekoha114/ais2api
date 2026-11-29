@@ -12,6 +12,7 @@
       <ResourceDictionary.MergedDictionaries>
         <ResourceInclude Source="avares://Ais2Api.Client.UI/Themes/Tokens.axaml" />
         <ResourceInclude Source="avares://Ais2Api.Client.UI/Themes/Icons.axaml" />
+        <ResourceInclude Source="avares://Ais2Api.Client.UI/Themes/ControlThemes.axaml" />
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </Application.Resources>
