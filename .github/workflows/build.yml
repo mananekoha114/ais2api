@@ -34,8 +34,12 @@ jobs:
           sh -n scripts/ci-termux-camoufox.sh
           sh -n docker/entrypoint.sh
           sh -n launcher/start.sh
+          sh -n client/installer/linux/ais2api-client-launch.sh
+          sh -n client/installer/linux/install-desktop.sh
+          sh -n client/installer/linux/AppRun
           python3 -m unittest discover -s tests -p 'test_launcher.py'
           python3 -m unittest discover -s tests -p 'test_check_package.py'
+          python3 -m unittest discover -s tests -p 'test_check_client_package.py'
           python3 -m unittest discover -s tests -p 'test_pricing_scraper.py'
           node --check browser/bridge.js
           node --test browser/test_bridge.cjs

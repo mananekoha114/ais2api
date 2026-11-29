@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (c) 2026 Mana Nekoha (mananekoha114)
+  SPDX-License-Identifier: MPL-2.0
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ais2api Client"
+           Manufacturer="Mana Nekoha (mananekoha114)"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="4E8C2A91-3B57-4D62-A914-6F20B8E3C54A"
+           Scope="perUser"
+           Language="1033">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/mananekoha114/ais2api" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/mananekoha114/ais2api" />
+
+    <!--
+      Per-user install under %LOCALAPPDATA%\Programs\ais2api-client without
+      portable.flag so user config.json and SQLite data stay safe in
+      %LOCALAPPDATA%\ais2api across upgrades and uninstalls.
+    -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="ais2api-client" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="ais2api" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutableComponent" Guid="2A6F9D18-5C4E-48B1-92F7-1D83E4A6C290">
+        <RegistryValue Root="HKCU"
+                       Key="Software\ais2api\Client"
+                       Name="Installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <File Id="MainExecutableFile"
+              Source="$(var.StageDir)\ais2api-client.exe" />
+        <RemoveFolder Id="CleanINSTALLFOLDER"
+                      Directory="INSTALLFOLDER"
+                      On="uninstall" />
+        <RemoveFolder Id="CleanProgramsFolder"
+                      Directory="ProgramsFolder"
+                      On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents">
+      <Component Id="StartMenuShortcutComponent"
+                 Directory="ApplicationProgramsFolder"
+                 Guid="6B1E4C82-7A93-4F15-8D24-5C90A7E2B318">
+        <RegistryValue Root="HKCU"
+                       Key="Software\ais2api\Client"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="ais2api Client"
+                  Description="ais2api Cross-Platform Gateway Console"
+                  Target="[INSTALLFOLDER]ais2api-client.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon" />
+        <RemoveFolder Id="CleanApplicationProgramsFolder"
+                      Directory="ApplicationProgramsFolder"
+                      On="uninstall" />
+      </Component>
+
+      <Component Id="DesktopShortcutComponent"
+                 Directory="DesktopFolder"
+                 Guid="9D4A7E21-8B06-4C53-A1E9-3F72D8C4E605">
+        <RegistryValue Root="HKCU"
+                       Key="Software\ais2api\Client"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <Shortcut Id="ApplicationDesktopShortcut"
+                  Name="ais2api Client"
+                  Description="ais2api Cross-Platform Gateway Console"
+                  Target="[INSTALLFOLDER]ais2api-client.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="ais2api Client" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="StagedPayloadComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="StagedPayloadComponents" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**">
+        <Exclude Files="$(var.StageDir)\ais2api-client.exe" />
+        <Exclude Files="$(var.StageDir)\portable.flag" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ais2api Client
+GenericName=AI Studio Gateway Client
+Comment=Cross-platform console and local gateway for ais2api
+Exec=ais2api-client %U
+Icon=ais2api-client
+Terminal=false
+Categories=Network;Development;Utility;
+StartupWMClass=ais2api-client
+Keywords=ais2api;gemini;openai;gateway;proxy;

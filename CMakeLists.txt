@@ -287,7 +287,7 @@ install(FILES licenses/fpgen-LICENSE.txt licenses/camoufox-launcher-LICENSE.txt 
   licenses/gemma4-tokenizer-LICENSE.txt
   DESTINATION share/doc/ais2api/licenses)
 install(DIRECTORY licenses/client DESTINATION share/doc/ais2api/licenses)
-install(FILES docs/README.md docs/getting-started.md docs/clients.md docs/configuration.md docs/troubleshooting.md
+install(FILES docs/README.md docs/getting-started.md docs/clients.md docs/client.md docs/configuration.md docs/troubleshooting.md
               docs/cli.md docs/protocol.md docs/responses.md docs/true-role.md docs/browser.md
               docs/validation.md docs/performance.md docs/roadmap.md docs/security-review.md
               docs/userscript.md docs/management-api.md docs/webui.md docs/docker.md
