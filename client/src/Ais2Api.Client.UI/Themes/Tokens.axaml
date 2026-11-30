@@ -236,6 +236,20 @@
   <SolidColorBrush x:Key="Ais.DangerForegroundBrush" Color="#FFFFFFFF" />
   <SolidColorBrush x:Key="Ais.DangerForegroundPressedBrush" Color="#CCFFFFFF" />
 
+  <!--
+    Theme previews (settings page): the same colors in both themes, so the light card stays light in
+    the dark theme and the other way around. Window and card follow the solid base and card layers of
+    each theme; the lines stand for text.
+  -->
+  <SolidColorBrush x:Key="Ais.Preview.Light.WindowBrush" Color="#FFF3F3F3" />
+  <SolidColorBrush x:Key="Ais.Preview.Light.CardBrush" Color="#FFFDFDFD" />
+  <SolidColorBrush x:Key="Ais.Preview.Light.StrokeBrush" Color="#1A000000" />
+  <SolidColorBrush x:Key="Ais.Preview.Light.LineBrush" Color="#38000000" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.WindowBrush" Color="#FF202020" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.CardBrush" Color="#FF2D2D2D" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.StrokeBrush" Color="#14FFFFFF" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.LineBrush" Color="#52FFFFFF" />
+
   <!-- Shape: WinUI control (4) and overlay (8) radii. -->
   <CornerRadius x:Key="Ais.RadiusControl">4</CornerRadius>
   <CornerRadius x:Key="Ais.RadiusOverlay">8</CornerRadius>

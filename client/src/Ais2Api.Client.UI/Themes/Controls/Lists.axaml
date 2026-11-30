@@ -89,6 +89,40 @@
         <Setter Property="BorderBrush" Value="{DynamicResource Ais.AccentBrush}" />
       </Style>
     </ControlTheme>
+
+    <!--
+      A theme card (settings page): an 8px rounded rectangle around the item's content (a preview and
+      its name). The ring follows the accent swatches: strong stroke on hover, primary text when
+      chosen, accent with keyboard focus.
+    -->
+    <ControlTheme x:Key="Ais.ThemeCardItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeSecondaryBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="PART_Ring"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="2"
+                  CornerRadius="8"
+                  ClipToBounds="True">
+            <ContentPresenter Name="PART_ContentPresenter"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Content="{TemplateBinding Content}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrongStrokeBrush}" />
+      </Style>
+      <Style Selector="^:selected">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      </Style>
+      <Style Selector="^:focus-visible">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.AccentBrush}" />
+      </Style>
+    </ControlTheme>
   </Styles.Resources>
 
   <Style Selector="ListBox.rows">
@@ -118,6 +152,25 @@
         <WrapPanel ItemSpacing="4" LineSpacing="4" />
       </ItemsPanelTemplate>
     </Setter>
+  </Style>
+
+  <!-- The theme cards (settings page), each preview drawn with the accent shade of its theme. -->
+  <Style Selector="ListBox.theme-cards">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ItemContainerTheme" Value="{StaticResource Ais.ThemeCardItemTheme}" />
+    <Setter Property="ItemsPanel">
+      <ItemsPanelTemplate>
+        <WrapPanel ItemSpacing="12" LineSpacing="12" />
+      </ItemsPanelTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.theme-cards c|ThemePreview">
+    <Setter Property="LightAccent" Value="{DynamicResource SystemAccentColorDark1}" />
+    <Setter Property="DarkAccent" Value="{DynamicResource SystemAccentColorLight2}" />
   </Style>
 
   <!-- Column headings above a ListBox.rows table (WebUI th). -->

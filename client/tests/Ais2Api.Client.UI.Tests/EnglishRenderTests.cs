@@ -145,6 +145,12 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 await PumpUntilAsync(() => shell.Diagnostics.HasMaintenanceLog && shell.Diagnostics.IsDoctorExpanded, "the maintenance ran");
                 Collect(shell, width, "diagnostics maintenance", violations);
 
+                // The settings page with both license groups open.
+                await NavigateAsync(shell, NavigationModule.Settings);
+                shell.Settings.IsSourceOffersExpanded = true;
+                shell.Settings.IsNoticesExpanded = true;
+                Collect(shell, width, "settings licenses", violations);
+
                 // The configuration page with a problem under a setting, and the forced password page.
                 await NavigateAsync(shell, NavigationModule.Config);
                 await PumpUntilAsync(() => shell.Config.ConfigFilePath.Length > 0, "the configuration loaded");

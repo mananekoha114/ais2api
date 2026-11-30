@@ -5,23 +5,61 @@
              xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
+  <!--
+    Client settings after the Windows 11 Settings app: appearance (theme cards with a miniature window,
+    accent swatches, Mica, language), system behavior, the client's data, about, and the open source
+    notices as two expanders (MPL-2.0 source code, third-party licenses). Every choice applies at once.
+    Below 520px the theme cards shrink so the three still fit on one row.
+  -->
+  <UserControl.Styles>
+    <Style Selector="StackPanel.theme-card">
+      <Setter Property="Width" Value="148" />
+    </Style>
+    <Style Selector="StackPanel.theme-card > c|ThemePreview">
+      <Setter Property="Height" Value="88" />
+    </Style>
+    <Style Selector="StackPanel.theme-card > TextBlock">
+      <Setter Property="Margin" Value="12,8" />
+    </Style>
+    <Style Selector=".narrow StackPanel.theme-card">
+      <Setter Property="Width" Value="84" />
+    </Style>
+    <Style Selector=".narrow StackPanel.theme-card > c|ThemePreview">
+      <Setter Property="Height" Value="54" />
+    </Style>
+    <Style Selector=".narrow StackPanel.theme-card > TextBlock">
+      <Setter Property="Margin" Value="10,6" />
+    </Style>
+  </UserControl.Styles>
+
   <ScrollViewer>
     <StackPanel Classes="page">
       <c:PageHeader Title="{x:Static l:Tr.SettingsTitle}" />
       <c:InfoBar Severity="Error"
+                 Margin="0,0,0,4"
                  Title="{x:Static l:Tr.SettingsTitle}"
                  Message="{Binding ErrorMessage}"
                  IsClosable="False"
                  IsVisible="{Binding HasError}" />
 
+      <!-- Appearance -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.AppearanceSection}" />
-      <StackPanel Spacing="4">
-        <c:SettingsCard Icon="dark_theme" Header="{x:Static l:Tr.ThemeHeader}" Description="{x:Static l:Tr.ThemeDescription}">
-          <ComboBox MinWidth="200" SelectedIndex="{Binding ThemeIndex}" AutomationProperties.Name="{x:Static l:Tr.ThemeHeader}">
-            <ComboBoxItem Content="{x:Static l:Tr.FollowSystem}" />
-            <ComboBoxItem Content="{x:Static l:Tr.LightMode}" />
-            <ComboBoxItem Content="{x:Static l:Tr.DarkMode}" />
-          </ComboBox>
+      <StackPanel Spacing="4" c:Adaptive.NarrowWidth="520">
+        <c:SettingsCard Icon="dark_theme" Header="{x:Static l:Tr.ThemeHeader}" Description="{x:Static l:Tr.ThemeDescription}" IsStacked="True">
+          <ListBox Classes="theme-cards"
+                   HorizontalAlignment="Left"
+                   ItemsSource="{Binding ThemeOptions}"
+                   SelectedIndex="{Binding ThemeIndex}"
+                   AutomationProperties.Name="{x:Static l:Tr.ThemeHeader}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ThemeOptionViewModel">
+                <StackPanel Classes="theme-card" AutomationProperties.Name="{Binding Label}">
+                  <c:ThemePreview Mode="{Binding Mode}" />
+                  <TextBlock Text="{Binding Label}" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
         </c:SettingsCard>
         <c:SettingsCard Icon="color" Header="{x:Static l:Tr.AccentHeader}" Description="{x:Static l:Tr.AccentDescription}">
           <ListBox Classes="swatches"
@@ -57,6 +95,7 @@
         </c:SettingsCard>
       </StackPanel>
 
+      <!-- System -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.SystemSection}" />
       <StackPanel Spacing="4">
         <c:SettingsCard Icon="desktop"
@@ -69,16 +108,7 @@
                         Header="{x:Static l:Tr.StartAtLogin}"
                         Description="{x:Static l:Tr.StartAtLoginDescription}"
                         IsVisible="{Binding SupportsAutoStart}">
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <ToggleSwitch IsChecked="{Binding AutoStartEnabled}" AutomationProperties.Name="{x:Static l:Tr.StartAtLogin}" />
-            <Button Content="{x:Static l:Tr.Apply}" Command="{Binding ToggleAutoStartCommand}" />
-          </StackPanel>
-        </c:SettingsCard>
-        <c:SettingsCard Icon="open" Header="{x:Static l:Tr.ClientStateFolder}" Description="{Binding ClientStateDir}">
-          <Button Content="{x:Static l:Tr.Open}" Command="{Binding OpenClientStateDirectoryCommand}" />
-        </c:SettingsCard>
-        <c:SettingsCard Icon="lock_closed" Header="{x:Static l:Tr.ClearCredentialVault}" Description="{x:Static l:Tr.ClearVaultDescription}">
-          <Button Classes="danger" Content="{x:Static l:Tr.ClearAll}" Command="{Binding ClearCredentialVaultCommand}" />
+          <ToggleSwitch IsChecked="{Binding AutoStartEnabled}" AutomationProperties.Name="{x:Static l:Tr.StartAtLogin}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="power"
                         Header="{x:Static l:Tr.AndroidBackground}"
@@ -91,56 +121,98 @@
         </c:SettingsCard>
       </StackPanel>
 
+      <!-- Data -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.DataSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="database" Header="{x:Static l:Tr.ClientStateFolder}" Description="{Binding ClientStateDir}">
+          <Button Content="{x:Static l:Tr.Open}" Command="{Binding OpenClientStateDirectoryCommand}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="lock_closed" Header="{x:Static l:Tr.VaultHeader}" Description="{Binding VaultStorageText}" />
+        <c:SettingsCard Icon="delete" Header="{x:Static l:Tr.ClearCredentialVault}" Description="{x:Static l:Tr.ClearVaultDescription}">
+          <Button Classes="danger" Content="{x:Static l:Tr.ClearAll}" Command="{Binding ClearCredentialVaultCommand}" />
+        </c:SettingsCard>
+      </StackPanel>
+
+      <!-- About -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.AboutSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard>
+          <c:SettingsCard.HeaderContent>
+            <StackPanel Orientation="Horizontal" Spacing="16">
+              <Image Width="32"
+                     Height="32"
+                     VerticalAlignment="Center"
+                     RenderOptions.BitmapInterpolationMode="HighQuality"
+                     Source="avares://Ais2Api.Client.UI/Assets/ais2api-64.png" />
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="{x:Static l:Tr.AppName}" />
+                <SelectableTextBlock Classes="caption secondary tabular" Text="{Binding AppVersionText}" />
+              </StackPanel>
+            </StackPanel>
+          </c:SettingsCard.HeaderContent>
+          <Button Classes="icon"
+                  Command="{Binding CopyTextCommand}"
+                  CommandParameter="{Binding AppVersion}"
+                  ToolTip.Tip="{x:Static l:Tr.Copy}"
+                  AutomationProperties.Name="{x:Static l:Tr.Copy}">
+            <c:FluentIcon Icon="copy" />
+          </Button>
+        </c:SettingsCard>
+      </StackPanel>
+
+      <!-- Open source licenses -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.LicensesSection}" />
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel Spacing="10">
-          <DockPanel LastChildFill="True">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+      <StackPanel Spacing="4">
+        <c:SettingsExpander Icon="code"
+                            Header="{x:Static l:Tr.MplSourceOffersHeading}"
+                            Description="{x:Static l:Tr.MplSourceOffersDescription}"
+                            IsExpanded="{Binding IsSourceOffersExpanded}"
+                            ItemsSource="{Binding MplSourceOffers}">
+          <c:SettingsExpander.Content>
+            <StackPanel Orientation="Horizontal" Spacing="8">
               <Button Content="{x:Static l:Tr.CopySourceOffers}" Command="{Binding CopyMplSourceOffersCommand}" />
               <Button Content="{x:Static l:Tr.OpenBundledLicenses}"
                       Command="{Binding OpenBundledNoticesDirectoryCommand}"
                       IsEnabled="{Binding HasBundledNoticesDirectory}" />
             </StackPanel>
-            <TextBlock Text="{x:Static l:Tr.MplSourceOffersHeading}" FontWeight="SemiBold" VerticalAlignment="Center" />
-          </DockPanel>
-          <ItemsControl ItemsSource="{Binding MplSourceOffers}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:MplSourceOfferNotice">
-                <Border Padding="8" Margin="0,4" BorderThickness="1" CornerRadius="4"
-                        BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-                  <StackPanel Spacing="3">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <TextBlock Text="{Binding Component}" FontWeight="SemiBold" />
-                      <TextBlock Text="{Binding VersionTag}" FontSize="12" Opacity="0.8" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <TextBlock Text="{Binding RepositoryUrl}" FontSize="12" FontFamily="Consolas, monospace" TextWrapping="Wrap" />
-                    <TextBlock Text="{Binding Instructions}" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+          </c:SettingsExpander.Content>
+          <c:SettingsExpander.ItemTemplate>
+            <DataTemplate x:DataType="vm:MplSourceOfferNotice">
+              <c:SettingsCard>
+                <c:SettingsCard.HeaderContent>
+                  <StackPanel Spacing="2">
+                    <TextBlock TextWrapping="Wrap">
+                      <Run Text="{Binding Component}" />
+                      <Run Text="  " />
+                      <Run Foreground="{DynamicResource Ais.TextSecondaryBrush}" FontSize="{DynamicResource Ais.FontSizeCaption}" Text="{Binding VersionTag}" />
+                    </TextBlock>
+                    <SelectableTextBlock Classes="mono" FontSize="12" TextWrapping="Wrap" Text="{Binding RepositoryUrl}" />
+                    <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Instructions}" />
                   </StackPanel>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </StackPanel>
-      </Border>
-
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel Spacing="8">
-          <TextBlock Text="{x:Static l:Tr.OssNoticesHeading}" FontWeight="SemiBold" />
-          <ItemsControl ItemsSource="{Binding OssNotices}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:OssLicenseNotice">
-                <Grid ColumnDefinitions="260,160,*" Margin="0,3">
-                  <TextBlock Grid.Column="0" Text="{Binding Component}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,8,0" />
-                  <TextBlock Grid.Column="1" Text="{Binding License}" FontSize="12" TextWrapping="Wrap" Margin="0,0,8,0" />
-                  <TextBlock Grid.Column="2" Text="{Binding Notes}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
-                </Grid>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </StackPanel>
-      </Border>
+                </c:SettingsCard.HeaderContent>
+                <Button Classes="icon"
+                        Command="{Binding $parent[UserControl].((vm:SettingsViewModel)DataContext).CopyTextCommand}"
+                        CommandParameter="{Binding RepositoryUrl}"
+                        ToolTip.Tip="{x:Static l:Tr.CopyRepositoryUrl}"
+                        AutomationProperties.Name="{x:Static l:Tr.CopyRepositoryUrl}">
+                  <c:FluentIcon Icon="copy" />
+                </Button>
+              </c:SettingsCard>
+            </DataTemplate>
+          </c:SettingsExpander.ItemTemplate>
+        </c:SettingsExpander>
+        <c:SettingsExpander Icon="document_text"
+                            Header="{x:Static l:Tr.OssNoticesHeading}"
+                            Description="{x:Static l:Tr.OssNoticesDescription}"
+                            IsExpanded="{Binding IsNoticesExpanded}"
+                            ItemsSource="{Binding OssNotices}">
+          <c:SettingsExpander.ItemTemplate>
+            <DataTemplate x:DataType="vm:OssLicenseNotice">
+              <c:SettingsCard Header="{Binding Component}" Description="{Binding Description}" />
+            </DataTemplate>
+          </c:SettingsExpander.ItemTemplate>
+        </c:SettingsExpander>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

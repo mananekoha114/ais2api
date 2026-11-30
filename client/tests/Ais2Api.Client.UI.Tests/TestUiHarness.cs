@@ -125,6 +125,11 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
     public bool IsIgnoringBatteryOptimizations { get; set; } = true;
     public bool ThrowPlatformNotSupportedOnOpenDirectory { get; set; }
     public bool AutoStartValue { get; set; }
+
+    /// <summary>When set, changing auto-start fails the way a refusing platform does.</summary>
+    public bool FailAutoStartChanges { get; set; }
+
+    public int AutoStartChangeCount { get; private set; }
     public string? LastCopiedText { get; private set; }
     public string? LastOpenedDirectory { get; private set; }
     public int BatteryOptimizationRequestCount { get; private set; }
@@ -134,6 +139,12 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
 
     public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
     {
+        AutoStartChangeCount++;
+        if (FailAutoStartChanges)
+        {
+            throw new UnauthorizedAccessException("Access to the startup entry is denied.");
+        }
+
         AutoStartValue = enabled;
         return ValueTask.CompletedTask;
     }

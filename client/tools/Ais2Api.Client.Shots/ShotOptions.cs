@@ -31,7 +31,8 @@ internal sealed class ShotOptions
                              workspace, workspace-add, dashboard, accounts, account-details,
                              account-import, account-transfer, models, keys, key-created, usage,
                              usage-custom, usage-request, logs, config, diagnostics,
-                             diagnostics-maintenance, settings, password, password-forced, more
+                             diagnostics-maintenance, settings, settings-licenses, password,
+                             password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -110,6 +111,12 @@ internal sealed class ShotOptions
             _ = shell.Diagnostics.MaintainCamoufoxRuntimeAsync();
         }),
         new("settings", NavigationModule.Settings),
+        new("settings-licenses", NavigationModule.Settings, static shell =>
+        {
+            // Both license expanders open, with a row per component.
+            shell.Settings.IsSourceOffersExpanded = true;
+            shell.Settings.IsNoticesExpanded = true;
+        }),
         new("password", NavigationModule.ChangePassword, static shell =>
         {
             // A new password that meets some rules but not the confirmation.

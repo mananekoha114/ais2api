@@ -18,7 +18,20 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
-public sealed record OssLicenseNotice(string Component, string License, string Notes);
+public sealed record OssLicenseNotice(string Component, string License, string Notes)
+{
+    /// <summary>The row's description: the license, then what the component does.</summary>
+    public string Description => $"{License} · {Notes}";
+}
+
+/// <summary>One theme card on the settings page, drawn as a miniature window.</summary>
+public sealed class ThemeOptionViewModel(ClientThemeMode mode)
+{
+    public ClientThemeMode Mode { get; } = mode;
+
+    /// <summary>Read when the view is built, so it follows the language.</summary>
+    public string Label => Tr.ThemeModeName(Mode);
+}
 
 /// <summary>One accent swatch on the settings page.</summary>
 public sealed class AccentOptionViewModel(ClientAccent accent)
@@ -41,18 +54,22 @@ public sealed record MplSourceOfferNotice(
     string Instructions);
 
 /// <summary>
-/// Module 10: Client preferences (theme, minimize-to-tray, auto-start), local credential vault cleanup,
-/// MPL-2.0 source code offers, and open-source license notices.
+/// Module 10: client preferences (theme, accent, Mica, language, tray, auto-start), the client's data
+/// (state folder and credential vault), the version, MPL-2.0 source code offers and open source notices.
 /// </summary>
 public sealed partial class SettingsViewModel : ModuleViewModelBase
 {
     private readonly bool _initialized;
+
+    // Set while the switch shows the platform's state, so that does not apply it again.
+    private bool _showingAutoStart;
 
     public SettingsViewModel(UiAppContext context)
         : base(context, NavigationModule.Settings)
     {
         ClientSettings settings = context.Settings.Current;
         AccentOptions = [.. Enum.GetValues<ClientAccent>().Select(static accent => new AccentOptionViewModel(accent))];
+        ThemeOptions = [.. Enum.GetValues<ClientThemeMode>().Select(static mode => new ThemeOptionViewModel(mode))];
         SelectedThemeMode = context.Theme.CurrentMode;
         SelectedAccentOption = AccentOptions.FirstOrDefault(option => option.Accent == context.Theme.CurrentAccent);
         BackdropEnabled = context.Theme.BackdropEnabled;
@@ -61,25 +78,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
         AddSourceOffers();
 
-        OssNotices.Add(new OssLicenseNotice("ais2api & ais2api-client", "MPL-2.0", "Core C++ gateway & cross-platform Avalonia client."));
-        OssNotices.Add(new OssLicenseNotice("SpiderMonkey 158.0.1 & ICU", "MPL-2.0 / Unicode-3.0", "Embedded Firefox JavaScript engine and Unicode runtime."));
-        OssNotices.Add(new OssLicenseNotice("Camoufox 158.0.1-beta.41 & Camoufox Launcher", "MPL-2.0 / MIT", "Bundled anti-fingerprint Firefox browser runtime & launcher."));
-        OssNotices.Add(new OssLicenseNotice("fpgen & Embedded Model (model-2/2026)", "Apache-2.0", "Browser fingerprint generator and embedded statistical model."));
-        OssNotices.Add(new OssLicenseNotice("curl-impersonate / BoringSSL / nghttp2 / brotli", "curl / MIT / Apache-2.0 / OpenSSL / ISC", "Firefox TLS/HTTP2 network fingerprint stack."));
-        OssNotices.Add(new OssLicenseNotice("Gemma 4 Tokenizer", "Apache-2.0", "Local prompt token counting tokenizer."));
-        OssNotices.Add(new OssLicenseNotice("AIStudio2API WAA Port", "MIT", "WAA runtime compatibility layer."));
-        OssNotices.Add(new OssLicenseNotice("Boost / OpenSSL / SQLite / libarchive / zstd / ada-url", "BSL-1.0 / Apache-2.0 / Public Domain / BSD", "Core C++ networking, cryptography, storage, archive, and URL libraries."));
-        OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", "Cross-platform .NET UI framework & Fluent2Theme."));
-        OssNotices.Add(new OssLicenseNotice(".NET 10 Runtime & BCL", "MIT", ".NET 10 NativeAOT runtime, System.IO.Pipelines, System.Text.Json."));
-        OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", "Source-generated AOT-compatible MVVM toolkit."));
-        OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", "2D rendering, text shaping, and OpenGL ES translation layer."));
-        OssNotices.Add(new OssLicenseNotice("Tmds.DBus.Protocol", "MIT", "Linux D-Bus protocol library for desktop integration & Secret Service."));
-        OssNotices.Add(new OssLicenseNotice("Fluent System Icons", "MIT", "Microsoft icon set shared with the WebUI, embedded as vector paths."));
-        if (OperatingSystem.IsAndroid())
-        {
-            OssNotices.Add(new OssLicenseNotice("AndroidX / Kotlin / kotlinx / Guava ListenableFuture / JSpecify / JetBrains Annotations", "Apache-2.0", "Android support libraries bundled in the APK."));
-            OssNotices.Add(new OssLicenseNotice(".NET for Android bindings (Xamarin.*)", "MIT", "Managed bindings for the bundled Android libraries."));
-        }
+        AddOssNotices();
 
         _initialized = true;
     }
@@ -90,6 +89,15 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
     public bool SupportsBatteryOptimizationGuide => Context.SystemIntegration.SupportsBatteryOptimizationGuide;
     public bool IsPersistentVaultAvailable => Context.CredentialVault.IsPersistentStorageAvailable;
+
+    /// <summary>Where the credential vault keeps the remote admin keys.</summary>
+    public string VaultStorageText => IsPersistentVaultAvailable ? Tr.VaultPersistent : Tr.VaultMemoryOnly;
+
+    /// <summary>The client's version, without build metadata.</summary>
+    public string AppVersion => AppInfo.Version;
+
+    /// <summary>The about card's second line: the version and the license.</summary>
+    public string AppVersionText => Tr.AppVersionLine(AppInfo.Version);
     public string ClientStateDir => Context.PlatformPaths.Resolve().ClientStateDir;
     public bool HasBundledNoticesDirectory => !string.IsNullOrWhiteSpace(Context.PlatformPaths.FindBundledNoticesDirectory());
 
@@ -101,6 +109,9 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
     /// <summary>The accent swatches, the system accent first.</summary>
     public IReadOnlyList<AccentOptionViewModel> AccentOptions { get; }
+
+    /// <summary>The theme cards in <see cref="ThemeIndex"/> order: follow the system, light, dark.</summary>
+    public IReadOnlyList<ThemeOptionViewModel> ThemeOptions { get; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ThemeIndex))]
@@ -145,6 +156,14 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     [ObservableProperty]
     private bool _closeToTray = true;
 
+    /// <summary>Whether the MPL-2.0 source code expander is open.</summary>
+    [ObservableProperty]
+    private bool _isSourceOffersExpanded;
+
+    /// <summary>Whether the third-party licenses expander is open.</summary>
+    [ObservableProperty]
+    private bool _isNoticesExpanded;
+
     [ObservableProperty]
     private bool _autoStartEnabled;
 
@@ -158,6 +177,8 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     {
         MplSourceOffers.Clear();
         AddSourceOffers();
+        OssNotices.Clear();
+        AddOssNotices();
         BatteryOptimizationStatusText = DescribeBatteryOptimization(IsIgnoringBatteryOptimizations);
     }
 
@@ -168,7 +189,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     {
         MplSourceOffers.Add(new MplSourceOfferNotice(
             "ais2api & ais2api-client",
-            "MPL-2.0 (v0.2.0)",
+            $"MPL-2.0 (v{AppInfo.Version})",
             "https://github.com/mananekoha114/ais2api",
             Tr.SourceOfferClientInstructions));
         MplSourceOffers.Add(new MplSourceOfferNotice(
@@ -181,6 +202,29 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             "MPL-2.0 (v158.0.1-beta.41)",
             "https://github.com/daijro/camoufox",
             Tr.SourceOfferCamoufoxInstructions));
+    }
+
+    private void AddOssNotices()
+    {
+        OssNotices.Add(new OssLicenseNotice("ais2api & ais2api-client", "MPL-2.0", Tr.OssNoteAis2Api));
+        OssNotices.Add(new OssLicenseNotice("SpiderMonkey 158.0.1 & ICU", "MPL-2.0 / Unicode-3.0", Tr.OssNoteSpiderMonkey));
+        OssNotices.Add(new OssLicenseNotice("Camoufox 158.0.1-beta.41 & Camoufox Launcher", "MPL-2.0 / MIT", Tr.OssNoteCamoufox));
+        OssNotices.Add(new OssLicenseNotice("fpgen & Embedded Model (model-2/2026)", "Apache-2.0", Tr.OssNoteFpgen));
+        OssNotices.Add(new OssLicenseNotice("curl-impersonate / BoringSSL / nghttp2 / brotli", "curl / MIT / Apache-2.0 / OpenSSL / ISC", Tr.OssNoteCurlImpersonate));
+        OssNotices.Add(new OssLicenseNotice("Gemma 4 Tokenizer", "Apache-2.0", Tr.OssNoteTokenizer));
+        OssNotices.Add(new OssLicenseNotice("AIStudio2API WAA Port", "MIT", Tr.OssNoteWaaPort));
+        OssNotices.Add(new OssLicenseNotice("Boost / OpenSSL / SQLite / libarchive / zstd / ada-url", "BSL-1.0 / Apache-2.0 / Public Domain / BSD", Tr.OssNoteCppLibraries));
+        OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", Tr.OssNoteAvalonia));
+        OssNotices.Add(new OssLicenseNotice(".NET 10 Runtime & BCL", "MIT", Tr.OssNoteDotNet));
+        OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", Tr.OssNoteMvvmToolkit));
+        OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", Tr.OssNoteSkia));
+        OssNotices.Add(new OssLicenseNotice("Tmds.DBus.Protocol", "MIT", Tr.OssNoteDBus));
+        OssNotices.Add(new OssLicenseNotice("Fluent System Icons", "MIT", Tr.OssNoteFluentIcons));
+        if (OperatingSystem.IsAndroid())
+        {
+            OssNotices.Add(new OssLicenseNotice("AndroidX / Kotlin / kotlinx / Guava ListenableFuture / JSpecify / JetBrains Annotations", "Apache-2.0", Tr.OssNoteAndroidX));
+            OssNotices.Add(new OssLicenseNotice(".NET for Android bindings (Xamarin.*)", "MIT", Tr.OssNoteAndroidBindings));
+        }
     }
 
     // Each choice takes effect at once and is saved in the client settings.
@@ -238,14 +282,37 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         }
     }
 
+    partial void OnAutoStartEnabledChanged(bool value)
+    {
+        if (_initialized && !_showingAutoStart)
+        {
+            _ = ToggleAutoStartAsync();
+        }
+    }
+
+    /// <summary>Shows the platform's auto-start state without applying it again.</summary>
+    private void ShowAutoStart(bool enabled)
+    {
+        _showingAutoStart = true;
+        try
+        {
+            AutoStartEnabled = enabled;
+        }
+        finally
+        {
+            _showingAutoStart = false;
+        }
+    }
+
     public override async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
         if (SupportsAutoStart)
         {
             try
             {
-                AutoStartEnabled = await Context.SystemIntegration.GetAutoStartEnabledAsync(cancellationToken)
+                bool enabled = await Context.SystemIntegration.GetAutoStartEnabledAsync(cancellationToken)
                     .ConfigureAwait(false);
+                Context.Dispatcher.Post(() => ShowAutoStart(enabled));
             }
             catch
             {
@@ -297,16 +364,44 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Applies the auto-start switch; the switch runs it as soon as it changes. When the platform
+    /// refuses, the switch goes back and the page shows the error.
+    /// </summary>
     [RelayCommand]
-    public Task ToggleAutoStartAsync() => RunSafelyAsync(async () =>
+    public Task ToggleAutoStartAsync()
     {
-        if (!SupportsAutoStart)
+        bool enabled = AutoStartEnabled;
+        return RunSafelyAsync(async () =>
         {
-            throw new PlatformNotSupportedException(Tr.AutoStartUnsupported);
+            try
+            {
+                if (!SupportsAutoStart)
+                {
+                    throw new PlatformNotSupportedException(Tr.AutoStartUnsupported);
+                }
+
+                await Context.SystemIntegration.SetAutoStartEnabledAsync(enabled).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Context.Dispatcher.Post(() => ShowAutoStart(!enabled));
+                throw;
+            }
+        }, enabled ? Tr.AutoStartEnabled : Tr.AutoStartDisabled);
+    }
+
+    [RelayCommand]
+    public async Task CopyTextAsync(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
         }
 
-        await Context.SystemIntegration.SetAutoStartEnabledAsync(AutoStartEnabled).ConfigureAwait(false);
-    }, AutoStartEnabled ? Tr.AutoStartEnabled : Tr.AutoStartDisabled);
+        await Context.SystemIntegration.CopyTextAsync(text).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.CopiedToClipboard);
+    }
 
     [RelayCommand]
     public Task ClearCredentialVaultAsync() => RunSafelyAsync(async () =>

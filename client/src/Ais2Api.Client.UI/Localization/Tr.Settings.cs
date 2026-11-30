@@ -8,27 +8,23 @@ using Ais2Api.Client.UI.Services;
 
 namespace Ais2Api.Client.UI.Localization;
 
-/// <summary>The settings page: appearance, system behavior, Android background and open source notices.</summary>
+/// <summary>The settings page: appearance, system behavior, data, about and open source notices.</summary>
 public static partial class Tr
 {
     public static string SettingsTitle => T("客户端设置", "Client settings");
-    public static string SettingsHeading => T("客户端设置与开源许可", "Client settings and open source licenses");
-    public static string BasicAppearance => T("基础外观（内置 Fluent2Theme）", "Appearance (built-in Fluent2Theme)");
     public static string FollowSystem => T("跟随系统", "Use system setting");
-    public static string LightMode => T("浅色模式", "Light");
-    public static string DarkMode => T("深色模式", "Dark");
-    public static string SystemAndVault => T("系统行为与凭据库", "System behavior and credential vault");
     public static string CloseToTray => T("关闭主窗口时最小化到系统托盘", "Minimize to the system tray when the window closes");
     public static string StartAtLogin => T("随系统登录自动启动", "Start when I sign in");
-    public static string ApplyAutoStart => T("应用自启设置", "Apply startup setting");
-    public static string OpenClientStateFolder => T("打开客户端状态目录", "Open client state folder");
     public static string ClearCredentialVault => T("清空本地凭据库", "Clear local credential vault");
     public static string AndroidBackground => T("Android 后台常驻保活", "Keep running in the background on Android");
     public static string RequestIgnoreBatteryOptimizations => T("请求忽略电池优化（后台常驻保活）", "Ask to ignore battery optimization (keeps running in the background)");
-    public static string CopySourceOffers => T("复制源码仓库与获取说明", "Copy source repositories and instructions");
-    public static string OpenBundledLicenses => T("打开本地随包许可证目录", "Open bundled licenses folder");
-    public static string MplSourceOffersHeading => T("MPL-2.0 覆盖软件源代码仓库与获取方式", "Source code of the MPL-2.0 software and how to get it");
-    public static string OssNoticesHeading => T("开源许可声明", "Open source notices");
+    public static string CopySourceOffers => T("复制全部", "Copy all");
+    public static string OpenBundledLicenses => T("打开许可目录", "Open licenses folder");
+    public static string MplSourceOffersHeading => T("MPL-2.0 源码获取", "MPL-2.0 source code");
+    public static string MplSourceOffersDescription => T("以 MPL-2.0 发布的组件，以及获取其源码的仓库", "Components released under MPL-2.0 and the repositories with their source");
+    public static string CopyRepositoryUrl => T("复制仓库地址", "Copy the repository address");
+    public static string OssNoticesHeading => T("第三方许可", "Third-party licenses");
+    public static string OssNoticesDescription => T("客户端与网关使用的开源组件", "Open source components of the client and the gateway");
 
     // Appearance and system groups
     public static string AppearanceSection => T("外观", "Appearance");
@@ -50,11 +46,27 @@ public static partial class Tr
     public static string SystemSection => T("系统", "System");
     public static string LicensesSection => T("开源许可", "Open source licenses");
     public static string CloseToTrayDescription => T("网关在后台继续运行，从托盘菜单退出", "The gateway keeps running; quit from the tray menu");
-    public static string StartAtLoginDescription => T("改完后点“应用”生效", "Select Apply to save the change");
+    public static string StartAtLoginDescription => T("登录系统时自动打开客户端", "Opens the client when you sign in");
     public static string ClientStateFolder => T("客户端状态目录", "Client state folder");
     public static string ClearVaultDescription => T("删除这台设备上保存的远程网关管理密钥", "Removes the remote gateway admin keys saved on this device");
     public static string Open => T("打开", "Open");
-    public static string Apply => T("应用", "Apply");
+
+    // Data and about groups
+    public static string DataSection => T("数据", "Data");
+    public static string VaultHeader => T("凭据库", "Credential vault");
+    public static string VaultPersistent => T("远程网关的管理密钥保存在系统凭据库中", "Remote gateway admin keys are kept in the system credential store");
+    public static string VaultMemoryOnly => T("这台设备没有可用的系统凭据库，管理密钥只保存在内存中，退出后需要重新输入", "No system credential store is available: admin keys stay in memory and must be entered again after quitting");
+    public static string AboutSection => T("关于", "About");
+    public static string AppName => T("ais2api 客户端", "ais2api client");
+
+    public static string AppVersionLine(string version) => T($"版本 {version} · MPL-2.0 许可", $"Version {version} · MPL-2.0 license");
+
+    public static string ThemeModeName(ClientThemeMode mode) => mode switch
+    {
+        ClientThemeMode.Light => T("浅色", "Light"),
+        ClientThemeMode.Dark => T("深色", "Dark"),
+        _ => T("跟随系统", "System"),
+    };
 
     public static string AccentName(ClientAccent accent) => accent switch
     {
@@ -72,6 +84,24 @@ public static partial class Tr
     public static string SourceOfferSpiderMonkeyInstructions => T("包含构建脚本与 0001-aistudio2api-embedding.patch（亦同步于主仓 tools/spidermonkey/），配合 Mozilla 官方 Firefox 158.0.1 源码包复现。", "Contains the build scripts and 0001-aistudio2api-embedding.patch (also in tools/spidermonkey/ of the main repository); apply them to Mozilla's Firefox 158.0.1 source package.");
     public static string CamoufoxComponent => T("Camoufox 浏览器运行时", "Camoufox browser runtime");
     public static string SourceOfferCamoufoxInstructions => T("桌面端随包置于 bin/camoufox-runtime/（仅解包剔除 addons/UBO 与冗余字体，未修改二进制）；检出官方原仓库对应标签并配合 Firefox 158.0.1 官方源码即可获取完整源码。", "Bundled with the desktop client in bin/camoufox-runtime/ (unpacked without addons/UBO and extra fonts; binaries unchanged). Check out the matching tag of the upstream repository and use it with the Firefox 158.0.1 source for the full source code.");
+
+    // What each open source component does
+    public static string OssNoteAis2Api => T("C++ 网关与跨平台 Avalonia 客户端", "The C++ gateway and the cross-platform Avalonia client");
+    public static string OssNoteSpiderMonkey => T("内嵌的 Firefox JavaScript 引擎与 Unicode 运行库", "The embedded Firefox JavaScript engine and Unicode runtime");
+    public static string OssNoteCamoufox => T("随包的防指纹 Firefox 浏览器运行时与启动器", "The bundled anti-fingerprinting Firefox runtime and its launcher");
+    public static string OssNoteFpgen => T("浏览器指纹生成器与内嵌的统计模型", "The browser fingerprint generator and its embedded statistical model");
+    public static string OssNoteCurlImpersonate => T("Firefox 的 TLS 与 HTTP/2 网络指纹栈", "The Firefox TLS and HTTP/2 network fingerprint stack");
+    public static string OssNoteTokenizer => T("在本机统计提示词 Token 数的分词器", "The tokenizer that counts prompt tokens locally");
+    public static string OssNoteWaaPort => T("WAA 运行时兼容层", "The WAA runtime compatibility layer");
+    public static string OssNoteCppLibraries => T("C++ 网络、加密、存储、归档与 URL 库", "C++ networking, cryptography, storage, archive and URL libraries");
+    public static string OssNoteAvalonia => T("跨平台 .NET 界面框架与 Fluent2 主题", "The cross-platform .NET UI framework and its Fluent2 theme");
+    public static string OssNoteDotNet => T(".NET 10 NativeAOT 运行时、System.IO.Pipelines 与 System.Text.Json", "The .NET 10 NativeAOT runtime, System.IO.Pipelines and System.Text.Json");
+    public static string OssNoteMvvmToolkit => T("源码生成、兼容 AOT 的 MVVM 工具包", "The source-generated, AOT-compatible MVVM toolkit");
+    public static string OssNoteSkia => T("2D 渲染、文字排版与 OpenGL ES 转换层", "2D rendering, text shaping and the OpenGL ES translation layer");
+    public static string OssNoteDBus => T("Linux 桌面集成与 Secret Service 使用的 D-Bus 协议库", "The D-Bus protocol library for Linux desktop integration and the Secret Service");
+    public static string OssNoteFluentIcons => T("与 WebUI 共用的 Microsoft 图标集，以矢量路径内嵌", "Microsoft's icon set, shared with the WebUI and embedded as vector paths");
+    public static string OssNoteAndroidX => T("APK 中随附的 Android 支持库", "The Android support libraries bundled in the APK");
+    public static string OssNoteAndroidBindings => T("随附 Android 库的托管绑定", "Managed bindings for the bundled Android libraries");
 
     // Messages
     public static string BatteryExempt => T("后台保活状态：已豁免电池优化（推荐）", "Background: exempt from battery optimization (recommended)");
