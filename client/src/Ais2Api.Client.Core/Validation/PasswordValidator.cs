@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Localization;
+
 namespace Ais2Api.Client.Core.Validation;
 
 public readonly record struct PasswordRuleResult(string Id, bool Satisfied, string Description);
@@ -69,11 +71,11 @@ public static class PasswordValidator
 
         PasswordRuleResult[] rules =
         [
-            new("length", lengthOk, "8–4096 个字符"),
-            new("ascii", asciiOk, "仅可见 ASCII 字符，不含空格"),
-            new("not_default", notDefaultOk, "不能是默认密码 admin"),
-            new("not_current", differsOk, "与当前密码不同"),
-            new("matches_confirmation", matchesOk, "两次输入一致"),
+            new("length", lengthOk, Locale.T("8–4096 个字符", "8–4096 characters")),
+            new("ascii", asciiOk, Locale.T("仅可见 ASCII 字符，不含空格", "Visible ASCII characters only, no spaces")),
+            new("not_default", notDefaultOk, Locale.T("不能是默认密码 admin", "Not the default password admin")),
+            new("not_current", differsOk, Locale.T("与当前密码不同", "Different from the current password")),
+            new("matches_confirmation", matchesOk, Locale.T("两次输入一致", "Both entries match")),
         ];
 
         return new PasswordValidationResult(lengthOk, asciiOk, notDefaultOk, differsOk, matchesOk, rules);

@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Localization;
+
 namespace Ais2Api.Client.Core.Formatting;
 
 public readonly record struct GatewayNotificationContent(string Title, string Body);
@@ -13,7 +15,7 @@ public readonly record struct GatewayNotificationContent(string Title, string Bo
 /// </summary>
 public static class GatewayNotificationFormatter
 {
-    public const string DefaultTitle = "ais2api 本地网关";
+    public static string DefaultTitle => Locale.T("ais2api 本地网关", "ais2api local gateway");
 
     public static GatewayNotificationContent Format(
         string? localBaseUrl,
@@ -24,16 +26,16 @@ public static class GatewayNotificationFormatter
     {
         if (!isRunning)
         {
-            return new GatewayNotificationContent(DefaultTitle, "正在启动本地网关…");
+            return new GatewayNotificationContent(DefaultTitle, Locale.T("正在启动本地网关…", "Starting the local gateway…"));
         }
 
         string endpoint = NormalizeEndpoint(localBaseUrl);
         string statePart = (activeRequests, queuedRequests) switch
         {
-            (> 0, > 0) => $"活跃生成 {activeRequests} · 排队 {queuedRequests}",
-            (> 0, _) => $"活跃生成 {activeRequests}",
-            (_, > 0) => $"排队 {queuedRequests}",
-            _ => "就绪",
+            (> 0, > 0) => Locale.T($"活跃生成 {activeRequests} · 排队 {queuedRequests}", $"Generating {activeRequests} · queued {queuedRequests}"),
+            (> 0, _) => Locale.T($"活跃生成 {activeRequests}", $"Generating {activeRequests}"),
+            (_, > 0) => Locale.T($"排队 {queuedRequests}", $"Queued {queuedRequests}"),
+            _ => Locale.T("就绪", "Ready"),
         };
 
         string body = string.IsNullOrWhiteSpace(activeAccountLabel)

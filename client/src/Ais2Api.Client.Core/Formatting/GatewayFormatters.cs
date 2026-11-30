@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Ais2Api.Acp.Models;
+using Ais2Api.Client.Core.Localization;
 
 namespace Ais2Api.Client.Core.Formatting;
 
@@ -79,26 +80,26 @@ public static class GatewayFormatters
 {
     public const long IndefiniteUnixSeconds = 253402300800L;
 
-    private static readonly Dictionary<string, string> CooldownKinds = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> CooldownKinds = new(StringComparer.Ordinal)
     {
-        ["auth"] = "认证失败",
-        ["login_expired"] = "登录失效",
-        ["permission"] = "权限受限（403）",
-        ["403"] = "权限受限（403）",
-        ["permission_temporary"] = "临时 403",
-        ["terms_required"] = "需同意条款",
-        ["rate_limit"] = "限流",
-        ["429"] = "限流",
-        ["rate_limit_minute"] = "每分钟额度",
-        ["rate_limit_day"] = "每日额度",
-        ["rate_limit_model"] = "模型额度",
+        ["auth"] = new("认证失败", "Authentication failed"),
+        ["login_expired"] = new("登录失效", "Login expired"),
+        ["permission"] = new("权限受限（403）", "Permission denied (403)"),
+        ["403"] = new("权限受限（403）", "Permission denied (403)"),
+        ["permission_temporary"] = new("临时 403", "Temporary 403"),
+        ["terms_required"] = new("需同意条款", "Terms acceptance required"),
+        ["rate_limit"] = new("限流", "Rate limited"),
+        ["429"] = new("限流", "Rate limited"),
+        ["rate_limit_minute"] = new("每分钟额度", "Per-minute quota"),
+        ["rate_limit_day"] = new("每日额度", "Daily quota"),
+        ["rate_limit_model"] = new("模型额度", "Model quota"),
     };
 
-    private static readonly Dictionary<string, string> BackendNames = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> BackendNames = new(StringComparer.Ordinal)
     {
-        ["auto"] = "自动（Firefox）",
-        ["camoufox"] = "Camoufox",
-        ["spidermonkey"] = "SpiderMonkey",
+        ["auto"] = new("自动（Firefox）", "Auto (Firefox)"),
+        ["camoufox"] = new("Camoufox", "Camoufox"),
+        ["spidermonkey"] = new("SpiderMonkey", "SpiderMonkey"),
     };
 
     private static readonly Dictionary<string, string> TierNames = new(StringComparer.Ordinal)
@@ -109,229 +110,247 @@ public static class GatewayFormatters
         ["ultra"] = "Ultra",
     };
 
-    private static readonly Dictionary<string, string> RequestStatuses = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> RequestStatuses = new(StringComparer.Ordinal)
     {
-        ["queued"] = "排队中",
-        ["running"] = "生成中",
-        ["finishing"] = "传输中",
-        ["succeeded"] = "成功",
-        ["failed"] = "失败",
-        ["cancelled"] = "已取消",
-        ["interrupted"] = "已中断",
+        ["queued"] = new("排队中", "Queued"),
+        ["running"] = new("生成中", "Generating"),
+        ["finishing"] = new("传输中", "Sending"),
+        ["succeeded"] = new("成功", "Succeeded"),
+        ["failed"] = new("失败", "Failed"),
+        ["cancelled"] = new("已取消", "Cancelled"),
+        ["interrupted"] = new("已中断", "Interrupted"),
     };
 
-    private static readonly Dictionary<string, string> CostReasons = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> CostReasons = new(StringComparer.Ordinal)
     {
-        ["pending"] = "等待请求结束",
-        ["missing_usage"] = "缺少完整用量",
-        ["invalid_usage"] = "用量格式无效",
-        ["inconsistent_usage"] = "用量明细与总量不一致",
-        ["incomplete_usage"] = "本轮执行未完整结束",
-        ["missing_price"] = "没有对应参考价格",
-        ["unsupported_charge_dimensions"] = "包含尚不能完整估算的收费项目",
-        ["unsupported_price_tier"] = "暂不支持此价格阶梯",
-        ["incomplete_attempts"] = "部分轮次未完整计价",
-        ["service_interrupted"] = "服务中断，用量可能不完整",
+        ["pending"] = new("等待请求结束", "Waiting for the request to finish"),
+        ["missing_usage"] = new("缺少完整用量", "Usage incomplete"),
+        ["invalid_usage"] = new("用量格式无效", "Invalid usage format"),
+        ["inconsistent_usage"] = new("用量明细与总量不一致", "Usage details do not match the total"),
+        ["incomplete_usage"] = new("本轮执行未完整结束", "This run did not finish"),
+        ["missing_price"] = new("没有对应参考价格", "No reference price"),
+        ["unsupported_charge_dimensions"] = new("包含尚不能完整估算的收费项目", "Includes charges that cannot be fully estimated yet"),
+        ["unsupported_price_tier"] = new("暂不支持此价格阶梯", "Price tier not supported yet"),
+        ["incomplete_attempts"] = new("部分轮次未完整计价", "Some runs are not fully priced"),
+        ["service_interrupted"] = new("服务中断，用量可能不完整", "Service interrupted; usage may be incomplete"),
     };
 
-    private static readonly Dictionary<string, string> CostKinds = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> CostKinds = new(StringComparer.Ordinal)
     {
-        ["input"] = "非缓存输入",
-        ["cache_read"] = "缓存读取",
-        ["output"] = "输出",
-        ["reasoning"] = "思考",
+        ["input"] = new("非缓存输入", "Uncached input"),
+        ["cache_read"] = new("缓存读取", "Cache read"),
+        ["output"] = new("输出", "Output"),
+        ["reasoning"] = new("思考", "Thinking"),
     };
 
-    private static readonly Dictionary<string, string> FinishReasons = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> FinishReasons = new(StringComparer.Ordinal)
     {
-        ["STOP"] = "正常结束",
-        ["MAX_TOKENS"] = "达到输出上限",
-        ["SAFETY"] = "上游内容拦截",
-        ["RECITATION"] = "上游引用内容拦截",
-        ["BLOCKLIST"] = "上游词表拦截",
-        ["PROHIBITED_CONTENT"] = "上游内容拦截",
-        ["SPII"] = "上游隐私内容拦截",
-        ["IMAGE_SAFETY"] = "上游图片内容拦截",
-        ["IMAGE_PROHIBITED_CONTENT"] = "上游图片内容拦截",
-        ["IMAGE_RECITATION"] = "上游图片引用拦截",
-        ["LANGUAGE"] = "不支持的语言",
-        ["MALFORMED_FUNCTION_CALL"] = "工具调用格式错误",
-        ["UNEXPECTED_TOOL_CALL"] = "意外的工具调用",
-        ["TOO_MANY_TOOL_CALLS"] = "工具调用次数过多",
-        ["MISSING_THOUGHT_SIGNATURE"] = "缺少思考签名",
-        ["NO_IMAGE"] = "未生成预期图片",
-        ["IMAGE_OTHER"] = "图片生成异常",
-        ["MALFORMED_RESPONSE"] = "响应格式错误",
-        ["PROMPT_FEEDBACK"] = "提示词被上游拦截",
-        ["18"] = "响应格式错误",
-        ["19"] = "上游内容拦截",
-        ["OTHER"] = "其他结束原因",
+        ["STOP"] = new("正常结束", "Finished normally"),
+        ["MAX_TOKENS"] = new("达到输出上限", "Output limit reached"),
+        ["SAFETY"] = new("上游内容拦截", "Blocked by the upstream content filter"),
+        ["RECITATION"] = new("上游引用内容拦截", "Blocked by the upstream recitation filter"),
+        ["BLOCKLIST"] = new("上游词表拦截", "Blocked by the upstream blocklist"),
+        ["PROHIBITED_CONTENT"] = new("上游内容拦截", "Blocked by the upstream content filter"),
+        ["SPII"] = new("上游隐私内容拦截", "Blocked by the upstream privacy filter"),
+        ["IMAGE_SAFETY"] = new("上游图片内容拦截", "Image blocked by the upstream content filter"),
+        ["IMAGE_PROHIBITED_CONTENT"] = new("上游图片内容拦截", "Image blocked by the upstream content filter"),
+        ["IMAGE_RECITATION"] = new("上游图片引用拦截", "Image blocked by the upstream recitation filter"),
+        ["LANGUAGE"] = new("不支持的语言", "Unsupported language"),
+        ["MALFORMED_FUNCTION_CALL"] = new("工具调用格式错误", "Malformed tool call"),
+        ["UNEXPECTED_TOOL_CALL"] = new("意外的工具调用", "Unexpected tool call"),
+        ["TOO_MANY_TOOL_CALLS"] = new("工具调用次数过多", "Too many tool calls"),
+        ["MISSING_THOUGHT_SIGNATURE"] = new("缺少思考签名", "Missing thought signature"),
+        ["NO_IMAGE"] = new("未生成预期图片", "Expected image not generated"),
+        ["IMAGE_OTHER"] = new("图片生成异常", "Image generation failed"),
+        ["MALFORMED_RESPONSE"] = new("响应格式错误", "Malformed response"),
+        ["PROMPT_FEEDBACK"] = new("提示词被上游拦截", "Prompt blocked upstream"),
+        ["18"] = new("响应格式错误", "Malformed response"),
+        ["19"] = new("上游内容拦截", "Blocked by the upstream content filter"),
+        ["OTHER"] = new("其他结束原因", "Other finish reason"),
     };
 
-    private static readonly Dictionary<string, string> SettingNames = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> SettingNames = new(StringComparer.Ordinal)
     {
-        ["temperature"] = "温度",
-        ["topP"] = "核采样概率",
-        ["topK"] = "采样候选数",
-        ["candidateCount"] = "候选回答数",
-        ["maxOutputTokens"] = "最大输出 Tokens",
-        ["seed"] = "随机种子",
-        ["presencePenalty"] = "存在惩罚",
-        ["frequencyPenalty"] = "频率惩罚",
-        ["responseMimeType"] = "输出格式",
-        ["thinkingBudget"] = "思考预算 Tokens",
-        ["includeThoughts"] = "显示思考",
-        ["thinkingLevel"] = "思考等级",
+        ["temperature"] = new("温度", "Temperature"),
+        ["topP"] = new("核采样概率", "Top P"),
+        ["topK"] = new("采样候选数", "Top K"),
+        ["candidateCount"] = new("候选回答数", "Candidate count"),
+        ["maxOutputTokens"] = new("最大输出 Tokens", "Max output tokens"),
+        ["seed"] = new("随机种子", "Seed"),
+        ["presencePenalty"] = new("存在惩罚", "Presence penalty"),
+        ["frequencyPenalty"] = new("频率惩罚", "Frequency penalty"),
+        ["responseMimeType"] = new("输出格式", "Output format"),
+        ["thinkingBudget"] = new("思考预算 Tokens", "Thinking budget tokens"),
+        ["includeThoughts"] = new("显示思考", "Include thoughts"),
+        ["thinkingLevel"] = new("思考等级", "Thinking level"),
     };
 
-    private static readonly Dictionary<string, string> SettingValues = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> SettingValues = new(StringComparer.Ordinal)
     {
-        ["LOW"] = "低",
-        ["MEDIUM"] = "中",
-        ["HIGH"] = "高",
-        ["XHIGH"] = "超高",
-        ["MINIMAL"] = "最低",
-        ["text/plain"] = "文本",
-        ["application/json"] = "JSON",
+        ["LOW"] = new("低", "Low"),
+        ["MEDIUM"] = new("中", "Medium"),
+        ["HIGH"] = new("高", "High"),
+        ["XHIGH"] = new("超高", "Extra high"),
+        ["MINIMAL"] = new("最低", "Minimal"),
+        ["text/plain"] = new("文本", "Text"),
+        ["application/json"] = new("JSON", "JSON"),
     };
 
-    private static readonly Dictionary<string, string> AttemptErrors = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> AttemptErrors = new(StringComparer.Ordinal)
     {
-        ["permission_denied"] = "权限错误",
-        ["upstream_error"] = "上游错误",
-        ["cancelled"] = "请求取消",
-        ["client_disconnected"] = "客户端断开",
-        ["browser_incompatible"] = "浏览器会话异常",
-        ["transient_rpc_route"] = "上游路由异常",
-        ["upstream_no_content"] = "上游未返回内容",
-        ["session_expired"] = "会话过期",
-        ["terms_required"] = "需要同意条款",
+        ["permission_denied"] = new("权限错误", "permission error"),
+        ["upstream_error"] = new("上游错误", "upstream error"),
+        ["cancelled"] = new("请求取消", "request cancelled"),
+        ["client_disconnected"] = new("客户端断开", "client disconnected"),
+        ["browser_incompatible"] = new("浏览器会话异常", "browser session error"),
+        ["transient_rpc_route"] = new("上游路由异常", "upstream routing error"),
+        ["upstream_no_content"] = new("上游未返回内容", "no content from upstream"),
+        ["session_expired"] = new("会话过期", "session expired"),
+        ["terms_required"] = new("需要同意条款", "terms acceptance required"),
     };
 
-    private static readonly Dictionary<string, string> AttemptKinds = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> AttemptKinds = new(StringComparer.Ordinal)
     {
-        ["initial"] = "首轮",
-        ["retry"] = "失败重试",
-        ["continuation"] = "自动续接",
-        ["continuation_retry"] = "续接重试",
+        ["initial"] = new("首轮", "First run"),
+        ["retry"] = new("失败重试", "Retry after failure"),
+        ["continuation"] = new("自动续接", "Auto continuation"),
+        ["continuation_retry"] = new("续接重试", "Continuation retry"),
     };
 
-    private static readonly Dictionary<string, string> BrowserPhases = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> BrowserPhases = new(StringComparer.Ordinal)
     {
-        ["idle"] = "空闲",
-        ["active"] = "处理中",
-        ["browser_start"] = "启动浏览器",
-        ["account_identity"] = "确认账号身份",
-        ["bootstrap_prepare"] = "引导：准备页面",
-        ["bootstrap_run"] = "引导：运行",
-        ["bootstrap_capture"] = "引导：捕获请求模板",
-        ["bootstrap_finish"] = "引导：收尾",
-        ["ready"] = "就绪",
-        ["snapshot_ticket"] = "获取请求快照",
-        ["request_authorization"] = "请求授权",
-        ["generation_upload"] = "上传请求内容",
-        ["generation_start"] = "开始生成",
-        ["generation_read"] = "读取生成输出",
-        ["generation_complete"] = "生成完成",
+        ["idle"] = new("空闲", "Idle"),
+        ["active"] = new("处理中", "Working"),
+        ["browser_start"] = new("启动浏览器", "Starting the browser"),
+        ["account_identity"] = new("确认账号身份", "Confirming the account identity"),
+        ["bootstrap_prepare"] = new("引导：准备页面", "Bootstrap: preparing the page"),
+        ["bootstrap_run"] = new("引导：运行", "Bootstrap: running"),
+        ["bootstrap_capture"] = new("引导：捕获请求模板", "Bootstrap: capturing the request template"),
+        ["bootstrap_finish"] = new("引导：收尾", "Bootstrap: finishing"),
+        ["ready"] = new("就绪", "Ready"),
+        ["snapshot_ticket"] = new("获取请求快照", "Getting a request snapshot"),
+        ["request_authorization"] = new("请求授权", "Authorizing the request"),
+        ["generation_upload"] = new("上传请求内容", "Uploading the request"),
+        ["generation_start"] = new("开始生成", "Starting generation"),
+        ["generation_read"] = new("读取生成输出", "Reading the output"),
+        ["generation_complete"] = new("生成完成", "Generation complete"),
     };
 
-    private static readonly Dictionary<string, BrowserStatusDisplay> BrowserStatuses = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, (LocalizedText Text, SemanticTone Tone)> BrowserStatuses = new(StringComparer.Ordinal)
     {
-        ["not_started"] = new("未启动", SemanticTone.Neutral),
-        ["closed"] = new("已关闭", SemanticTone.Neutral),
-        ["idle_closed"] = new("空闲已回收", SemanticTone.Neutral),
-        ["busy"] = new("忙碌", SemanticTone.Neutral),
-        ["browser_ready"] = new("浏览器已连接", SemanticTone.Neutral),
-        ["account_ready"] = new("账号已就绪", SemanticTone.Neutral),
-        ["gateway_ready"] = new("适配器就绪", SemanticTone.Success),
-        ["bootstrap_snapshot_missing"] = new("未找到快照服务", SemanticTone.Critical),
-        ["bootstrap_template_missing"] = new("未捕获请求模板", SemanticTone.Critical),
+        ["not_started"] = (new("未启动", "Not started"), SemanticTone.Neutral),
+        ["closed"] = (new("已关闭", "Closed"), SemanticTone.Neutral),
+        ["idle_closed"] = (new("空闲已回收", "Closed while idle"), SemanticTone.Neutral),
+        ["busy"] = (new("忙碌", "Busy"), SemanticTone.Neutral),
+        ["browser_ready"] = (new("浏览器已连接", "Browser connected"), SemanticTone.Neutral),
+        ["account_ready"] = (new("账号已就绪", "Account ready"), SemanticTone.Neutral),
+        ["gateway_ready"] = (new("适配器就绪", "Adapter ready"), SemanticTone.Success),
+        ["bootstrap_snapshot_missing"] = (new("未找到快照服务", "Snapshot service not found"), SemanticTone.Critical),
+        ["bootstrap_template_missing"] = (new("未捕获请求模板", "Request template not captured"), SemanticTone.Critical),
     };
 
-    private static readonly Dictionary<string, string> CookieRefreshLabels = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> CookieRefreshLabels = new(StringComparer.Ordinal)
     {
-        ["saved"] = "已写回最新 Cookie",
-        ["unchanged"] = "无变化",
-        ["failed"] = "写回失败（沿用已保存的 Cookie）",
-        ["not_attempted"] = "尚未执行",
+        ["saved"] = new("已写回最新 Cookie", "Latest cookies saved"),
+        ["unchanged"] = new("无变化", "No change"),
+        ["failed"] = new("写回失败（沿用已保存的 Cookie）", "Saving failed (keeping the saved cookies)"),
+        ["not_attempted"] = new("尚未执行", "Not run yet"),
     };
 
-    private static readonly Dictionary<string, string> ProxyModeLabels = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> ProxyModeLabels = new(StringComparer.Ordinal)
     {
-        ["none"] = "不使用代理",
-        ["direct"] = "浏览器直连代理",
-        ["relay"] = "本机转发代理",
+        ["none"] = new("不使用代理", "No proxy"),
+        ["direct"] = new("浏览器直连代理", "Browser connects to the proxy"),
+        ["relay"] = new("本机转发代理", "Local relay to the proxy"),
     };
 
-    private static readonly Dictionary<string, string> ErrorReasons = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> ErrorReasons = new(StringComparer.Ordinal)
     {
-        ["admin_disabled"] = "后端未启用管理 API：请在 config.json 中设置 admin_key 后重启或执行 config reload。",
-        ["admin_http_disabled"] = "后端已关闭网页与远程 HTTP 管理端口，仅允许本机 IPC 客户端管理。",
-        ["remote_admin_lockout"] = "禁止在未确认的情况下通过远程连接关闭网页管理端口，以免导致远端管理失联。",
-        ["acp_auth_failed"] = "ACP 挑战应答认证失败：请检查管理密钥或系统时间偏差。",
-        ["admin_origin"] = "后端拒绝了此来源：请把控制台地址加入 admin_origins，或改用同源代理方式访问。",
-        ["admin_authentication"] = "管理密钥无效。",
-        ["restart_required"] = "配置中包含需要重启才能生效的变更。",
-        ["queue_full"] = "任务队列已满，请稍后再试。",
-        ["operations_full"] = "保留的维护任务过多，请稍后再试。",
-        ["no_available_account"] = "没有可用的账号（均已禁用、过期或处于冷却中）。",
-        ["account_not_found"] = "账号不存在。",
-        ["operation_missing"] = "任务不存在或已过期。",
-        ["log_truncated"] = "日志文件已被截断，将从头重新读取。",
-        ["log_missing"] = "日志源不存在。",
-        ["identity_unverified"] = "无法确认 Cookie 对应的账号身份。",
-        ["cookie_not_authenticated"] = "Cookie 未登录或已失效。",
-        ["cookie_region_blocked"] = "当前地区无法使用 AI Studio。",
-        ["cookie_terms_required"] = "AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请先用此账号在普通浏览器中登录 AI Studio 并同意，再重新导入。",
-        ["terms_required"] = "AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请用此账号在普通浏览器中登录 AI Studio 并同意，然后清除该账号的冷却。",
-        ["cookie_browser_not_configured"] = "导入需要已配置的浏览器，请运行 ais2api doctor 检查。",
-        ["cookie_browser_launch"] = "导入用浏览器启动失败，请运行 ais2api doctor 检查。",
-        ["cookie_browser_timeout"] = "与浏览器通信超时，请检查浏览器及网络。",
-        ["cookie_import_limit"] = "导入内容超出数量或大小限制。",
-        ["invalid_credentials"] = "导入内容格式无效。",
-        ["memory_budget"] = "后端请求内存预算已耗尽，请稍后再试。",
-        ["backend_unreachable"] = "代理无法连接到 ais2api 后端。",
-        ["keys_managed_in_config"] = "该密钥由配置文件管理。",
-        ["admin_password_change_required"] = "当前仍在使用默认管理密码，请先修改密码。",
-        ["admin_default_password_remote"] = "默认管理密码 admin 只能在本机或局域网内使用。请在本机或局域网内登录并修改密码，或在 config.json 中直接设置 admin_key。",
-        ["admin_password_invalid"] = "新密码不符合要求：需 8–4096 个可见 ASCII 字符（不含空格），且不能是 admin 或与当前密码相同。",
-        ["invalid_password"] = "请求格式无效：只需提供新密码。",
+        ["admin_disabled"] = new("后端未启用管理 API：请在 config.json 中设置 admin_key 后重启或执行 config reload。", "The admin API is not enabled on the backend: set admin_key in config.json, then restart or run config reload."),
+        ["admin_http_disabled"] = new("后端已关闭网页与远程 HTTP 管理端口，仅允许本机 IPC 客户端管理。", "The backend has closed its web and remote HTTP admin port; only local IPC clients can manage it."),
+        ["remote_admin_lockout"] = new("禁止在未确认的情况下通过远程连接关闭网页管理端口，以免导致远端管理失联。", "Closing the web admin port over a remote connection needs confirmation, so that remote management is not cut off."),
+        ["acp_auth_failed"] = new("ACP 挑战应答认证失败：请检查管理密钥或系统时间偏差。", "ACP challenge-response authentication failed: check the admin key and the system clock."),
+        ["admin_origin"] = new("后端拒绝了此来源：请把控制台地址加入 admin_origins，或改用同源代理方式访问。", "The backend rejected this origin: add the console address to admin_origins, or go through a same-origin proxy."),
+        ["admin_authentication"] = new("管理密钥无效。", "Invalid admin key."),
+        ["restart_required"] = new("配置中包含需要重启才能生效的变更。", "The configuration has changes that take effect after a restart."),
+        ["queue_full"] = new("任务队列已满，请稍后再试。", "The task queue is full. Try again later."),
+        ["operations_full"] = new("保留的维护任务过多，请稍后再试。", "Too many maintenance tasks are kept. Try again later."),
+        ["no_available_account"] = new("没有可用的账号（均已禁用、过期或处于冷却中）。", "No account is available (all are disabled, expired or cooling down)."),
+        ["account_not_found"] = new("账号不存在。", "The account does not exist."),
+        ["operation_missing"] = new("任务不存在或已过期。", "The task does not exist or has expired."),
+        ["log_truncated"] = new("日志文件已被截断，将从头重新读取。", "The log file was truncated; reading again from the start."),
+        ["log_missing"] = new("日志源不存在。", "The log source does not exist."),
+        ["identity_unverified"] = new("无法确认 Cookie 对应的账号身份。", "Could not confirm which account the cookies belong to."),
+        ["cookie_not_authenticated"] = new("Cookie 未登录或已失效。", "The cookies are not signed in or have expired."),
+        ["cookie_region_blocked"] = new("当前地区无法使用 AI Studio。", "AI Studio is not available in the current region."),
+        ["cookie_terms_required"] = new("AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请先用此账号在普通浏览器中登录 AI Studio 并同意，再重新导入。", "AI Studio requires this account to accept its terms, and ais2api only continues the welcome dialog automatically: sign in to AI Studio with this account in a regular browser and accept, then import again."),
+        ["terms_required"] = new("AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请用此账号在普通浏览器中登录 AI Studio 并同意，然后清除该账号的冷却。", "AI Studio requires this account to accept its terms, and ais2api only continues the welcome dialog automatically: sign in to AI Studio with this account in a regular browser and accept, then clear the account's cooldown."),
+        ["cookie_browser_not_configured"] = new("导入需要已配置的浏览器，请运行 ais2api doctor 检查。", "Importing needs a configured browser. Run ais2api doctor to check."),
+        ["cookie_browser_launch"] = new("导入用浏览器启动失败，请运行 ais2api doctor 检查。", "The browser for importing failed to start. Run ais2api doctor to check."),
+        ["cookie_browser_timeout"] = new("与浏览器通信超时，请检查浏览器及网络。", "Talking to the browser timed out. Check the browser and the network."),
+        ["cookie_import_limit"] = new("导入内容超出数量或大小限制。", "The import exceeds the count or size limit."),
+        ["invalid_credentials"] = new("导入内容格式无效。", "The import has an invalid format."),
+        ["memory_budget"] = new("后端请求内存预算已耗尽，请稍后再试。", "The backend's request memory budget is used up. Try again later."),
+        ["backend_unreachable"] = new("代理无法连接到 ais2api 后端。", "The proxy cannot reach the ais2api backend."),
+        ["keys_managed_in_config"] = new("该密钥由配置文件管理。", "This key is managed in the configuration file."),
+        ["admin_password_change_required"] = new("当前仍在使用默认管理密码，请先修改密码。", "The default admin password is still in use. Change the password first."),
+        ["admin_default_password_remote"] = new("默认管理密码 admin 只能在本机或局域网内使用。请在本机或局域网内登录并修改密码，或在 config.json 中直接设置 admin_key。", "The default admin password admin only works on this computer or the local network. Sign in from there and change the password, or set admin_key in config.json."),
+        ["admin_password_invalid"] = new("新密码不符合要求：需 8–4096 个可见 ASCII 字符（不含空格），且不能是 admin 或与当前密码相同。", "The new password does not meet the requirements: 8–4096 visible ASCII characters without spaces, not admin, and different from the current password."),
+        ["invalid_password"] = new("请求格式无效：只需提供新密码。", "Invalid request: only the new password is needed."),
     };
 
-    private static readonly Dictionary<string, string> EventLabels = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, LocalizedText> EventLabels = new(StringComparer.Ordinal)
     {
-        ["listening"] = "服务开始监听",
-        ["stopped"] = "服务已停止",
-        ["http_request"] = "HTTP 请求",
-        ["config_saved"] = "配置已保存",
-        ["maintenance_started"] = "维护任务开始",
-        ["maintenance_done"] = "维护任务完成",
-        ["maintenance_failed"] = "维护任务失败",
-        ["generation"] = "生成完成",
-        ["generation_attempt"] = "生成尝试",
-        ["generation_parameters_ignored"] = "已忽略不支持的参数",
-        ["account_failure"] = "账号失败并冷却",
-        ["session_recovery"] = "会话就地恢复后重试",
-        ["browser_failure"] = "浏览器适配失败",
-        ["cookie_import"] = "Cookie 导入",
-        ["cookie_import_failed"] = "Cookie 导入失败",
-        ["setup_stage"] = "安装阶段",
-        ["setup_download"] = "安装下载",
-        ["runtime_leftovers_removed"] = "已清理残留的临时目录",
-        ["backend_deprecated"] = "仍在使用已弃用的浏览器后端",
+        ["listening"] = new("服务开始监听", "Service listening"),
+        ["stopped"] = new("服务已停止", "Service stopped"),
+        ["http_request"] = new("HTTP 请求", "HTTP request"),
+        ["config_saved"] = new("配置已保存", "Configuration saved"),
+        ["maintenance_started"] = new("维护任务开始", "Maintenance task started"),
+        ["maintenance_done"] = new("维护任务完成", "Maintenance task finished"),
+        ["maintenance_failed"] = new("维护任务失败", "Maintenance task failed"),
+        ["generation"] = new("生成完成", "Generation finished"),
+        ["generation_attempt"] = new("生成尝试", "Generation attempt"),
+        ["generation_parameters_ignored"] = new("已忽略不支持的参数", "Unsupported parameters ignored"),
+        ["account_failure"] = new("账号失败并冷却", "Account failed and is cooling down"),
+        ["session_recovery"] = new("会话就地恢复后重试", "Session recovered in place, retrying"),
+        ["browser_failure"] = new("浏览器适配失败", "Browser adapter failed"),
+        ["cookie_import"] = new("Cookie 导入", "Cookie import"),
+        ["cookie_import_failed"] = new("Cookie 导入失败", "Cookie import failed"),
+        ["setup_stage"] = new("安装阶段", "Setup stage"),
+        ["setup_download"] = new("安装下载", "Setup download"),
+        ["runtime_leftovers_removed"] = new("已清理残留的临时目录", "Leftover temporary directories removed"),
+        ["backend_deprecated"] = new("仍在使用已弃用的浏览器后端", "A deprecated browser backend is still in use"),
     };
 
-    private static readonly Dictionary<string, (string Label, string Hint)> BackendEvents = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, (LocalizedText Label, LocalizedText Hint)> BackendEvents = new(StringComparer.Ordinal)
     {
-        ["permission_denied"] = ("403（Code 7）", "上游以 permission_denied 拒绝了生成，包括随后被就地重建救回的"),
-        ["login_redirect"] = ("跳转登录页", "页面被重定向到 Google 登录，Cookie 可能已失效"),
-        ["auth_cooldown"] = ("认证冷却", "账号因认证失败进入冷却"),
-        ["permission_cooldown"] = ("403 冷却", "账号因重复的 403 进入冷却"),
-        ["login_expired"] = ("登录失效", "账号被标记为需要重新登录"),
-        ["terms_required"] = ("需要同意条款", "AI Studio 要求账号同意条款；ais2api 只会自动继续欢迎对话框"),
-        ["session_rebuild"] = ("就地重建会话", "失败后在同一浏览器内重建页面会话"),
-        ["browser_restart"] = ("重启浏览器", "失败后重启了整个浏览器进程"),
-        ["backend_switch"] = ("自动切换后端", "自动后端账号在就地重建会话后仍遇 403，已临时切换到另一 Firefox 后端 6 小时"),
+        ["permission_denied"] = (new("403（Code 7）", "403 (Code 7)"), new(
+            "上游以 permission_denied 拒绝了生成，包括随后被就地重建救回的",
+            "Upstream refused generation with permission_denied, including attempts later rescued by an in-place rebuild")),
+        ["login_redirect"] = (new("跳转登录页", "Redirected to sign-in"), new(
+            "页面被重定向到 Google 登录，Cookie 可能已失效",
+            "The page was redirected to Google sign-in; the cookies may have expired")),
+        ["auth_cooldown"] = (new("认证冷却", "Authentication cooldown"), new(
+            "账号因认证失败进入冷却",
+            "The account is cooling down after an authentication failure")),
+        ["permission_cooldown"] = (new("403 冷却", "403 cooldown"), new(
+            "账号因重复的 403 进入冷却",
+            "The account is cooling down after repeated 403s")),
+        ["login_expired"] = (new("登录失效", "Login expired"), new(
+            "账号被标记为需要重新登录",
+            "The account was marked as needing to sign in again")),
+        ["terms_required"] = (new("需要同意条款", "Terms acceptance required"), new(
+            "AI Studio 要求账号同意条款；ais2api 只会自动继续欢迎对话框",
+            "AI Studio requires the account to accept its terms; ais2api only continues the welcome dialog automatically")),
+        ["session_rebuild"] = (new("就地重建会话", "Session rebuilt in place"), new(
+            "失败后在同一浏览器内重建页面会话",
+            "After a failure, the page session was rebuilt in the same browser")),
+        ["browser_restart"] = (new("重启浏览器", "Browser restarted"), new(
+            "失败后重启了整个浏览器进程",
+            "After a failure, the whole browser process was restarted")),
+        ["backend_switch"] = (new("自动切换后端", "Backend switched automatically"), new(
+            "自动后端账号在就地重建会话后仍遇 403，已临时切换到另一 Firefox 后端 6 小时",
+            "An account on the auto backend still hit 403 after an in-place session rebuild, so it switched to the other Firefox backend for 6 hours")),
     };
 
     public static string ToneName(SemanticTone tone) => tone switch
@@ -360,16 +379,21 @@ public static class GatewayFormatters
             ? (double)((ulong)(-(value + 1)) + 1UL)
             : value;
 
-        (double Divisor, string Suffix)[] tiers =
-        [
-            (1e12, "万亿"),
-            (1e8, "亿"),
-            (1e4, "万"),
-        ];
+        // Chinese groups by ten thousands (万, 亿, 万亿), English by thousands (K, M, B, T).
+        bool english = Locale.IsEnglish;
+        (double Divisor, string Suffix)[] tiers = english
+            ? [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")]
+            : [(1e12, "万亿"), (1e8, "亿"), (1e4, "万")];
+        double rollover = english ? 1000.0 : 10000.0;
 
-        int idx = absVal >= 1e12 ? 0 : absVal >= 1e8 ? 1 : 2;
+        int idx = 0;
+        while (idx < tiers.Length - 1 && absVal < tiers[idx].Divisor)
+        {
+            idx++;
+        }
+
         double scaled = Math.Round((absVal / tiers[idx].Divisor) * 10.0, MidpointRounding.AwayFromZero) / 10.0;
-        if (scaled >= 10000.0 && idx > 0)
+        if (scaled >= rollover && idx > 0)
         {
             idx--;
             scaled = Math.Round((absVal / tiers[idx].Divisor) * 10.0, MidpointRounding.AwayFromZero) / 10.0;
@@ -417,20 +441,20 @@ public static class GatewayFormatters
         long m = (s % 3600) / 60;
         if (d > 0)
         {
-            return $"{d} 天 {h} 小时";
+            return Locale.T($"{d} 天 {h} 小时", $"{d}d {h}h");
         }
 
         if (h > 0)
         {
-            return $"{h} 小时 {m} 分";
+            return Locale.T($"{h} 小时 {m} 分", $"{h}h {m}m");
         }
 
         if (m > 0)
         {
-            return $"{m} 分 {s % 60} 秒";
+            return Locale.T($"{m} 分 {s % 60} 秒", $"{m}m {s % 60}s");
         }
 
-        return $"{s} 秒";
+        return Locale.T($"{s} 秒", $"{s}s");
     }
 
     public static string FormatDuration(long? seconds) =>
@@ -447,7 +471,7 @@ public static class GatewayFormatters
 
         if (IsIndefinite(unixSeconds.Value))
         {
-            return "无限期";
+            return Locale.T("无限期", "Indefinite");
         }
 
         if (unixSeconds.Value < 0)
@@ -476,7 +500,7 @@ public static class GatewayFormatters
 
         if (IsIndefinite(unixSeconds.Value))
         {
-            return "无限期";
+            return Locale.T("无限期", "Indefinite");
         }
 
         if (unixSeconds.Value < 0)
@@ -505,31 +529,24 @@ public static class GatewayFormatters
 
         if (IsIndefinite(unixSeconds.Value))
         {
-            return "无限期";
+            return Locale.T("无限期", "Indefinite");
         }
 
         double now = nowSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
         double diff = unixSeconds.Value - now;
         double absDiff = Math.Abs(diff);
-        string text;
-        if (absDiff < 60.0)
+        (double unitSeconds, string zhUnit, string enUnit) = absDiff switch
         {
-            text = $"{(long)Math.Floor(absDiff + 0.5)} 秒";
-        }
-        else if (absDiff < 3600.0)
-        {
-            text = $"{(long)Math.Floor(absDiff / 60.0 + 0.5)} 分钟";
-        }
-        else if (absDiff < 86400.0)
-        {
-            text = $"{(long)Math.Floor(absDiff / 3600.0 + 0.5)} 小时";
-        }
-        else
-        {
-            text = $"{(long)Math.Floor(absDiff / 86400.0 + 0.5)} 天";
-        }
-
-        return text + (diff >= 0.0 ? "后" : "前");
+            < 60.0 => (1.0, "秒", "second"),
+            < 3600.0 => (60.0, "分钟", "minute"),
+            < 86400.0 => (3600.0, "小时", "hour"),
+            _ => (86400.0, "天", "day"),
+        };
+        long amount = (long)Math.Floor(absDiff / unitSeconds + 0.5);
+        string en = Locale.Plural(amount, enUnit);
+        return diff >= 0.0
+            ? Locale.T($"{amount} {zhUnit}后", $"in {en}")
+            : Locale.T($"{amount} {zhUnit}前", $"{en} ago");
     }
 
     public static double Percent(double value, double total) => total > 0.0 ? value / total : 0.0;
@@ -626,37 +643,41 @@ public static class GatewayFormatters
     {
         if (account.Disabled)
         {
-            return new AccountStateDisplay(SemanticTone.Neutral, "已禁用", "person_prohibited", false);
+            return new AccountStateDisplay(SemanticTone.Neutral, Locale.T("已禁用", "Disabled"), "person_prohibited", false);
         }
 
         if (account.Expired)
         {
-            return new AccountStateDisplay(SemanticTone.Critical, "登录过期", "error_circle", false);
+            return new AccountStateDisplay(SemanticTone.Critical, Locale.T("登录过期", "Login expired"), "error_circle", false);
         }
 
         List<CooldownDto> cooling = ActiveCooldowns(account, atUnixSeconds);
         CooldownDto? global = cooling.FirstOrDefault(static f => f.Model == "*");
         if (global is not null && IsIndefinite(global.Until))
         {
-            return new AccountStateDisplay(SemanticTone.Critical, "权限受限", "person_prohibited", false);
+            return new AccountStateDisplay(SemanticTone.Critical, Locale.T("权限受限", "Permission denied"), "person_prohibited", false);
         }
 
         if (global is not null && string.Equals(global.Kind, "terms_required", StringComparison.Ordinal))
         {
-            return new AccountStateDisplay(SemanticTone.Critical, "需同意条款", "error_circle", false);
+            return new AccountStateDisplay(SemanticTone.Critical, Locale.T("需同意条款", "Terms required"), "error_circle", false);
         }
 
         if (global is not null)
         {
-            return new AccountStateDisplay(SemanticTone.Caution, "冷却中", "timer", false);
+            return new AccountStateDisplay(SemanticTone.Caution, Locale.T("冷却中", "Cooling down"), "timer", false);
         }
 
         if (cooling.Count > 0)
         {
-            return new AccountStateDisplay(SemanticTone.Caution, $"{cooling.Count} 个模型冷却", "timer", true);
+            return new AccountStateDisplay(
+                SemanticTone.Caution,
+                Locale.T($"{cooling.Count} 个模型冷却", $"{Locale.Plural(cooling.Count, "model")} cooling down"),
+                "timer",
+                true);
         }
 
-        return new AccountStateDisplay(SemanticTone.Success, "可用", "checkmark_circle", true);
+        return new AccountStateDisplay(SemanticTone.Success, Locale.T("可用", "Available"), "checkmark_circle", true);
     }
 
     public static string BackendLabel(string? backend)
@@ -666,7 +687,7 @@ public static class GatewayFormatters
             return "—";
         }
 
-        return BackendNames.TryGetValue(backend, out string? label) ? label : backend;
+        return BackendNames.TryGetValue(backend, out LocalizedText label) ? label.Value : backend;
     }
 
     public static AccountBackendSummary GetAccountBackendSummary(AccountDto account, long? atUnixSeconds = null)
@@ -681,7 +702,7 @@ public static class GatewayFormatters
         if (!string.Equals(account.Backend, "auto", StringComparison.Ordinal) ||
             string.IsNullOrEmpty(account.EffectiveBackend))
         {
-            return new AccountBackendSummary(stored, $"浏览器后端：{stored}");
+            return new AccountBackendSummary(stored, Locale.T($"浏览器后端：{stored}", $"Browser backend: {stored}"));
         }
 
         string active = BackendLabel(account.EffectiveBackend);
@@ -689,12 +710,12 @@ public static class GatewayFormatters
         {
             return new AccountBackendSummary(
                 $"{stored} → {active}",
-                $"浏览器后端：{stored}（已临时切换至 {active}）");
+                Locale.T($"浏览器后端：{stored}（已临时切换至 {active}）", $"Browser backend: {stored} (temporarily switched to {active})"));
         }
 
         return new AccountBackendSummary(
-            $"{stored}（{active}）",
-            $"浏览器后端：{stored}，当前生效：{active}");
+            Locale.T($"{stored}（{active}）", $"{stored} ({active})"),
+            Locale.T($"浏览器后端：{stored}，当前生效：{active}", $"Browser backend: {stored}, in effect: {active}"));
     }
 
     public static TierBadgeDisplay GetTierBadge(AccountDto account)
@@ -703,22 +724,28 @@ public static class GatewayFormatters
             TierNames.TryGetValue(account.BenefitTier, out string? name))
         {
             string note = string.Equals(account.BenefitTier, "plus", StringComparison.Ordinal)
-                ? "；额度与 Free 相同"
+                ? Locale.T("；额度与 Free 相同", "; same quota as Free")
                 : string.Empty;
-            return new TierBadgeDisplay(name, true, $"Google AI 订阅等级：{name}{note}");
+            return new TierBadgeDisplay(name, true, Locale.T($"Google AI 订阅等级：{name}{note}", $"Google AI plan: {name}{note}"));
         }
 
         return new TierBadgeDisplay(
-            "等级未知",
+            Locale.T("等级未知", "Unknown plan"),
             false,
-            "订阅等级尚未确认：账号被使用或检测一次后显示");
+            Locale.T("订阅等级尚未确认：账号被使用或检测一次后显示", "Plan not confirmed yet: shown after the account is used or checked once"));
     }
 
+    /// <summary>Token counts in ten thousands (万) in Chinese; in English the compact K/M form.</summary>
     public static string FormatTokensWan(long tokens)
     {
         if (tokens < 10000)
         {
             return FormatNumber(tokens);
+        }
+
+        if (Locale.IsEnglish)
+        {
+            return FormatCompact(tokens);
         }
 
         long tenths = (tokens + 500) / 1000;
@@ -757,7 +784,9 @@ public static class GatewayFormatters
         }
 
         long at = atUnixSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        return $"下次重置 {FormatTimestamp(resetsAt.Value, timeZone)}（{FormatRelative(resetsAt.Value, at)}）";
+        string when = FormatTimestamp(resetsAt.Value, timeZone);
+        string relative = FormatRelative(resetsAt.Value, at);
+        return Locale.T($"下次重置 {when}（{relative}）", $"Resets {when} ({relative})");
     }
 
     public static string QuotaProblem(QuotaStatusDto? status, string? requestError = null)
@@ -800,25 +829,26 @@ public static class GatewayFormatters
     {
         if (status?.Source is not QuotaSourceDto src)
         {
-            return "正在读取额度数据…";
+            return Locale.T("正在读取额度数据…", "Reading quota data…");
         }
 
-        string versionPart = "暂无额度数据";
+        string versionPart = Locale.T("暂无额度数据", "No quota data");
         if (!string.IsNullOrEmpty(src.PublishedAt))
         {
             long? pubSec = ParseIso8601Unix(src.PublishedAt);
-            versionPart = pubSec.HasValue
-                ? $"数据版本 {FormatTimestamp(pubSec.Value, timeZone)}"
-                : $"数据版本 {src.PublishedAt}";
+            string version = pubSec.HasValue ? FormatTimestamp(pubSec.Value, timeZone) : src.PublishedAt;
+            versionPart = Locale.T($"数据版本 {version}", $"Data version {version}");
         }
 
-        string modelsPart = $"{FormatNumber(src.Models)} 个模型";
+        string modelsPart = Locale.T($"{FormatNumber(src.Models)} 个模型", Locale.Plural(src.Models, "model"));
+        string fetched = FormatTimestamp(src.FetchedAt, timeZone);
         string originPart = src.Embedded
-            ? "内置快照"
-            : $"GitHub 获取于 {FormatTimestamp(src.FetchedAt, timeZone)}";
+            ? Locale.T("内置快照", "Built-in snapshot")
+            : Locale.T($"GitHub 获取于 {fetched}", $"Fetched from GitHub {fetched}");
+        string attempted = FormatTimestamp(src.AttemptedAt, timeZone);
         string checkPart = src.AttemptedAt > 0
-            ? $"上次检查 {FormatTimestamp(src.AttemptedAt, timeZone)}"
-            : "尚未联网检查";
+            ? Locale.T($"上次检查 {attempted}", $"Last checked {attempted}")
+            : Locale.T("尚未联网检查", "Not checked online yet");
 
         return $"{versionPart} · {modelsPart} · {originPart} · {checkPart}";
     }
@@ -830,7 +860,7 @@ public static class GatewayFormatters
             return "—";
         }
 
-        return CooldownKinds.TryGetValue(kind, out string? label) ? label : kind;
+        return CooldownKinds.TryGetValue(kind, out LocalizedText label) ? label.Value : kind;
     }
 
     public static string AccountLabel(AccountDto? account, string? fallbackId = null)
@@ -847,12 +877,12 @@ public static class GatewayFormatters
 
     public static string UsageRangeLabel(UsageRange range) => range switch
     {
-        UsageRange.Today => "今天",
-        UsageRange.Yesterday => "昨天",
-        UsageRange.Week => "近 7 天",
-        UsageRange.Month => "本月",
-        UsageRange.Custom => "自定义",
-        _ => "累计",
+        UsageRange.Today => Locale.T("今天", "Today"),
+        UsageRange.Yesterday => Locale.T("昨天", "Yesterday"),
+        UsageRange.Week => Locale.T("近 7 天", "Last 7 days"),
+        UsageRange.Month => Locale.T("本月", "This month"),
+        UsageRange.Custom => Locale.T("自定义", "Custom"),
+        _ => Locale.T("累计", "All time"),
     };
 
     public static string UsageRangeKey(UsageRange range) => range switch
@@ -883,12 +913,12 @@ public static class GatewayFormatters
         if (string.Equals(status, "failed", StringComparison.Ordinal) &&
             string.Equals(error, "content_filter", StringComparison.Ordinal))
         {
-            return "失败 · 上游内容拦截";
+            return Locale.T("失败 · 上游内容拦截", "Failed · blocked by the upstream content filter");
         }
 
-        if (!string.IsNullOrEmpty(status) && RequestStatuses.TryGetValue(status, out string? label))
+        if (!string.IsNullOrEmpty(status) && RequestStatuses.TryGetValue(status, out LocalizedText label))
         {
-            return label;
+            return label.Value;
         }
 
         return status ?? string.Empty;
@@ -904,7 +934,7 @@ public static class GatewayFormatters
     {
         if (!nano.HasValue)
         {
-            return "未完整计价";
+            return Locale.T("未完整计价", "Not fully priced");
         }
 
         if (nano.Value == 0)
@@ -919,20 +949,20 @@ public static class GatewayFormatters
     {
         if (!pico.HasValue)
         {
-            return "缺价";
+            return Locale.T("缺价", "No price");
         }
 
-        return "$" + FormatScaledDecimal(pico.Value, 1_000_000L, 6) + " / 百万 Tokens";
+        return "$" + FormatScaledDecimal(pico.Value, 1_000_000L, 6) + Locale.T(" / 百万 Tokens", " / 1M tokens");
     }
 
     public static string CostReasonLabel(string? reason) =>
-        !string.IsNullOrEmpty(reason) && CostReasons.TryGetValue(reason, out string? label) ? label : reason ?? string.Empty;
+        !string.IsNullOrEmpty(reason) && CostReasons.TryGetValue(reason, out LocalizedText label) ? label.Value : reason ?? string.Empty;
 
     public static string CostKindLabel(string? kind) =>
-        !string.IsNullOrEmpty(kind) && CostKinds.TryGetValue(kind, out string? label) ? label : kind ?? string.Empty;
+        !string.IsNullOrEmpty(kind) && CostKinds.TryGetValue(kind, out LocalizedText label) ? label.Value : kind ?? string.Empty;
 
     public static string FinishLabel(string? reason) =>
-        !string.IsNullOrEmpty(reason) && FinishReasons.TryGetValue(reason, out string? label) ? label : reason ?? string.Empty;
+        !string.IsNullOrEmpty(reason) && FinishReasons.TryGetValue(reason, out LocalizedText label) ? label.Value : reason ?? string.Empty;
 
     public static string EstimateDollars(RequestEstimateDto cost)
     {
@@ -943,17 +973,17 @@ public static class GatewayFormatters
 
         if (!cost.KnownAmountNano.HasValue)
         {
-            return "暂无可估算金额";
+            return Locale.T("暂无可估算金额", "No estimate available");
         }
 
-        return "已知 " + FormatDollars(cost.KnownAmountNano);
+        return Locale.T("已知 ", "Known ") + FormatDollars(cost.KnownAmountNano);
     }
 
     public static string EstimateCoverage(RequestEstimateDto cost)
     {
         if (string.Equals(cost.Status, "priced", StringComparison.Ordinal))
         {
-            return "完整计价";
+            return Locale.T("完整计价", "Fully priced");
         }
 
         if (!cost.KnownAmountNano.HasValue)
@@ -963,14 +993,22 @@ public static class GatewayFormatters
 
         if (cost.UnpricedAttempts > 0)
         {
-            return $"部分计价 · {FormatNumber(cost.UnpricedAttempts)} 轮未完整计价";
+            return Locale.T(
+                $"部分计价 · {FormatNumber(cost.UnpricedAttempts)} 轮未完整计价",
+                $"Partially priced · {Locale.Plural(cost.UnpricedAttempts, "run")} not fully priced");
         }
 
-        return $"部分计价 · {CostReasonLabel(cost.Reason)}";
+        string reason = CostReasonLabel(cost.Reason);
+        return Locale.T($"部分计价 · {reason}", $"Partially priced · {reason}");
     }
 
-    public static string PricingCoverage(UsageTotalDto total) =>
-        $"完整 {FormatNumber(total.Priced)} 次 · 部分 {FormatNumber(total.PartiallyPriced)} 次 · 未知 {FormatNumber(total.Unpriced - total.PartiallyPriced)} 次";
+    public static string PricingCoverage(UsageTotalDto total)
+    {
+        string full = FormatNumber(total.Priced);
+        string partial = FormatNumber(total.PartiallyPriced);
+        string unknown = FormatNumber(total.Unpriced - total.PartiallyPriced);
+        return Locale.T($"完整 {full} 次 · 部分 {partial} 次 · 未知 {unknown} 次", $"Full {full} · partial {partial} · unknown {unknown}");
+    }
 
     public static List<SettingDisplayItem> FormatGenerationSettings(IReadOnlyDictionary<string, JsonElement> settings)
     {
@@ -1000,11 +1038,11 @@ public static class GatewayFormatters
     {
         if (!string.IsNullOrEmpty(kind))
         {
-            string mapped = AttemptKinds.TryGetValue(kind, out string? label) ? label : kind;
-            return $"第 {index + 1} 次执行 · {mapped}";
+            string mapped = AttemptKinds.TryGetValue(kind, out LocalizedText label) ? label.Value : kind;
+            return Locale.T($"第 {index + 1} 次执行 · {mapped}", $"Run {index + 1} · {mapped}");
         }
 
-        return $"尝试 {index + 1}";
+        return Locale.T($"尝试 {index + 1}", $"Attempt {index + 1}");
     }
 
     public static string AttemptsSummary(IReadOnlyList<RequestAttemptDto> attempts)
@@ -1031,21 +1069,21 @@ public static class GatewayFormatters
         if (hasKind)
         {
             var sb = new StringBuilder();
-            sb.Append($"共 {attempts.Count} 次执行");
-            if (retries > 0) sb.Append($" · {retries} 次失败重试");
-            if (continuations > 0) sb.Append($" · {continuations} 次自动续接");
-            if (continuationRetries > 0) sb.Append($" · {continuationRetries} 次续接重试");
+            sb.Append(Locale.T($"共 {attempts.Count} 次执行", Locale.Plural(attempts.Count, "run")));
+            if (retries > 0) sb.Append(Locale.T($" · {retries} 次失败重试", $" · {Locale.Plural(retries, "retry", "retries")}"));
+            if (continuations > 0) sb.Append(Locale.T($" · {continuations} 次自动续接", $" · {Locale.Plural(continuations, "auto continuation")}"));
+            if (continuationRetries > 0) sb.Append(Locale.T($" · {continuationRetries} 次续接重试", $" · {Locale.Plural(continuationRetries, "continuation retry", "continuation retries")}"));
             return sb.ToString();
         }
 
         var legacy = new StringBuilder();
-        legacy.Append($"共 {attempts.Count} 次尝试");
+        legacy.Append(Locale.T($"共 {attempts.Count} 次尝试", Locale.Plural(attempts.Count, "attempt")));
         if (attempts.Count > 1 && !string.IsNullOrEmpty(attempts[0].Error))
         {
-            string mapped = AttemptErrors.TryGetValue(attempts[0].Error, out string? errLabel)
-                ? errLabel
+            string mapped = AttemptErrors.TryGetValue(attempts[0].Error, out LocalizedText errLabel)
+                ? errLabel.Value
                 : attempts[0].Error;
-            legacy.Append($" · 首次{mapped}，随后再次执行");
+            legacy.Append(Locale.T($" · 首次{mapped}，随后再次执行", $" · first: {mapped}, then ran again"));
         }
 
         return legacy.ToString();
@@ -1108,7 +1146,7 @@ public static class GatewayFormatters
 
         if (fromMs >= toMs)
         {
-            throw new ArgumentException("结束日期不能早于开始日期。");
+            throw new ArgumentException(Locale.T("结束日期不能早于开始日期。", "The end date cannot be before the start date."));
         }
 
         return new UsageBounds(fromMs, toMs);
@@ -1117,7 +1155,7 @@ public static class GatewayFormatters
     public static string BrowserPhase(string? phase) =>
         string.IsNullOrEmpty(phase)
             ? "—"
-            : BrowserPhases.TryGetValue(phase, out string? label) ? label : phase;
+            : BrowserPhases.TryGetValue(phase, out LocalizedText label) ? label.Value : phase;
 
     /// <summary>
     /// Title bar health of the active gateway. The connected states follow the WebUI AppShell
@@ -1125,15 +1163,17 @@ public static class GatewayFormatters
     /// </summary>
     public static HealthDisplay DescribeHealth(GatewayLinkState link, StatusDto? status, bool passwordChangeRequired = false) => link switch
     {
-        GatewayLinkState.NotConnected => new HealthDisplay(SemanticTone.Neutral, "未连接"),
-        GatewayLinkState.Connecting => new HealthDisplay(SemanticTone.Neutral, "连接中"),
-        GatewayLinkState.Reconnecting => new HealthDisplay(SemanticTone.Caution, "正在重连"),
-        GatewayLinkState.Unreachable => new HealthDisplay(SemanticTone.Critical, "无法连接"),
-        _ when passwordChangeRequired => new HealthDisplay(SemanticTone.Caution, "需修改密码"),
-        _ when status is null => new HealthDisplay(SemanticTone.Neutral, "连接中"),
-        _ when status.LoggingHealthy == false => new HealthDisplay(SemanticTone.Caution, "日志积压"),
-        _ when status.Ready == true => new HealthDisplay(SemanticTone.Success, status.Active == true ? "生成中" : "就绪"),
-        _ => new HealthDisplay(SemanticTone.Caution, "未就绪"),
+        GatewayLinkState.NotConnected => new HealthDisplay(SemanticTone.Neutral, Locale.T("未连接", "Not connected")),
+        GatewayLinkState.Connecting => new HealthDisplay(SemanticTone.Neutral, Locale.T("连接中", "Connecting")),
+        GatewayLinkState.Reconnecting => new HealthDisplay(SemanticTone.Caution, Locale.T("正在重连", "Reconnecting")),
+        GatewayLinkState.Unreachable => new HealthDisplay(SemanticTone.Critical, Locale.T("无法连接", "Unreachable")),
+        _ when passwordChangeRequired => new HealthDisplay(SemanticTone.Caution, Locale.T("需修改密码", "Password change required")),
+        _ when status is null => new HealthDisplay(SemanticTone.Neutral, Locale.T("连接中", "Connecting")),
+        _ when status.LoggingHealthy == false => new HealthDisplay(SemanticTone.Caution, Locale.T("日志积压", "Log backlog")),
+        _ when status.Ready == true => new HealthDisplay(
+            SemanticTone.Success,
+            status.Active == true ? Locale.T("生成中", "Generating") : Locale.T("就绪", "Ready")),
+        _ => new HealthDisplay(SemanticTone.Caution, Locale.T("未就绪", "Not ready")),
     };
 
     /// <summary>
@@ -1160,19 +1200,21 @@ public static class GatewayFormatters
         var issues = new List<string>();
         if (keyCount == 0)
         {
-            issues.Add("尚未配置任何 API 密钥");
+            issues.Add(Locale.T("尚未配置任何 API 密钥", "No API keys configured yet"));
         }
 
         if (accountCount is int accounts && availableAccounts == 0)
         {
-            issues.Add(accounts > 0 ? "没有可用账号（禁用、过期或冷却中）" : "尚未导入账号");
+            issues.Add(accounts > 0
+                ? Locale.T("没有可用账号（禁用、过期或冷却中）", "No available accounts (disabled, expired or cooling down)")
+                : Locale.T("尚未导入账号", "No accounts imported yet"));
         }
 
         if (issues.Count == 0)
         {
             issues.Add(localSetupAvailable
-                ? "浏览器运行环境未就绪，可在下方“本机初始化”中准备"
-                : "浏览器不可用或未配置，请在服务器上运行 ais2api doctor 检查");
+                ? Locale.T("浏览器运行环境未就绪，可在下方“本机初始化”中准备", "The browser runtime is not ready; prepare it under “Local setup” below")
+                : Locale.T("浏览器不可用或未配置，请在服务器上运行 ais2api doctor 检查", "The browser is unavailable or not configured; run ais2api doctor on the server to check"));
         }
 
         return issues;
@@ -1213,15 +1255,15 @@ public static class GatewayFormatters
             }
 
             title.Append(ModelId(row.Model))
-                .Append("：次数 ").Append(QuotaRequestsCell(row.Requests, row.RequestLimit))
-                .Append(" · Token ").Append(QuotaTokensCell(row.Tokens, row.TokenLimit))
-                .Append(row.Exhausted ? "（已用完）" : string.Empty);
+                .Append(Locale.T("：次数 ", ": requests ")).Append(QuotaRequestsCell(row.Requests, row.RequestLimit))
+                .Append(Locale.T(" · Token ", " · tokens ")).Append(QuotaTokensCell(row.Tokens, row.TokenLimit))
+                .Append(row.Exhausted ? Locale.T("（已用完）", " (used up)") : string.Empty);
         }
 
         string text = exhausted > 0
-            ? $"{exhausted} 个模型用完"
+            ? Locale.T($"{exhausted} 个模型用完", $"{Locale.Plural(exhausted, "model")} used up")
             : hasLimits ? FormatPercent(Math.Min(1, ratio))
-            : rows.Count > 0 ? "无已知上限" : "今日未使用";
+            : rows.Count > 0 ? Locale.T("无已知上限", "No known limit") : Locale.T("今日未使用", "Not used today");
         return new DailyQuotaSummary(Math.Min(1, ratio), text, exhausted, hasLimits, title.ToString());
     }
 
@@ -1239,12 +1281,20 @@ public static class GatewayFormatters
     {
         AccountProbeImportDetailsDto details = result.Details ?? new AccountProbeImportDetailsDto();
         string note = details.DeadlineReached == true
-            ? "已接近导入超时，剩余账号索引未检查，可指定账号索引单独导入。"
+            ? Locale.T(
+                "已接近导入超时，剩余账号索引未检查，可指定账号索引单独导入。",
+                "The import neared its time limit, so the remaining account indexes were not checked; import them one at a time by account index.")
             : details.Truncated == true
-                ? "已达到单次探测上限，可能还有更多账号索引未检查。"
-                : "仅验证了浏览器登录身份，生成能力需另行确认。";
-        return details.DiscardedOrigins is > 0
-            ? $"{note}已丢弃 {FormatNumber(details.DiscardedOrigins.Value)} 个来源的 localStorage，仅导入 Cookie。"
+                ? Locale.T(
+                    "已达到单次探测上限，可能还有更多账号索引未检查。",
+                    "The probe limit for one run was reached; more account indexes may be unchecked.")
+                : Locale.T(
+                    "仅验证了浏览器登录身份，生成能力需另行确认。",
+                    "Only the browser sign-in identity was verified; generation still needs to be confirmed.");
+        return details.DiscardedOrigins is long discarded and > 0
+            ? Locale.T(
+                $"{note}已丢弃 {FormatNumber(discarded)} 个来源的 localStorage，仅导入 Cookie。",
+                $"{note} Discarded localStorage from {Locale.Plural(discarded, "origin")}; only the cookies were imported.")
             : note;
     }
 
@@ -1255,9 +1305,9 @@ public static class GatewayFormatters
             return new BrowserStatusDisplay("—", SemanticTone.Neutral);
         }
 
-        if (BrowserStatuses.TryGetValue(status, out BrowserStatusDisplay entry))
+        if (BrowserStatuses.TryGetValue(status, out (LocalizedText Text, SemanticTone Tone) entry))
         {
-            return entry;
+            return new BrowserStatusDisplay(entry.Text.Value, entry.Tone);
         }
 
         return new BrowserStatusDisplay(
@@ -1268,29 +1318,29 @@ public static class GatewayFormatters
     public static string ProxyModeLabel(string? mode) =>
         string.IsNullOrEmpty(mode)
             ? "—"
-            : ProxyModeLabels.TryGetValue(mode, out string? label) ? label : mode;
+            : ProxyModeLabels.TryGetValue(mode, out LocalizedText label) ? label.Value : mode;
 
     public static string CookieRefreshLabel(string? value) =>
         string.IsNullOrEmpty(value)
             ? "—"
-            : CookieRefreshLabels.TryGetValue(value, out string? label) ? label : value;
+            : CookieRefreshLabels.TryGetValue(value, out LocalizedText label) ? label.Value : value;
 
     public static string ModelDiscoveryLabel(string? value) => value switch
     {
         null or "" => "—",
-        "live_rpc" => "已完成实时发现",
-        "not_loaded" => "尚未加载",
+        "live_rpc" => Locale.T("已完成实时发现", "Live discovery done"),
+        "not_loaded" => Locale.T("尚未加载", "Not loaded yet"),
         _ => value,
     };
 
     public static string? ErrorReasonDescription(string? reason) =>
-        !string.IsNullOrEmpty(reason) && ErrorReasons.TryGetValue(reason, out string? desc) ? desc : null;
+        !string.IsNullOrEmpty(reason) && ErrorReasons.TryGetValue(reason, out LocalizedText desc) ? desc.Value : null;
 
     public static string DescribeError(int status, string? reason, string? message)
     {
         if (string.Equals(reason, "cancelled", StringComparison.Ordinal))
         {
-            return "请求已取消";
+            return Locale.T("请求已取消", "Request cancelled");
         }
 
         string? known = ErrorReasonDescription(reason);
@@ -1307,15 +1357,15 @@ public static class GatewayFormatters
         if (!string.IsNullOrEmpty(message))
         {
             return string.IsNullOrEmpty(reason)
-                ? $"{message}（HTTP {status}）"
-                : $"{message}（HTTP {status} · {reason}）";
+                ? Locale.T($"{message}（HTTP {status}）", $"{message} (HTTP {status})")
+                : Locale.T($"{message}（HTTP {status} · {reason}）", $"{message} (HTTP {status} · {reason})");
         }
 
         return $"HTTP {status}";
     }
 
     public static string? EventLabel(string? eventName) =>
-        !string.IsNullOrEmpty(eventName) && EventLabels.TryGetValue(eventName, out string? label) ? label : null;
+        !string.IsNullOrEmpty(eventName) && EventLabels.TryGetValue(eventName, out LocalizedText label) ? label.Value : null;
 
     public static SemanticTone JournalTone(IReadOnlyDictionary<string, JsonElement> record)
     {
@@ -1432,10 +1482,10 @@ public static class GatewayFormatters
     }
 
     public static string BackendEventLabel(string eventName) =>
-        BackendEvents.TryGetValue(eventName, out (string Label, string Hint) info) ? info.Label : eventName;
+        BackendEvents.TryGetValue(eventName, out (LocalizedText Label, LocalizedText Hint) info) ? info.Label.Value : eventName;
 
     public static string BackendEventHint(string eventName) =>
-        BackendEvents.TryGetValue(eventName, out (string Label, string Hint) info) ? info.Hint : string.Empty;
+        BackendEvents.TryGetValue(eventName, out (LocalizedText Label, LocalizedText Hint) info) ? info.Hint.Value : string.Empty;
 
     internal static string FormatScaledDecimal(long value, long scale, int fracDigits)
     {
@@ -1470,14 +1520,14 @@ public static class GatewayFormatters
     }
 
     private static string SettingLabelFor(string name) =>
-        SettingNames.TryGetValue(name, out string? label) ? label : name;
+        SettingNames.TryGetValue(name, out LocalizedText label) ? label.Value : name;
 
     private static string FormatSettingScalar(JsonElement item)
     {
         return item.ValueKind switch
         {
-            JsonValueKind.True => "开启",
-            JsonValueKind.False => "关闭",
+            JsonValueKind.True => Locale.T("开启", "On"),
+            JsonValueKind.False => Locale.T("关闭", "Off"),
             JsonValueKind.Number when item.TryGetInt64(out long i64) => FormatNumber(i64),
             JsonValueKind.Number when item.TryGetUInt64(out ulong u64) => u64.ToString("#,0", CultureInfo.InvariantCulture),
             JsonValueKind.Number => item.GetDouble().ToString("G", CultureInfo.InvariantCulture),
@@ -1487,18 +1537,18 @@ public static class GatewayFormatters
     }
 
     private static string FormatSettingString(string value) =>
-        SettingValues.TryGetValue(value, out string? mapped) ? mapped : value;
+        SettingValues.TryGetValue(value, out LocalizedText mapped) ? mapped.Value : value;
 
     private static DateOnly ParseIsoDate(string? value)
     {
         if (string.IsNullOrEmpty(value) || value.Length != 10 || value[4] != '-' || value[7] != '-')
         {
-            throw new ArgumentException("请选择完整的起止日期。");
+            throw new ArgumentException(Locale.T("请选择完整的起止日期。", "Choose both a start and an end date."));
         }
 
         if (!DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly date))
         {
-            throw new ArgumentException("日期无效。");
+            throw new ArgumentException(Locale.T("日期无效。", "Invalid date."));
         }
 
         return date;

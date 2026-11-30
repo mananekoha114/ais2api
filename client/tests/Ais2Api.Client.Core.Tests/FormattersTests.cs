@@ -7,6 +7,7 @@
 using System.Text.Json;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Localization;
 using Xunit;
 
 namespace Ais2Api.Client.Core.Tests;
@@ -443,6 +444,67 @@ public sealed class FormattersTests
             }));
         Assert.Equal(
             "已达到单次探测上限，可能还有更多账号索引未检查。已丢弃 2 个来源的 localStorage，仅导入 Cookie。",
+            GatewayFormatters.DescribeProbeImport(new AccountProbeImportResponse
+            {
+                Details = new AccountProbeImportDetailsDto { Truncated = true, DiscardedOrigins = 2 },
+            }));
+    }
+
+    [Fact]
+    public void English_FormatsTimeCountsHealthAndQuota()
+    {
+        using IDisposable english = Locale.Override(ClientLanguage.En);
+        const long now = 1800000000L;
+
+        Assert.Equal("in 30 seconds", GatewayFormatters.FormatRelative(now + 30, now));
+        Assert.Equal("1 minute ago", GatewayFormatters.FormatRelative(now - 60, now));
+        Assert.Equal("in 2 hours", GatewayFormatters.FormatRelative(now + 7200, now));
+        Assert.Equal("Indefinite", GatewayFormatters.FormatRelative(long.MaxValue, now));
+        Assert.Equal("45s", GatewayFormatters.FormatDuration(45));
+        Assert.Equal("1d 1h", GatewayFormatters.FormatDuration(90000));
+
+        // Compact numbers group by thousands in English and roll over to the next unit.
+        Assert.Equal("9,999", GatewayFormatters.FormatCompact(9999));
+        Assert.Equal("10K", GatewayFormatters.FormatCompact(10000));
+        Assert.Equal("44.2M", GatewayFormatters.FormatCompact(44_200_000));
+        Assert.Equal("1M", GatewayFormatters.FormatCompact(999_960));
+        Assert.Equal("1.5B", GatewayFormatters.FormatCompact(1_500_000_000));
+        Assert.Equal("180K / 1M", GatewayFormatters.QuotaTokensCell(180_000, 1_000_000));
+
+        Assert.Equal(new HealthDisplay(SemanticTone.Neutral, "Not connected"), GatewayFormatters.DescribeHealth(GatewayLinkState.NotConnected, null));
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Success, "Generating"),
+            GatewayFormatters.DescribeHealth(GatewayLinkState.Connected, new StatusDto { Ready = true, Active = true, LoggingHealthy = true }));
+        Assert.Equal(["No API keys configured yet", "No accounts imported yet"], GatewayFormatters.DescribeReadinessIssues(0, 0, 0, true));
+
+        var account = new AccountDto
+        {
+            Id = "demo-01",
+            Failures = [new CooldownDto { Model = "models/gemini-3.1-pro", Until = now + 600, Count = 1, Kind = "rate_limit" }],
+            DailyUsage =
+            [
+                new DailyUsageDto { Model = "models/gemini-3.1-pro", Requests = 50, RequestLimit = 50, Exhausted = true },
+                new DailyUsageDto { Model = "models/gemini-3.1-flash-lite", Requests = 3, Tokens = 180_000, RequestLimit = 1000, TokenLimit = 1_000_000 },
+            ],
+        };
+        Assert.Equal("1 model cooling down", GatewayFormatters.GetAccountState(account, now).Text);
+        Assert.Equal("Rate limited", GatewayFormatters.CooldownReason("rate_limit"));
+        Assert.Equal("Unknown plan", GatewayFormatters.GetTierBadge(account).Text);
+        DailyQuotaSummary quota = GatewayFormatters.GetDailyQuotaSummary(account);
+        Assert.Equal("1 model used up", quota.Text);
+        Assert.Equal(
+            "gemini-3.1-pro: requests 50 / 50 · tokens 0 (used up)\ngemini-3.1-flash-lite: requests 3 / 1,000 · tokens 180K / 1M",
+            quota.Title);
+        string resetAt = GatewayFormatters.FormatTimestamp(now + 3600, TimeZoneInfo.Utc);
+        Assert.Equal($"Resets {resetAt} (in 1 hour)", GatewayFormatters.QuotaResetText(now + 3600, now, TimeZoneInfo.Utc));
+        Assert.Equal("3 runs · 1 retry · 1 auto continuation", GatewayFormatters.AttemptsSummary(
+        [
+            new RequestAttemptDto { Kind = "initial" },
+            new RequestAttemptDto { Kind = "retry" },
+            new RequestAttemptDto { Kind = "continuation" },
+        ]));
+        Assert.Equal(
+            "The probe limit for one run was reached; more account indexes may be unchecked. Discarded localStorage from 2 origins; only the cookies were imported.",
             GatewayFormatters.DescribeProbeImport(new AccountProbeImportResponse
             {
                 Details = new AccountProbeImportDetailsDto { Truncated = true, DiscardedOrigins = 2 },
