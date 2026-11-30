@@ -220,8 +220,8 @@ public static class Program
     private sealed class HeadlessDialogService : IDialogService
     {
         public Task<DialogResult> ShowAsync(DialogRequest request) => Task.FromResult(DialogResult.None);
-        public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消") => Task.FromResult(false);
-        public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string confirmText = "确定") => Task.FromResult<string?>(null);
+        public Task<bool> ConfirmAsync(string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
+        public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string? confirmText = null) => Task.FromResult<string?>(null);
         public Task ShowInfoAsync(string title, string message) => Task.CompletedTask;
     }
 

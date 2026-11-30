@@ -10,17 +10,23 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
-using Ais2Api.Client.UI.Tests;
+using Ais2Api.Client.Core.Localization;
 
-namespace Ais2Api.Client.Shots;
+namespace Ais2Api.Client.UI.Tests;
 
 /// <summary>
 /// In-memory ACP gateway that answers every read-only RPC used by the client pages with synthetic,
 /// privacy-safe data (<c>example.com</c> addresses and <c>demo</c> identifiers only), so screenshots
-/// show realistic, fully populated pages without touching a real gateway or real accounts.
+/// show realistic, fully populated pages without touching a real gateway or real accounts. Names
+/// follow the current <see cref="Locale"/> language. Shared with the screenshot tool.
 /// </summary>
 internal sealed class SyntheticGateway : IAsyncDisposable
 {
+    /// <summary>Neutral install paths the demo data reports; the screenshot tool uses them as its platform paths.</summary>
+    public const string SyntheticAppDir = @"C:\ais2api";
+    public const string SyntheticDataDir = @"C:\ais2api\data";
+    public const string SyntheticConfigFile = @"C:\ais2api\config.json";
+
     private static readonly AcpJsonContext Json = AcpJsonContext.Default;
 
     private readonly MockAcpServer _server;
@@ -218,7 +224,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         new AccountDto
         {
             Id = "demo-01",
-            Name = "主力账号",
+            Name = Locale.T("主力账号", "Main"),
             Email = "demo-01@example.com",
             AuthUser = "0",
             Backend = "auto",
@@ -235,7 +241,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         new AccountDto
         {
             Id = "demo-02",
-            Name = "备用 A",
+            Name = Locale.T("备用 A", "Backup A"),
             Email = "demo-02@example.com",
             AuthUser = "0",
             Backend = "camoufox",
@@ -252,7 +258,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         new AccountDto
         {
             Id = "demo-03",
-            Name = "备用 B",
+            Name = Locale.T("备用 B", "Backup B"),
             Email = "demo-03@example.com",
             AuthUser = "1",
             Backend = "spidermonkey",
@@ -273,7 +279,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         new AccountDto
         {
             Id = "demo-04",
-            Name = "团队账号",
+            Name = Locale.T("团队账号", "Team"),
             Email = "demo-04@example.com",
             AuthUser = "0",
             Backend = "auto",
@@ -290,7 +296,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         new AccountDto
         {
             Id = "demo-05",
-            Name = "旧账号",
+            Name = Locale.T("旧账号", "Old account"),
             Email = "demo-05@example.com",
             AuthUser = "0",
             Backend = "auto",
@@ -300,7 +306,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         new AccountDto
         {
             Id = "demo-06",
-            Name = "测试账号",
+            Name = Locale.T("测试账号", "Test account"),
             Email = "demo-06@example.com",
             AuthUser = "2",
             Backend = "spidermonkey",
@@ -393,9 +399,9 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         ConfigKeyConfigured = false,
         Keys =
         [
-            new KeyDto { Id = "key-demo-01", Name = "桌面聊天客户端", Created = _nowS - (21 * 86400), Source = "managed" },
-            new KeyDto { Id = "key-demo-02", Name = "命令行编程助手", Created = _nowS - (6 * 86400), Source = "managed" },
-            new KeyDto { Id = "key-demo-03", Name = "自动化脚本", Created = _nowS - 7200, Source = "managed" },
+            new KeyDto { Id = "key-demo-01", Name = Locale.T("桌面聊天客户端", "Desktop chat client"), Created = _nowS - (21 * 86400), Source = "managed" },
+            new KeyDto { Id = "key-demo-02", Name = Locale.T("命令行编程助手", "Command-line coding assistant"), Created = _nowS - (6 * 86400), Source = "managed" },
+            new KeyDto { Id = "key-demo-03", Name = Locale.T("自动化脚本", "Automation scripts"), Created = _nowS - 7200, Source = "managed" },
         ],
     };
 
@@ -408,7 +414,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             Port = 18451,
             CookieImportMaxAccounts = 10,
             CookieImportTimeoutSeconds = 120,
-            DataDir = ShotEnvironment.SyntheticDataDir,
+            DataDir = SyntheticDataDir,
             BrowserExecutable = string.Empty,
             Proxy = string.Empty,
             BrowserProxyRelay = false,
@@ -445,7 +451,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         {
             Config = config,
             SavedConfig = config,
-            ConfigFile = ShotEnvironment.SyntheticConfigFile,
+            ConfigFile = SyntheticConfigFile,
             RestartRequired = false,
         };
     }

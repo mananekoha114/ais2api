@@ -4,9 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
 
 namespace Ais2Api.Client.Desktop.Platform;
 
@@ -71,9 +74,32 @@ public sealed class TrayService : IDisposable
             return;
         }
 
+        _trayIcon = new TrayIcon
+        {
+            Icon = DesktopIcons.Load(),
+            ToolTipText = "ais2api",
+            Menu = BuildMenu(),
+            IsVisible = true,
+        };
+        _trayIcon.Clicked += (_, _) => ShowAndActivateWindow();
+
+        // The menu is built in the current language; build it again after a switch.
+        Locale.Changed += OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
+    {
+        if (_trayIcon is not null)
+        {
+            _trayIcon.Menu = BuildMenu();
+        }
+    });
+
+    private NativeMenu BuildMenu()
+    {
         var menu = new NativeMenu();
 
-        var toggleItem = new NativeMenuItem("显示 / 隐藏主窗口");
+        var toggleItem = new NativeMenuItem(Tr.TrayShowHide);
         toggleItem.Click += (_, _) =>
         {
             if (_mainWindow.IsVisible)
@@ -91,43 +117,35 @@ public sealed class TrayService : IDisposable
         {
             menu.Items.Add(new NativeMenuItemSeparator());
 
-            var startItem = new NativeMenuItem("启动本机服务");
+            var startItem = new NativeMenuItem(Tr.TrayStartLocalService);
             startItem.Click += (_, _) => _ = _shell.StartLocalServiceAsync();
             menu.Items.Add(startItem);
 
-            var stopItem = new NativeMenuItem("停止本机服务");
+            var stopItem = new NativeMenuItem(Tr.TrayStopLocalService);
             stopItem.Click += (_, _) => _ = _shell.StopLocalServiceAsync();
             menu.Items.Add(stopItem);
 
-            var restartItem = new NativeMenuItem("重启本机服务");
+            var restartItem = new NativeMenuItem(Tr.TrayRestartLocalService);
             restartItem.Click += (_, _) => _ = _shell.RestartLocalServiceAsync();
             menu.Items.Add(restartItem);
         }
 
         menu.Items.Add(new NativeMenuItemSeparator());
 
-        var nextAccountItem = new NativeMenuItem("切换下一账号");
+        var nextAccountItem = new NativeMenuItem(Tr.NextAccount);
         nextAccountItem.Click += (_, _) => _ = _shell.Accounts.RotateNextAsync();
         menu.Items.Add(nextAccountItem);
 
-        var copyV1Item = new NativeMenuItem("复制 /v1 接入地址");
+        var copyV1Item = new NativeMenuItem(Tr.TrayCopyV1Address);
         copyV1Item.Click += (_, _) => _ = _shell.Context.SystemIntegration.CopyTextAsync($"{_shell.Keys.GatewayBaseUrl.TrimEnd('/')}/v1");
         menu.Items.Add(copyV1Item);
 
         menu.Items.Add(new NativeMenuItemSeparator());
 
-        var exitItem = new NativeMenuItem("退出程序");
+        var exitItem = new NativeMenuItem(Tr.TrayExit);
         exitItem.Click += (_, _) => _ = RequestCleanExitAsync();
         menu.Items.Add(exitItem);
-
-        _trayIcon = new TrayIcon
-        {
-            Icon = DesktopIcons.Load(),
-            ToolTipText = "ais2api",
-            Menu = menu,
-            IsVisible = true,
-        };
-        _trayIcon.Clicked += (_, _) => ShowAndActivateWindow();
+        return menu;
     }
 
     private void OnMainWindowClosing(object? sender, WindowClosingEventArgs e)
@@ -167,10 +185,10 @@ public sealed class TrayService : IDisposable
     private async Task ConfirmAndExitWithoutTrayAsync()
     {
         bool stopService = await _shell.Context.Dialogs.ConfirmAsync(
-                "退出 ais2api 客户端",
-                "当前由本客户端拉起的本机网关仍在运行。点击「停止并退出」将优雅关闭本机服务并退出；点击「取消」返回主窗口。",
-                "停止并退出",
-                "取消")
+                Tr.ExitClientTitle,
+                Tr.ExitClientMessage,
+                Tr.StopAndExit,
+                Tr.Cancel)
             .ConfigureAwait(true);
 
         if (stopService)
@@ -181,6 +199,7 @@ public sealed class TrayService : IDisposable
 
     public void Dispose()
     {
+        Locale.Changed -= OnLanguageChanged;
         _mainWindow.Closing -= OnMainWindowClosing;
         _trayIcon?.Dispose();
         _trayIcon = null;

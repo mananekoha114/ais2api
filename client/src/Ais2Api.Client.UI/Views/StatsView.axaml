@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              x:Class="Ais2Api.Client.UI.Views.StatsView"
              x:DataType="vm:StatsViewModel">
@@ -7,13 +8,13 @@
     <StackPanel Classes="page" Spacing="14">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-          <Button Content="刷新" Command="{Binding RefreshCommand}" />
-          <Button Content="刷新价表" Command="{Binding RefreshPricingCommand}" />
-          <Button Content="刷新额度" Command="{Binding RefreshQuotasCommand}" />
-          <Button Content="导出 CSV (UTF-8 BOM)" Command="{Binding ExportCsvCommand}" />
-          <Button Content="清空统计" Command="{Binding ResetStatsCommand}" />
+          <Button Content="{x:Static l:Tr.Refresh}" Command="{Binding RefreshCommand}" />
+          <Button Content="{x:Static l:Tr.RefreshPricing}" Command="{Binding RefreshPricingCommand}" />
+          <Button Content="{x:Static l:Tr.RefreshQuotas}" Command="{Binding RefreshQuotasCommand}" />
+          <Button Content="{x:Static l:Tr.ExportCsvBom}" Command="{Binding ExportCsvCommand}" />
+          <Button Content="{x:Static l:Tr.ResetStats}" Command="{Binding ResetStatsCommand}" />
         </StackPanel>
-        <TextBlock Text="用量统计与纳美元账单" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+        <TextBlock Text="{x:Static l:Tr.UsageHeading}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
       </DockPanel>
 
       <TextBlock Text="{Binding QuotaSourceSummary}" FontSize="12" Opacity="0.8" />
@@ -23,28 +24,28 @@
         <Border Padding="12" Margin="0,0,10,10" MinWidth="170" BorderThickness="1" CornerRadius="4"
                 BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
           <StackPanel Spacing="4">
-            <TextBlock Text="请求总数" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{x:Static l:Tr.TotalRequests}" FontSize="12" Opacity="0.75" />
             <TextBlock Text="{Binding TotalRequestsText}" FontWeight="SemiBold" />
           </StackPanel>
         </Border>
         <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
                 BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
           <StackPanel Spacing="4">
-            <TextBlock Text="Tokens 总量" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{x:Static l:Tr.TotalTokens}" FontSize="12" Opacity="0.75" />
             <TextBlock Text="{Binding TotalTokensText}" FontWeight="SemiBold" />
           </StackPanel>
         </Border>
         <Border Padding="12" Margin="0,0,10,10" MinWidth="160" BorderThickness="1" CornerRadius="4"
                 BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
           <StackPanel Spacing="4">
-            <TextBlock Text="估算金额（USD）" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{x:Static l:Tr.EstimatedCostUsd}" FontSize="12" Opacity="0.75" />
             <TextBlock Text="{Binding TotalAmountText}" FontWeight="SemiBold" />
           </StackPanel>
         </Border>
         <Border Padding="12" Margin="0,0,10,10" MinWidth="240" BorderThickness="1" CornerRadius="4"
                 BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
           <StackPanel Spacing="4">
-            <TextBlock Text="计价覆盖" FontSize="12" Opacity="0.75" />
+            <TextBlock Text="{x:Static l:Tr.PricingCoverageLabel}" FontSize="12" Opacity="0.75" />
             <TextBlock Text="{Binding PricingCoverageText}" FontSize="12" />
           </StackPanel>
         </Border>
@@ -54,10 +55,10 @@
       <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel>
           <Grid ColumnDefinitions="*,70,110,120" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="分组（模型 / 账号）" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="成功" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="0" Text="{x:Static l:Tr.GroupColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="{x:Static l:Tr.SuccessColumn}" FontWeight="SemiBold" />
             <TextBlock Grid.Column="2" Text="Tokens" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="金额" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="{x:Static l:Tr.CostColumn}" FontWeight="SemiBold" />
           </Grid>
           <ListBox ItemsSource="{Binding AggregateRows}" MinHeight="140">
             <ListBox.ItemTemplate>
@@ -75,15 +76,15 @@
       </Border>
 
       <!-- Cursor-paginated request history -->
-      <TextBlock Text="请求明细历史" FontWeight="SemiBold" />
+      <TextBlock Text="{x:Static l:Tr.RequestHistory}" FontWeight="SemiBold" />
       <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel>
           <Grid ColumnDefinitions="160,130,*,120,80" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="时间" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="接口" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="2" Text="模型" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="状态" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="4" Text="详情" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="0" Text="{x:Static l:Tr.TimeColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="{x:Static l:Tr.EndpointColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="{x:Static l:Tr.ModelColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="{x:Static l:Tr.StatusColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="4" Text="{x:Static l:Tr.DetailsColumn}" FontWeight="SemiBold" />
           </Grid>
           <ListBox ItemsSource="{Binding Requests}" MinHeight="160">
             <ListBox.ItemTemplate>
@@ -93,7 +94,7 @@
                   <TextBlock Grid.Column="1" Text="{Binding EndpointText}" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="2" Text="{Binding Model}" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="3" Text="{Binding StatusText}" VerticalAlignment="Center" />
-                  <Button Grid.Column="4" Content="查看"
+                  <Button Grid.Column="4" Content="{x:Static l:Tr.View}"
                           Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).InspectRequestCommand}"
                           CommandParameter="{Binding}" />
                 </Grid>
@@ -103,7 +104,7 @@
         </StackPanel>
       </Border>
 
-      <Button Content="加载更多历史记录" Command="{Binding LoadMoreRequestsCommand}" IsVisible="{Binding HasMoreRequests}" />
+      <Button Content="{x:Static l:Tr.LoadMoreHistory}" Command="{Binding LoadMoreRequestsCommand}" IsVisible="{Binding HasMoreRequests}" />
 
       <!-- Selected request multi-attempt detail -->
       <Border Padding="12" BorderThickness="1" CornerRadius="4"

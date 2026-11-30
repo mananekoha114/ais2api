@@ -14,7 +14,8 @@ using Avalonia.Media;
 namespace Ais2Api.Client.UI.Views;
 
 /// <summary>
-/// Desktop window around <see cref="MainShellView"/>. On Windows the shell's 48px title bar replaces
+/// Desktop window around <see cref="MainShellView"/>, held by a <see cref="ShellHostView"/> that builds it
+/// again after a language switch. On Windows the shell's 48px title bar replaces
 /// the system one, with the caption buttons drawn over its right end, and the window uses the Mica
 /// backdrop when the platform and the user allow it. macOS keeps its traffic lights over the extended
 /// title bar; Linux keeps the system title bar above the shell.
@@ -37,6 +38,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Host.ShellRebuilt += (_, _) => UpdateBackground();
 
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
         {
@@ -70,7 +72,7 @@ public partial class MainWindow : Window
         ApplyBackdrop();
     }
 
-    public MainShellView ShellView => Shell;
+    public MainShellView ShellView => Host.Shell;
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
@@ -112,7 +114,7 @@ public partial class MainWindow : Window
             }
         }
 
-        Shell.TitleBarInset = inset;
+        Host.TitleBarInset = inset;
     }
 
     /// <summary>Asks for Mica on Windows when enabled; Windows 10 and remote sessions fall back to a solid color.</summary>
@@ -135,12 +137,13 @@ public partial class MainWindow : Window
         if (ActualTransparencyLevel == WindowTransparencyLevel.Mica)
         {
             Background = Brushes.Transparent;
-            Shell.Background = Brushes.Transparent;
+            Host.Shell.Background = Brushes.Transparent;
         }
         else
         {
             _solidBackground = Bind(BackgroundProperty, this.GetResourceObservable("Ais.SolidBaseBrush"));
-            _solidShellBackground = Shell.Bind(BackgroundProperty, Shell.GetResourceObservable("Ais.SolidBaseBrush"));
+            MainShellView shell = Host.Shell;
+            _solidShellBackground = shell.Bind(BackgroundProperty, shell.GetResourceObservable("Ais.SolidBaseBrush"));
         }
     }
 }

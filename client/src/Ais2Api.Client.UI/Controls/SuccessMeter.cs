@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
@@ -88,6 +89,6 @@ public class SuccessMeter : TemplatedControl
         PseudoClasses.Set(EmptyPseudoClass, total == 0);
         PseudoClasses.Set(WarnPseudoClass, total > 0 && Ratio is < GoodThreshold and >= WarnThreshold);
         PseudoClasses.Set(BadPseudoClass, total > 0 && Ratio < WarnThreshold);
-        ToolTip.SetTip(this, $"成功 {success} · 失败 {Math.Max(0, Failure)}");
+        ToolTip.SetTip(this, Tr.SuccessAndFailures(success, Math.Max(0, Failure)));
     }
 }

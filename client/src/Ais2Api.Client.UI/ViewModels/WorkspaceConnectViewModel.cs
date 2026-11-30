@@ -7,6 +7,7 @@
 using System.Collections.ObjectModel;
 using Ais2Api.Acp.Client;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -18,7 +19,7 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
     public GatewayProfileItemViewModel(GatewayWorkspaceEntry entry, bool isActive)
     {
         Id = entry.Profile.Id;
-        Name = entry.Profile.Name;
+        Name = Tr.GatewayName(entry.Profile.Name);
         Kind = entry.Profile.Kind;
         EndpointDisplay = entry.Profile.Kind == GatewayProfileKind.LocalIpc
             ? entry.Profile.DataDir ?? "Local IPC"
@@ -31,7 +32,7 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
     public string Id { get; }
     public string Name { get; }
     public GatewayProfileKind Kind { get; }
-    public string KindLabel => Kind == GatewayProfileKind.LocalIpc ? "本机 IPC（免密）" : "远程 WSS";
+    public string KindLabel => Kind == GatewayProfileKind.LocalIpc ? Tr.LocalIpcKind : Tr.RemoteWssKind;
     public string EndpointDisplay { get; }
 
     [ObservableProperty]
@@ -55,10 +56,26 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
 public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
 {
     public WorkspaceConnectViewModel(UiAppContext context)
-        : base(context, NavigationModule.WorkspaceConnect, "工作区与连接")
+        : base(context, NavigationModule.WorkspaceConnect)
     {
         LocalDataDirInput = context.PlatformPaths.Resolve().DataDir;
         RefreshProfiles();
+    }
+
+    public override string Title => Tr.WorkspaceTitle;
+
+    protected override void OnLanguageChanged()
+    {
+        // Suggested names the user kept follow the language.
+        if (Tr.IsInAnyLanguage(LocalProfileName, static () => Tr.DefaultLocalProfileName))
+        {
+            LocalProfileName = Tr.DefaultLocalProfileName;
+        }
+
+        if (Tr.IsInAnyLanguage(RemoteProfileName, static () => Tr.DefaultRemoteProfileName))
+        {
+            RemoteProfileName = Tr.DefaultRemoteProfileName;
+        }
     }
 
     public bool SupportsLocalGateways => Context.Workspace.SupportsLocalGateways;
@@ -69,13 +86,13 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
     private GatewayProfileItemViewModel? _selectedProfile;
 
     [ObservableProperty]
-    private string _localProfileName = "本机托管网关";
+    private string _localProfileName = Tr.DefaultLocalProfileName;
 
     [ObservableProperty]
     private string _localDataDirInput = string.Empty;
 
     [ObservableProperty]
-    private string _remoteProfileName = "远程网关";
+    private string _remoteProfileName = Tr.DefaultRemoteProfileName;
 
     [ObservableProperty]
     private string _remoteEndpointInput = "wss://127.0.0.1:18451/api/acp/v1";
@@ -112,13 +129,13 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
     {
         if (!SupportsLocalGateways)
         {
-            throw new PlatformNotSupportedException("macOS 仅支持远程 WSS 网关模式。");
+            throw new PlatformNotSupportedException(Tr.MacOsRemoteOnly);
         }
 
         string dataDir = LocalDataDirInput.Trim();
         if (string.IsNullOrWhiteSpace(dataDir))
         {
-            throw new InvalidOperationException("请填写本机网关数据目录。");
+            throw new InvalidOperationException(Tr.EnterLocalDataDir);
         }
 
         string id = "local-ipc";
@@ -127,7 +144,7 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
             Context.Workspace.AddProfile(new GatewayProfile
             {
                 Id = id,
-                Name = string.IsNullOrWhiteSpace(LocalProfileName) ? "本机托管网关" : LocalProfileName.Trim(),
+                Name = string.IsNullOrWhiteSpace(LocalProfileName) ? Tr.DefaultLocalProfileName : LocalProfileName.Trim(),
                 Kind = GatewayProfileKind.LocalIpc,
                 DataDir = dataDir,
             });
@@ -137,7 +154,7 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
         AcpSessionClient session = await Context.Workspace.ConnectAsync(id).ConfigureAwait(false);
         RefreshProfiles();
         ConnectedAndReady?.Invoke(session);
-    }, "已通过本机 IPC 免密连接");
+    }, Tr.ConnectedLocalIpc);
 
     [RelayCommand]
     public Task AddAndConnectRemoteAsync() => RunSafelyAsync(async () =>
@@ -145,12 +162,12 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
         string endpoint = RemoteEndpointInput.Trim();
         if (string.IsNullOrWhiteSpace(endpoint) || !Uri.TryCreate(endpoint, UriKind.Absolute, out _))
         {
-            throw new InvalidOperationException("请输入有效的远程 WSS / HTTP(S) 网关地址。");
+            throw new InvalidOperationException(Tr.EnterRemoteAddress);
         }
 
         if (string.IsNullOrEmpty(RemoteAdminKeyInput))
         {
-            throw new InvalidOperationException("远程连接必须提供管理密钥。");
+            throw new InvalidOperationException(Tr.RemoteNeedsAdminKey);
         }
 
         string id = $"remote-{Guid.NewGuid():N}"[..15];
@@ -175,7 +192,7 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
         RemoteAdminKeyInput = string.Empty;
         RefreshProfiles();
         ConnectedAndReady?.Invoke(session);
-    }, "已连接远程网关");
+    }, Tr.RemoteConnected);
 
     [RelayCommand]
     public Task ConnectProfileAsync(GatewayProfileItemViewModel? item) => RunSafelyAsync(async () =>
@@ -190,7 +207,7 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
         AcpSessionClient session = await Context.Workspace.ConnectAsync(target.Id).ConfigureAwait(false);
         RefreshProfiles();
         ConnectedAndReady?.Invoke(session);
-    }, "网关连接成功");
+    }, Tr.GatewayConnectedOk);
 
     [RelayCommand]
     public Task DisconnectProfileAsync(GatewayProfileItemViewModel? item) => RunSafelyAsync(async () =>
@@ -203,7 +220,7 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
 
         await Context.Workspace.DisconnectAsync(target.Id).ConfigureAwait(false);
         RefreshProfiles();
-    }, "已断开连接");
+    }, Tr.Disconnected);
 
     [RelayCommand]
     public Task RemoveProfileAsync(GatewayProfileItemViewModel? item) => RunSafelyAsync(async () =>
@@ -222,5 +239,5 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
         }
 
         RefreshProfiles();
-    }, "已移除网关档案");
+    }, Tr.ProfileRemoved);
 }

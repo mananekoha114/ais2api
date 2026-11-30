@@ -1,22 +1,23 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              xmlns:svc="using:Ais2Api.Client.UI.Services"
              x:Class="Ais2Api.Client.UI.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
   <ScrollViewer>
     <StackPanel Classes="page" Spacing="14">
-      <TextBlock Text="客户端设置与开源许可" FontSize="20" FontWeight="SemiBold" />
+      <TextBlock Text="{x:Static l:Tr.SettingsHeading}" FontSize="20" FontWeight="SemiBold" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
-          <TextBlock Text="基础外观（内置 Fluent2Theme）" FontWeight="SemiBold" />
+          <TextBlock Text="{x:Static l:Tr.BasicAppearance}" FontWeight="SemiBold" />
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="跟随系统" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.System}" />
-            <Button Content="浅色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Light}" />
-            <Button Content="深色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Dark}" />
+            <Button Content="{x:Static l:Tr.FollowSystem}" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.System}" />
+            <Button Content="{x:Static l:Tr.LightMode}" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Light}" />
+            <Button Content="{x:Static l:Tr.DarkMode}" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Dark}" />
           </StackPanel>
         </StackPanel>
       </Border>
@@ -24,21 +25,21 @@
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
-          <TextBlock Text="系统行为与凭据库" FontWeight="SemiBold" />
-          <CheckBox Content="关闭主窗口时最小化到系统托盘"
+          <TextBlock Text="{x:Static l:Tr.SystemAndVault}" FontWeight="SemiBold" />
+          <CheckBox Content="{x:Static l:Tr.CloseToTray}"
                     IsEnabled="{Binding SupportsTray}"
                     IsChecked="{Binding CloseToTray}" />
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <CheckBox Content="随系统登录自动启动"
+            <CheckBox Content="{x:Static l:Tr.StartAtLogin}"
                       IsEnabled="{Binding SupportsAutoStart}"
                       IsChecked="{Binding AutoStartEnabled}" />
-            <Button Content="应用自启设置"
+            <Button Content="{x:Static l:Tr.ApplyAutoStart}"
                     IsEnabled="{Binding SupportsAutoStart}"
                     Command="{Binding ToggleAutoStartCommand}" />
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="打开客户端状态目录" Command="{Binding OpenClientStateDirectoryCommand}" />
-            <Button Content="清空本地凭据库" Command="{Binding ClearCredentialVaultCommand}" />
+            <Button Content="{x:Static l:Tr.OpenClientStateFolder}" Command="{Binding OpenClientStateDirectoryCommand}" />
+            <Button Content="{x:Static l:Tr.ClearCredentialVault}" Command="{Binding ClearCredentialVaultCommand}" />
           </StackPanel>
           <Border IsVisible="{Binding SupportsBatteryOptimizationGuide}"
                   Padding="10"
@@ -46,9 +47,9 @@
                   CornerRadius="4"
                   BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
             <StackPanel Spacing="8">
-              <TextBlock Text="Android 后台常驻保活" FontWeight="SemiBold" />
+              <TextBlock Text="{x:Static l:Tr.AndroidBackground}" FontWeight="SemiBold" />
               <TextBlock Text="{Binding BatteryOptimizationStatusText}" FontSize="12" TextWrapping="Wrap" />
-              <Button Content="请求忽略电池优化（后台常驻保活）"
+              <Button Content="{x:Static l:Tr.RequestIgnoreBatteryOptimizations}"
                       Command="{Binding RequestIgnoreBatteryOptimizationsCommand}" />
             </StackPanel>
           </Border>
@@ -60,12 +61,12 @@
         <StackPanel Spacing="10">
           <DockPanel LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-              <Button Content="复制源码仓库与获取说明" Command="{Binding CopyMplSourceOffersCommand}" />
-              <Button Content="打开本地随包许可证目录"
+              <Button Content="{x:Static l:Tr.CopySourceOffers}" Command="{Binding CopyMplSourceOffersCommand}" />
+              <Button Content="{x:Static l:Tr.OpenBundledLicenses}"
                       Command="{Binding OpenBundledNoticesDirectoryCommand}"
                       IsEnabled="{Binding HasBundledNoticesDirectory}" />
             </StackPanel>
-            <TextBlock Text="MPL-2.0 覆盖软件源代码仓库与获取方式" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="{x:Static l:Tr.MplSourceOffersHeading}" FontWeight="SemiBold" VerticalAlignment="Center" />
           </DockPanel>
           <ItemsControl ItemsSource="{Binding MplSourceOffers}">
             <ItemsControl.ItemTemplate>
@@ -90,7 +91,7 @@
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="8">
-          <TextBlock Text="开源许可声明" FontWeight="SemiBold" />
+          <TextBlock Text="{x:Static l:Tr.OssNoticesHeading}" FontWeight="SemiBold" />
           <ItemsControl ItemsSource="{Binding OssNotices}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:OssLicenseNotice">

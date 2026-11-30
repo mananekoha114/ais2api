@@ -13,6 +13,7 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -27,9 +28,9 @@ public sealed record DailyQuotaRowViewModel(
     bool Exhausted,
     bool HasLimits)
 {
-    public string StatusText => Exhausted ? "已用完" : HasLimits ? "可用" : "无已知上限";
+    public string StatusText => Exhausted ? Tr.UsedUp : HasLimits ? Tr.QuotaAvailable : Tr.NoKnownLimit;
 
-    public string UsageText => $"次数 {RequestsCell} · Token {TokensCell}";
+    public string UsageText => Tr.RequestsAndTokens(RequestsCell, TokensCell);
 }
 
 /// <summary>One cooldown of an account (WebUI cooldown table row).</summary>
@@ -44,27 +45,49 @@ public sealed record CooldownRowViewModel(
     string UntilText,
     string UntilTitle)
 {
-    public string DetailText => $"{Reason} · {Count.ToString(CultureInfo.InvariantCulture)} 次";
+    public string DetailText => Tr.ReasonAndCount(Reason, Count);
 }
 
 /// <summary>A segment of the account status filter with its live count.</summary>
 public sealed partial class AccountFilterOption : ObservableObject
 {
-    public AccountFilterOption(string key, string label)
+    private readonly Func<string> _label;
+    private int? _count;
+
+    /// <param name="label">Reads the label in the current language.</param>
+    public AccountFilterOption(string key, Func<string> label)
     {
         Key = key;
-        Label = label;
-        _text = label;
+        _label = label ?? throw new ArgumentNullException(nameof(label));
+        _text = label();
     }
 
     public string Key { get; }
 
-    public string Label { get; }
+    public string Label => _label();
 
     [ObservableProperty]
     private string _text;
 
-    public void SetCount(int count) => Text = $"{Label} {count.ToString(CultureInfo.InvariantCulture)}";
+    public void SetCount(int count)
+    {
+        _count = count;
+        Text = $"{Label} {count.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>Reads the label again after the language changed.</summary>
+    public void RefreshLabel()
+    {
+        OnPropertyChanged(nameof(Label));
+        if (_count is int count)
+        {
+            SetCount(count);
+        }
+        else
+        {
+            Text = Label;
+        }
+    }
 }
 
 /// <summary>A segment with an icon, such as an import mode.</summary>
@@ -111,20 +134,20 @@ public sealed partial class AccountRowViewModel : ObservableObject
         AccountBackendSummary backend = GatewayFormatters.GetAccountBackendSummary(dto, nowSeconds);
         BackendText = backend.Text;
         BackendTitle = dto.BackendSwitchedUntil is long until && until > nowSeconds
-            ? $"{backend.Title}，至 {GatewayFormatters.FormatTimestamp(until)}"
+            ? Tr.UntilTime(backend.Title, GatewayFormatters.FormatTimestamp(until))
             : backend.Title;
 
         if (dto.Fingerprint is AccountFingerprintSummaryDto fingerprint)
         {
             string seed = fingerprint.Seed.ToString(CultureInfo.InvariantCulture);
             SeedText = $"#{seed}";
-            FingerprintTitle = $"浏览器指纹种子 {seed}；时区 {OrHost(fingerprint.Timezone)}；语言 {OrHost(fingerprint.Locale)}";
+            FingerprintTitle = Tr.FingerprintSummary(seed, OrHost(fingerprint.Timezone), OrHost(fingerprint.Locale));
         }
 
         DailyQuotaSummary quota = GatewayFormatters.GetDailyQuotaSummary(dto);
         QuotaRatio = quota.Ratio;
         QuotaText = quota.Text;
-        QuotaTitle = quota.Title.Length > 0 ? quota.Title : "今日尚未经本服务使用";
+        QuotaTitle = quota.Title.Length > 0 ? quota.Title : Tr.NotUsedThroughServiceToday;
         ExhaustedCount = quota.ExhaustedCount;
 
         List<string> exhaustedModels = [];
@@ -143,7 +166,7 @@ public sealed partial class AccountRowViewModel : ObservableObject
             }
         }
 
-        ExhaustedTitle = $"今日额度已用完：{string.Join("、", exhaustedModels)}";
+        ExhaustedTitle = Tr.QuotaUsedUpFor(exhaustedModels);
 
         foreach (CooldownDto failure in dto.Failures ?? [])
         {
@@ -152,13 +175,13 @@ public sealed partial class AccountRowViewModel : ObservableObject
             Cooldowns.Add(new CooldownRowViewModel(
                 dto.Id,
                 failure.Model,
-                failure.Model == "*" ? "全局（所有模型）" : failure.Model,
+                failure.Model == "*" ? Tr.GlobalAllModels : failure.Model,
                 GatewayFormatters.CooldownReason(failure.Kind),
                 failure.Count,
                 indefinite,
                 ended,
-                indefinite ? "需手动清除" : ended ? "已结束" : GatewayFormatters.FormatRelative(failure.Until, nowSeconds),
-                indefinite ? "权限类失败不会自动解除" : GatewayFormatters.FormatTimestamp(failure.Until)));
+                indefinite ? Tr.ClearManually : ended ? Tr.Ended : GatewayFormatters.FormatRelative(failure.Until, nowSeconds),
+                indefinite ? Tr.PermissionFailuresStay : GatewayFormatters.FormatTimestamp(failure.Until)));
         }
 
         CanClearCooldowns = Cooldowns.Count > 0 || dto.BackendSwitchedUntil > nowSeconds;
@@ -196,12 +219,12 @@ public sealed partial class AccountRowViewModel : ObservableObject
     public string QuotaTitle { get; }
     public int ExhaustedCount { get; }
     public bool HasExhausted => ExhaustedCount > 0;
-    public string ExhaustedText => $"{ExhaustedCount.ToString(CultureInfo.InvariantCulture)} 个模型额度用完";
+    public string ExhaustedText => Tr.ModelsUsedUp(ExhaustedCount);
     public string ExhaustedTitle { get; }
     public bool CanClearCooldowns { get; }
 
     public bool CanPrefer => !IsPreferred && !Disabled;
-    public string ToggleDisableText => Disabled ? "启用账号" : "禁用账号";
+    public string ToggleDisableText => Disabled ? Tr.EnableAccount : Tr.DisableAccount;
     public string ToggleDisableIcon => Disabled ? "person_available" : "person_prohibited";
     public string EmailText => Email.Length > 0 ? Email : "—";
     public string AuthUserText => AuthUser.Length > 0 ? AuthUser : "—";
@@ -218,7 +241,7 @@ public sealed partial class AccountRowViewModel : ObservableObject
 
     partial void OnIsSelectedForSyncChanged(bool value) => Owner.NotifySyncSelectionChanged();
 
-    private static string OrHost(string? value) => string.IsNullOrEmpty(value) ? "跟随本机" : value;
+    private static string OrHost(string? value) => string.IsNullOrEmpty(value) ? Tr.FollowHost : value;
 }
 
 /// <summary>
@@ -236,14 +259,17 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     private QuotaStatusDto? _quotas;
     private bool _selectionGuard;
     private int _fingerprintRequest;
+    private long? _serverQuotaResetsAt;
 
     public AccountsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Accounts, "账号")
+        : base(context, NavigationModule.Accounts)
     {
-        FilterOptions = [new("all", "全部"), new("available", "可用"), new("unavailable", "不可用")];
+        FilterOptions = [new("all", static () => Tr.FilterAll), new("available", static () => Tr.FilterAvailable), new("unavailable", static () => Tr.FilterUnavailable)];
         Import = new AccountImportViewModel(context, GetConnectedSession, RefreshAsync);
         UpdateQuotaCountdown();
     }
+
+    public override string Title => Tr.AccountsTitle;
 
     /// <summary>The rows that pass the search and the filter.</summary>
     public ObservableCollection<AccountRowViewModel> Accounts { get; } = [];
@@ -338,7 +364,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     public string SubPageTitle => SubPage switch
     {
         AccountsSubPage.Details => SelectedAccount?.DisplayName ?? string.Empty,
-        AccountsSubPage.Transfer => "加密备份与同步",
+        AccountsSubPage.Transfer => Tr.EncryptedBackup,
         _ => string.Empty,
     };
 
@@ -372,10 +398,10 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     private string _fingerprintEffectiveText = "—";
 
     [ObservableProperty]
-    private string _timezoneWatermark = "跟随本机";
+    private string _timezoneWatermark = Tr.FollowHost;
 
     [ObservableProperty]
-    private string _localeWatermark = "跟随本机";
+    private string _localeWatermark = Tr.FollowHost;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasBackendSwitchNotice))]
@@ -422,12 +448,12 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             string timezone = FingerprintTimezone.Trim();
             if (timezone.Length > 0 && (!TimezonePattern().IsMatch(timezone) || timezone.Contains("//", StringComparison.Ordinal)))
             {
-                return "请输入 IANA 时区名，例如 Asia/Shanghai";
+                return Tr.EnterIanaTimeZone;
             }
 
             string locale = FingerprintLocale.Trim();
             return locale.Length > 0 && !LocalePattern().IsMatch(locale)
-                ? "请输入语言标签，例如 zh-CN、en-US"
+                ? Tr.EnterLanguageTag
                 : string.Empty;
         }
     }
@@ -476,8 +502,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         {
             int selected = _allAccounts.Count(static row => row.IsSelectedForSync);
             return selected == 0
-                ? $"将处理全部 {_allAccounts.Count.ToString(CultureInfo.InvariantCulture)} 个账号；勾选账号可只处理所选账号。"
-                : $"已选择 {selected.ToString(CultureInfo.InvariantCulture)} 个账号。";
+                ? Tr.SyncAllAccounts(_allAccounts.Count)
+                : Tr.SyncSelectedAccounts(selected);
         }
     }
 
@@ -514,8 +540,20 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
     public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
 
+    protected override void OnLanguageChanged()
+    {
+        foreach (AccountFilterOption option in FilterOptions)
+        {
+            option.RefreshLabel();
+        }
+
+        UpdateQuotaCountdown(_serverQuotaResetsAt);
+        UpdateFingerprintTexts();
+    }
+
     public void UpdateQuotaCountdown(long? serverResetsAt = null)
     {
+        _serverQuotaResetsAt = serverResetsAt;
         if (serverResetsAt is > 0)
         {
             QuotaResetSummary = GatewayFormatters.QuotaResetText(serverResetsAt, NowSeconds());
@@ -524,7 +562,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
         DateTimeOffset now = Context.Time.GetUtcNow();
         PacificQuotaResetInfo info = PacificQuotaClock.ComputeResetInfo(now);
-        QuotaResetSummary = $"太平洋时间零点重置，还有 {PacificQuotaClock.FormatCountdown(now)}（当日 {info.QuotaDayLength.TotalHours:0} 小时）";
+        QuotaResetSummary = Tr.QuotaResetsAtPacificMidnight(PacificQuotaClock.FormatCountdown(now), info.QuotaDayLength.TotalHours);
     }
 
     [RelayCommand]
@@ -615,7 +653,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
                 entry.ConnectionState == AcpConnectionState.Connected)
             {
                 SyncTargetGatewayIds.Add(entry.Profile.Id);
-                SyncTargets.Add(new SyncTargetOption(entry.Profile.Id, entry.Profile.Name));
+                SyncTargets.Add(new SyncTargetOption(entry.Profile.Id, Tr.GatewayName(entry.Profile.Name)));
             }
         }
 
@@ -698,7 +736,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     private void OpenImport()
     {
         Import.Reset();
-        _ = ShowImportDialogAsync("导入账号");
+        _ = ShowImportDialogAsync(Tr.ImportAccounts);
     }
 
     /// <summary>Verified import prefilled with the account's index and email, which updates the same account.</summary>
@@ -707,14 +745,14 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     {
         AccountRowViewModel? target = item ?? SelectedAccount;
         Import.Reset(verify: true, authUser: target?.AuthUser ?? string.Empty, email: target?.Email ?? string.Empty);
-        _ = ShowImportDialogAsync("重新导入 Cookie");
+        _ = ShowImportDialogAsync(Tr.ReimportCookies);
     }
 
     private Task<DialogResult> ShowImportDialogAsync(string title) =>
         Context.Dialogs.ShowAsync(new DialogRequest(title, string.Empty)
         {
             Content = Import,
-            PrimaryText = "导入",
+            PrimaryText = Tr.Import,
             IsWide = true,
         });
 
@@ -746,7 +784,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         }
 
         await Context.SystemIntegration.CopyTextAsync(id).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Info, "已复制账号 ID");
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.AccountIdCopied);
     }
 
     // ---- Page commands ----
@@ -770,13 +808,13 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             int failed = outcomes.Count(static outcome => !outcome.Ready);
             Context.Notifications.Notify(
                 failed > 0 ? NotificationSeverity.Warning : NotificationSeverity.Success,
-                failed > 0 ? $"探测完成，{failed.ToString(CultureInfo.InvariantCulture)} 个账号未通过" : "全部账号身份已确认",
-                string.Join("\n", outcomes.Where(static outcome => !outcome.Ready).Select(outcome => $"{LabelOf(outcome.AccountId)}：{outcome.Text}")));
+                failed > 0 ? Tr.ProbeFinishedWithFailures(failed) : Tr.AllAccountsConfirmed,
+                string.Join("\n", outcomes.Where(static outcome => !outcome.Ready).Select(outcome => Tr.WithDetail(LabelOf(outcome.AccountId), outcome.Text))));
             await RefreshAsync().ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Context.Notifications.Notify(NotificationSeverity.Error, "探测失败", FormatException(ex));
+            Context.Notifications.Notify(NotificationSeverity.Error, Tr.ProbeFailed, FormatException(ex));
         }
         finally
         {
@@ -790,7 +828,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         AcpSessionClient session = RequireSession();
         RotationDto rotation = await session.RotateNextAsync().ConfigureAwait(false);
         await LoadAsync(session).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, "已切换首选账号", LabelOf(rotation.PreferredAccountId));
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.PreferredAccountSwitched, LabelOf(rotation.PreferredAccountId));
     });
 
     [RelayCommand]
@@ -806,10 +844,10 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     {
         string label = BackendChoice.Find(backend).Label;
         DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
-                $"全部账号使用 {label}",
-                $"将所有账号的浏览器后端设为“{label}”，下次使用各账号时生效。")
+                Tr.UseBackendForAllTitle(label),
+                Tr.UseBackendForAllMessage(label))
             {
-                PrimaryText = "切换",
+                PrimaryText = Tr.Switch,
             })
             .ConfigureAwait(false);
         if (answer.Button != DialogButton.Primary)
@@ -821,7 +859,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         await session.SetAllAccountsBackendAsync(backend).ConfigureAwait(false);
         await LoadAsync(session).ConfigureAwait(false);
         await ReloadSelectedFingerprintAsync().ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, $"已将全部账号切换为 {label}", "下次使用各账号时生效。");
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.AllAccountsSwitchedTo(label), Tr.TakesEffectNextUseEach);
     });
 
     // ---- Account commands; a null item means the selected account ----
@@ -830,7 +868,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     public Task SelectActiveAccountAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
     {
         await session.SelectAccountAsync(target.Id).ConfigureAwait(false);
-        return $"已将「{target.DisplayName}」设为首选账号";
+        return Tr.PreferredAccountSet(target.DisplayName);
     });
 
     [RelayCommand]
@@ -838,21 +876,21 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     {
         await session.UpdateAccountAsync(new AccountUpdateRequest { Id = target.Id, Disabled = !target.Disabled })
             .ConfigureAwait(false);
-        return target.Disabled ? "账号已启用" : "账号已禁用";
+        return target.Disabled ? Tr.AccountEnabled : Tr.AccountDisabled;
     });
 
     [RelayCommand]
     public Task ResetAccountAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
     {
         await session.ResetAccountAsync(target.Id).ConfigureAwait(false);
-        return "已重置失败与禁用状态";
+        return Tr.FailuresReset;
     });
 
     [RelayCommand]
     public Task ClearCooldownsAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
     {
         await session.ClearRotationCooldownsAsync(target.Id).ConfigureAwait(false);
-        return "已清除全部冷却";
+        return Tr.AllCooldownsCleared;
     });
 
     [RelayCommand]
@@ -868,14 +906,14 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         await LoadAsync(session).ConfigureAwait(false);
         Context.Notifications.Notify(
             NotificationSeverity.Success,
-            $"已清除 {(cooldown.Model == "*" ? "全局" : cooldown.Model)} 冷却",
+            Tr.CooldownCleared(cooldown.Model == "*" ? Tr.GlobalScope : cooldown.Model),
             string.Empty);
     });
 
     [RelayCommand]
     public Task ProbeAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
     {
-        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
         AcpSessionClient session = RequireSession();
         OperationDto operation = await WaitForOperationAsync(session, await session.ProbeAccountsAsync(target.Id).ConfigureAwait(false))
             .ConfigureAwait(false);
@@ -883,11 +921,11 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         ProbeOutcome? outcome = outcomes.FirstOrDefault(entry => entry.AccountId == target.Id) ?? outcomes.FirstOrDefault();
         if (outcome is { Ready: true })
         {
-            Context.Notifications.Notify(NotificationSeverity.Success, "身份已确认", outcome.Email);
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.IdentityConfirmed, outcome.Email);
         }
         else
         {
-            Context.Notifications.Notify(NotificationSeverity.Warning, "未能确认身份", outcome?.Text ?? "没有返回结果");
+            Context.Notifications.Notify(NotificationSeverity.Warning, Tr.IdentityNotConfirmed, outcome?.Text ?? Tr.NoResultReturned);
         }
 
         await LoadAsync(session).ConfigureAwait(false);
@@ -896,11 +934,11 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task RenameAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
     {
-        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
-        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest("重命名账号", "留空则显示邮箱或 ID。")
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(Tr.RenameAccount, Tr.RenameAccountHint)
             {
-                PrimaryText = "保存",
-                Prompt = new DialogPrompt("名称", InitialText: target.Dto.Name ?? string.Empty),
+                PrimaryText = Tr.Save,
+                Prompt = new DialogPrompt(Tr.AccountNamePlaceholder, InitialText: target.Dto.Name ?? string.Empty),
             })
             .ConfigureAwait(false);
         if (answer.Button != DialogButton.Primary)
@@ -912,18 +950,18 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         await session.UpdateAccountAsync(new AccountUpdateRequest { Id = target.Id, Name = (answer.InputText ?? string.Empty).Trim() })
             .ConfigureAwait(false);
         await LoadAsync(session).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, "名称已更新", string.Empty);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.NameUpdated, string.Empty);
     });
 
     [RelayCommand]
     public Task DeleteAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
     {
-        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
         DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
-                "删除账号",
-                $"将从数据库中永久删除「{target.DisplayName}」及其凭据。此操作无法撤销。")
+                Tr.DeleteAccount,
+                Tr.DeleteAccountMessage(target.DisplayName))
             {
-                PrimaryText = "删除",
+                PrimaryText = Tr.Delete,
                 IsDanger = true,
             })
             .ConfigureAwait(false);
@@ -935,13 +973,13 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         AcpSessionClient session = RequireSession();
         await session.DeleteAccountAsync(target.Id).ConfigureAwait(false);
         await LoadAsync(session).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, "账号已删除", target.DisplayName);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.AccountDeleted, target.DisplayName);
     });
 
     private Task RunAccountAsync(AccountRowViewModel? item, Func<AcpSessionClient, AccountRowViewModel, Task<string>> action) =>
         RunSafelyAsync(async () =>
         {
-            AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
+            AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
             AcpSessionClient session = RequireSession();
             string success = await action(session, target).ConfigureAwait(false);
             await LoadAsync(session).ConfigureAwait(false);
@@ -987,6 +1025,28 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         }
     }
 
+    /// <summary>Texts derived from the loaded fingerprint; again after a language switch.</summary>
+    private void UpdateFingerprintTexts()
+    {
+        if (_fingerprint is not { } view)
+        {
+            return;
+        }
+
+        string backend = string.IsNullOrEmpty(view.Backend) ? "auto" : view.Backend;
+        FingerprintIdentityText = $"{IdentityLabel(view.Identity)} · {PlatformLabel(view.Platform)}";
+        FingerprintEffectiveText = $"{view.EffectiveTimezone} · {view.EffectiveLocale}";
+        TimezoneWatermark = Tr.FollowHostValue(view.HostTimezone);
+        LocaleWatermark = Tr.FollowHostValue(view.HostLocale);
+
+        bool switched = backend == BackendChoice.Auto.Key && view.BackendSwitchedUntil is long until && until > NowSeconds();
+        string effective = GatewayFormatters.BackendLabel(view.EffectiveBackend);
+        BackendSwitchTitle = switched ? Tr.BackendSwitchedTo(effective) : string.Empty;
+        BackendSwitchNotice = switched
+            ? Tr.BackendSwitchNotice(GatewayFormatters.FormatTimestamp(view.BackendSwitchedUntil), effective)
+            : string.Empty;
+    }
+
     private Task ReloadSelectedFingerprintAsync() =>
         SelectedAccount is { } selected ? LoadFingerprintAsync(selected.Id) : Task.CompletedTask;
 
@@ -995,23 +1055,13 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         string backend = string.IsNullOrEmpty(view.Backend) ? "auto" : view.Backend;
         _fingerprint = view;
         FingerprintSeedText = view.Seed.ToString(CultureInfo.InvariantCulture);
-        FingerprintIdentityText = $"{IdentityLabel(view.Identity)} · {PlatformLabel(view.Platform)}";
-        FingerprintEffectiveText = $"{view.EffectiveTimezone} · {view.EffectiveLocale}";
-        TimezoneWatermark = string.IsNullOrEmpty(view.HostTimezone) ? "跟随本机" : $"跟随本机（{view.HostTimezone}）";
-        LocaleWatermark = string.IsNullOrEmpty(view.HostLocale) ? "跟随本机" : $"跟随本机（{view.HostLocale}）";
         BackendChoices = view.SpidermonkeyAvailable == true || backend == BackendChoice.SpiderMonkey.Key
             ? BackendChoice.All
             : [BackendChoice.Auto, BackendChoice.Camoufox];
         FingerprintBackend = backend;
         FingerprintTimezone = view.Timezone ?? string.Empty;
         FingerprintLocale = view.Locale ?? string.Empty;
-
-        bool switched = backend == BackendChoice.Auto.Key && view.BackendSwitchedUntil is long until && until > NowSeconds();
-        string effective = GatewayFormatters.BackendLabel(view.EffectiveBackend);
-        BackendSwitchTitle = switched ? $"已临时切换至 {effective}" : string.Empty;
-        BackendSwitchNotice = switched
-            ? $"原后端重复返回 403，当前账号在 {GatewayFormatters.FormatTimestamp(view.BackendSwitchedUntil)} 前临时使用 {effective}。手动改选后端、清除冷却或重置账号会提前解除。"
-            : string.Empty;
+        UpdateFingerprintTexts();
         HasFingerprint = true;
         OnPropertyChanged(nameof(IsFingerprintDirty));
         OnPropertyChanged(nameof(CanSaveFingerprint));
@@ -1020,7 +1070,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task SaveFingerprintAsync() => RunSafelyAsync(async () =>
     {
-        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
+        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
         if (!CanSaveFingerprint)
         {
             return;
@@ -1043,8 +1093,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             Context.Dispatcher.Post(() => AdoptFingerprint(view));
             Context.Notifications.Notify(
                 NotificationSeverity.Success,
-                switching ? "浏览器指纹与后端已保存" : "浏览器时区与语言已保存",
-                "下次使用该账号时生效。");
+                switching ? Tr.FingerprintAndBackendSaved : Tr.RegionSaved,
+                Tr.TakesEffectNextUse);
             await LoadAsync(session).ConfigureAwait(false);
         }
         finally
@@ -1056,12 +1106,12 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task RegenerateFingerprintAsync() => RunSafelyAsync(async () =>
     {
-        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
+        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
         DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
-                "重新生成指纹？",
-                "Google 会把该账号视为在一台新设备上登录，可能触发额外的安全验证。此操作无法撤销。")
+                Tr.RegenerateFingerprintTitle,
+                Tr.RegenerateFingerprintMessage)
             {
-                PrimaryText = "确认重新生成",
+                PrimaryText = Tr.ConfirmRegenerate,
                 IsDanger = true,
             })
             .ConfigureAwait(false);
@@ -1074,7 +1124,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         FingerprintViewDto view = await session.RegenerateAccountFingerprintAsync(target.Id).ConfigureAwait(false);
         Context.Dispatcher.Post(() => AdoptFingerprint(view));
         await LoadAsync(session).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, "已生成新的浏览器指纹", "下次使用该账号时浏览器会以新指纹重启。");
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.FingerprintRegenerated, Tr.FingerprintRegeneratedDetail);
     });
 
     private static string PlatformLabel(string? platform) => platform switch
@@ -1101,16 +1151,16 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         if (string.IsNullOrEmpty(passphrase))
         {
             passphrase = await Context.Dialogs.PromptAsync(
-                    "导出加密 .ais2vault",
-                    "请输入至少 8 个字节的加密口令，导入时需要同一口令。",
-                    "至少 8 个字节",
+                    Tr.ExportVaultTitle,
+                    Tr.ExportVaultMessage,
+                    Tr.AtLeast8Bytes,
                     isSecret: true)
                 .ConfigureAwait(false) ?? string.Empty;
         }
 
         if (System.Text.Encoding.UTF8.GetByteCount(passphrase) < VaultCrypto.MinPassphraseBytes)
         {
-            throw new InvalidOperationException("加密口令长度至少需要 8 个字节。");
+            throw new InvalidOperationException(Tr.PassphraseTooShort);
         }
 
         List<string> selectedIds = SelectedSyncIds();
@@ -1122,7 +1172,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             .ConfigureAwait(false);
 
         bool saved = await Context.Files.SaveBytesAsync(
-                "保存 .ais2vault 加密账号包",
+                Tr.SaveVaultTitle,
                 $"ais2api-accounts-{Context.Time.GetUtcNow():yyyyMMdd}.ais2vault",
                 "ais2vault",
                 vaultBytes)
@@ -1133,8 +1183,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         {
             Context.Notifications.Notify(
                 NotificationSeverity.Success,
-                "已导出 .ais2vault",
-                $"已加密导出 {meta.AccountsExported} 个账号（{GatewayFormatters.FormatBytes((ulong)vaultBytes.Length)}）。");
+                Tr.VaultExported,
+                Tr.VaultExportedDetail(meta.AccountsExported, GatewayFormatters.FormatBytes((ulong)vaultBytes.Length)));
         }
     });
 
@@ -1145,7 +1195,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     public Task ImportVaultFromFileAsync() => RunSafelyAsync(async () =>
     {
         AcpSessionClient session = RequireSession();
-        byte[]? vaultBytes = await Context.Files.OpenBinaryFileAsync("选择 .ais2vault 文件", ["ais2vault"])
+        byte[]? vaultBytes = await Context.Files.OpenBinaryFileAsync(Tr.ChooseVaultFile, ["ais2vault"])
             .ConfigureAwait(false);
         if (vaultBytes is null || vaultBytes.Length == 0)
         {
@@ -1156,9 +1206,9 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         if (string.IsNullOrEmpty(passphrase))
         {
             passphrase = await Context.Dialogs.PromptAsync(
-                    "导入加密 .ais2vault",
-                    "请输入该加密账号包的口令。",
-                    "口令",
+                    Tr.ImportVaultTitle,
+                    Tr.ImportVaultMessage,
+                    Tr.PassphrasePlaceholder,
                     isSecret: true)
                 .ConfigureAwait(false) ?? string.Empty;
         }
@@ -1167,7 +1217,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             .ConfigureAwait(false);
         VaultPassphrase = string.Empty;
         await LoadAsync(session).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, "已导入 .ais2vault", $"已合并 {imported.Imported} 个账号。");
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.VaultImported, Tr.VaultImportedDetail(imported.Imported));
     });
 
     /// <summary>
@@ -1179,14 +1229,14 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         AcpSessionClient source = RequireSession();
         if (string.IsNullOrWhiteSpace(SelectedSyncTargetGatewayId))
         {
-            throw new InvalidOperationException("请先在工作区连接另一个网关。");
+            throw new InvalidOperationException(Tr.ConnectAnotherGatewayFirst);
         }
 
         GatewayWorkspaceEntry? targetEntry = Context.Workspace.GetGateway(SelectedSyncTargetGatewayId);
         AcpSessionClient? target = targetEntry?.Session;
         if (target is null || target.State != AcpConnectionState.Connected)
         {
-            throw new InvalidOperationException($"目标网关“{targetEntry?.Profile.Name ?? SelectedSyncTargetGatewayId}”未连接。");
+            throw new InvalidOperationException(Tr.TargetGatewayNotConnected(targetEntry is null ? SelectedSyncTargetGatewayId ?? string.Empty : Tr.GatewayName(targetEntry.Profile.Name)));
         }
 
         List<string> selectedIds = SelectedSyncIds();
@@ -1199,8 +1249,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
         Context.Notifications.Notify(
             NotificationSeverity.Success,
-            "账号同步完成",
-            $"已加密同步 {result.AccountsImported} 个账号到“{targetEntry!.Profile.Name}”，凭据不落盘。");
+            Tr.AccountsSynced,
+            Tr.AccountsSyncedDetail(result.AccountsImported, Tr.GatewayName(targetEntry!.Profile.Name)));
     });
 
     private List<string> SelectedSyncIds() =>
@@ -1209,7 +1259,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     // ---- Helpers ----
 
     private AcpSessionClient RequireSession() =>
-        GetConnectedSession() ?? throw new InvalidOperationException("当前未连接网关。");
+        GetConnectedSession() ?? throw new InvalidOperationException(Tr.CurrentlyNotConnected);
 
     private long NowSeconds() => Context.Time.GetUtcNow().ToUnixTimeSeconds();
 
@@ -1225,7 +1275,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         {
             if (Context.Time.GetUtcNow() > deadline)
             {
-                throw new TimeoutException("等待后台任务超时。");
+                throw new TimeoutException(Tr.OperationTimedOut);
             }
 
             await Task.Delay(delay, Context.Time).ConfigureAwait(false);
@@ -1236,7 +1286,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         if (operation.Status == "failed")
         {
             throw new InvalidOperationException(
-                string.IsNullOrEmpty(operation.Error?.Message) ? "后台任务失败。" : operation.Error.Message);
+                string.IsNullOrEmpty(operation.Error?.Message) ? Tr.OperationFailed : operation.Error.Message);
         }
 
         return operation;
@@ -1276,25 +1326,25 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         {
             string message = ReadString(error, "message");
             string code = ReadString(error, "code");
-            return message.Length > 0 ? message : code.Length > 0 ? code : "探测失败";
+            return message.Length > 0 ? message : code.Length > 0 ? code : Tr.ProbeFailed;
         }
 
         if (ReadTrue(entry, "login"))
         {
-            return "需要重新登录（Cookie 已失效）";
+            return Tr.SignInNeeded;
         }
 
         if (ReadTrue(entry, "regionBlocked"))
         {
-            return "当前地区无法使用 AI Studio";
+            return Tr.RegionBlocked;
         }
 
         if (ReadTrue(entry, "identityAmbiguous"))
         {
-            return "页面上存在多个账号，无法确定身份";
+            return Tr.IdentityAmbiguous;
         }
 
-        return status == "ready" ? $"已确认：{email}" : "身份未确认（页面尚未加载出邮箱）";
+        return status == "ready" ? Tr.ConfirmedAs(email) : Tr.IdentityUnconfirmed;
     }
 
     private static string ReadString(JsonElement element, string name) =>

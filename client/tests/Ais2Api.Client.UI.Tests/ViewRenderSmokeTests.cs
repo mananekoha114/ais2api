@@ -32,7 +32,11 @@ public sealed class HeadlessSessionFixture : IDisposable
     public void Dispose() => Session.Dispose();
 }
 
-[CollectionDefinition(Name)]
+/// <summary>
+/// Tests on the one headless Avalonia session. They run alone, after the parallel tests: some switch the
+/// process-wide <see cref="Ais2Api.Client.Core.Localization.Locale"/> language, which other tests read.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
 public sealed class HeadlessCollection : ICollectionFixture<HeadlessSessionFixture>
 {
     public const string Name = "headless";

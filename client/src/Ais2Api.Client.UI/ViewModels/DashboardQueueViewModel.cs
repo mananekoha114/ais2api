@@ -11,6 +11,7 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -24,23 +25,36 @@ public sealed record WaitingRequestItemViewModel(
     bool Stream,
     string WaitDisplay)
 {
-    public string StreamLabel => Stream ? "流式" : "非流式";
+    public string StreamLabel => Stream ? Tr.Streaming : Tr.NonStreaming;
 }
 
-/// <summary>A Firefox backend choice with its label and explanation (WebUI FingerprintDialog).</summary>
-public sealed record BackendChoice(string Key, string Label, string Hint)
+/// <summary>
+/// A Firefox backend choice with its label and explanation (WebUI FingerprintDialog); both are read in
+/// the current language.
+/// </summary>
+public sealed class BackendChoice
 {
-    public static BackendChoice Auto { get; } = new(
-        "auto",
-        "自动",
-        "由 ais2api 选择 Firefox 后端（桌面与服务器默认 Camoufox，Termux 默认 SpiderMonkey）；就地重建会话后仍遇 403 时，若另一后端已就绪则临时切换 6 小时。");
+    private readonly Func<string> _label;
+    private readonly Func<string> _hint;
 
-    public static BackendChoice Camoufox { get; } = new("camoufox", "Camoufox", "固定使用 Camoufox 浏览器。");
+    private BackendChoice(string key, Func<string> label, Func<string> hint)
+    {
+        Key = key;
+        _label = label;
+        _hint = hint;
+    }
 
-    public static BackendChoice SpiderMonkey { get; } = new(
-        "spidermonkey",
-        "SpiderMonkey（实验性）",
-        "不启动浏览器，在本进程内运行 Google 的 WAA 程序，沿用 Camoufox 生成的 Firefox 身份。仅供测试账号使用。");
+    public static BackendChoice Auto { get; } = new("auto", static () => Tr.BackendAuto, static () => Tr.BackendAutoHint);
+
+    public static BackendChoice Camoufox { get; } = new("camoufox", static () => "Camoufox", static () => Tr.BackendCamoufoxHint);
+
+    public static BackendChoice SpiderMonkey { get; } = new("spidermonkey", static () => Tr.BackendSpiderMonkey, static () => Tr.BackendSpiderMonkeyHint);
+
+    public string Key { get; }
+
+    public string Label => _label();
+
+    public string Hint => _hint();
 
     public static IReadOnlyList<BackendChoice> All { get; } = [Auto, Camoufox, SpiderMonkey];
 
@@ -85,18 +99,20 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     private long _lastSampleElapsedMs;
 
     public DashboardQueueViewModel(UiAppContext context)
-        : base(context, NavigationModule.DashboardQueue, "概览")
+        : base(context, NavigationModule.DashboardQueue)
     {
         SetupProgressLines.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasSetupProgress));
         TokensPerSecondSamples.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasTokensPerSecondTrend));
     }
+
+    public override string Title => Tr.DashboardTitle;
 
     public bool HasLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
 
     // ---- Service ----
 
     [ObservableProperty]
-    private string _serviceStateText = "未连接";
+    private string _serviceStateText = Tr.NotConnected;
 
     [ObservableProperty]
     private string _serviceCaption = string.Empty;
@@ -165,16 +181,16 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     private bool _hasPreferredAccount;
 
     [ObservableProperty]
-    private string _preferredAccountText = "未设置";
+    private string _preferredAccountText = Tr.NotSet;
 
     [ObservableProperty]
-    private string _nextAccountText = "无可用账号";
+    private string _nextAccountText = Tr.NoAvailableAccount;
 
     [ObservableProperty]
     private bool _isGenerating;
 
     [ObservableProperty]
-    private string _generatingAccountText = "无进行中的生成";
+    private string _generatingAccountText = Tr.NoGenerationInProgress;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowNoAccounts))]
@@ -289,7 +305,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         AcpSessionClient? session = GetConnectedSession();
         if (session is null)
         {
-            Context.Dispatcher.Post(() => ServiceStateText = "未连接");
+            Context.Dispatcher.Post(() => ServiceStateText = Tr.NotConnected);
             return;
         }
 
@@ -329,11 +345,11 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     {
         _status = status;
         bool ready = status.Ready == true;
-        ServiceStateText = ready ? "就绪" : (status.Running == false ? "已停止" : "未就绪");
+        ServiceStateText = ready ? Tr.Ready : (status.Running == false ? Tr.Stopped : Tr.NotReady);
         VersionText = string.IsNullOrEmpty(status.Version) ? "—" : status.Version;
         UptimeText = GatewayFormatters.FormatDuration(status.UptimeSeconds);
-        ServiceCaption = status.UptimeSeconds is long ? $"运行 {UptimeText}" : string.Empty;
-        ServiceBadgeText = ready ? (status.Active == true ? "正在生成" : "空闲") : "检查前提";
+        ServiceCaption = status.UptimeSeconds is long ? Tr.RunningFor(UptimeText) : string.Empty;
+        ServiceBadgeText = ready ? (status.Active == true ? Tr.GeneratingNow : Tr.Idle) : Tr.CheckPrerequisites;
         ServiceBadgeTone = ready ? SemanticTone.Success : SemanticTone.Caution;
         ServiceBadgeIcon = ready ? "checkmark_circle" : "warning";
 
@@ -342,14 +358,14 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         QueueValueText = $"{QueuedCountText} · {ConnectionsCountText}";
 
         IsLoggingBacklogged = status.LoggingHealthy == false;
-        LoggingBacklogText = $"待写入 {GatewayFormatters.FormatNumber(status.PendingLogs ?? 0)} 条，HTTP 接入会暂停直至积压消化。";
+        LoggingBacklogText = Tr.LoggingBacklog(status.PendingLogs ?? 0);
 
-        string dev = string.Equals(status.BuildMode, "dev", StringComparison.Ordinal) ? "（开发版）" : string.Empty;
-        FooterText = $"ais2api {VersionText}{dev} · 日志{(IsLoggingBacklogged ? "积压" : "正常")} · 状态由网关实时推送";
+        bool dev = string.Equals(status.BuildMode, "dev", StringComparison.Ordinal);
+        FooterText = Tr.DashboardFooter(VersionText, dev, IsLoggingBacklogged);
 
         string? generating = status.ActiveGenerationAccountId;
         IsGenerating = !string.IsNullOrEmpty(generating);
-        GeneratingAccountText = IsGenerating ? LabelOf(generating) : "无进行中的生成";
+        GeneratingAccountText = IsGenerating ? LabelOf(generating) : Tr.NoGenerationInProgress;
         UpdateReadiness();
     }
 
@@ -405,25 +421,25 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         CanRotateAccounts = available > 0;
         AccountsValueText = $"{available} / {accounts.Count}";
         AccountsCaption = accounts.Count == 0
-            ? "尚未导入账号"
-            : available == accounts.Count ? "全部可用" : $"{accounts.Count - available} 个不可用";
+            ? Tr.NoAccountsImported
+            : available == accounts.Count ? Tr.AllAvailable : Tr.UnavailableAccounts(accounts.Count - available);
 
         long success = totals.Success;
         long failure = totals.Failure;
         long requests = success + failure;
         RequestsValueText = GatewayFormatters.FormatCompact(requests);
         RequestsCaption = requests == 0
-            ? "暂无记录"
-            : $"成功率 {GatewayFormatters.FormatPercent(GatewayFormatters.Percent(success, requests))} · 失败 {GatewayFormatters.FormatNumber(failure)}";
+            ? Tr.NoRequestsYet
+            : Tr.SuccessRateAndFailures(GatewayFormatters.FormatPercent(GatewayFormatters.Percent(success, requests)), GatewayFormatters.FormatNumber(failure));
         TokensValueText = GatewayFormatters.FormatCompact(GatewayFormatters.ComputeUsageTotals(totals.Usage).Total);
 
         HasPreferredAccount = !string.IsNullOrEmpty(rotation.PreferredAccountId);
-        PreferredAccountText = HasPreferredAccount ? LabelOf(rotation.PreferredAccountId) : "未设置";
-        NextAccountText = string.IsNullOrEmpty(rotation.NextAccountId) ? "无可用账号" : LabelOf(rotation.NextAccountId);
-        ModelCountCaption = $"{GatewayFormatters.FormatNumber(catalog.Models?.Count ?? 0)} 个已缓存";
+        PreferredAccountText = HasPreferredAccount ? LabelOf(rotation.PreferredAccountId) : Tr.NotSet;
+        NextAccountText = string.IsNullOrEmpty(rotation.NextAccountId) ? Tr.NoAvailableAccount : LabelOf(rotation.NextAccountId);
+        ModelCountCaption = Tr.ModelsCached(catalog.Models?.Count ?? 0);
         if (_status is not null)
         {
-            GeneratingAccountText = IsGenerating ? LabelOf(_status.ActiveGenerationAccountId) : "无进行中的生成";
+            GeneratingAccountText = IsGenerating ? LabelOf(_status.ActiveGenerationAccountId) : Tr.NoGenerationInProgress;
         }
 
         UpdateReadiness();
@@ -432,7 +448,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     private void UpdateReadiness()
     {
         IsNotReady = _status is { Ready: false };
-        ReadinessText = string.Join("；", GatewayFormatters.DescribeReadinessIssues(_keyCount, _accountCount, _availableCount, HasLocalGatewayHost)) + "。";
+        ReadinessText = Tr.Sentence(GatewayFormatters.DescribeReadinessIssues(_keyCount, _accountCount, _availableCount, HasLocalGatewayHost));
     }
 
     private string LabelOf(string? accountId) =>
@@ -461,11 +477,11 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
             if (sm.Available)
             {
                 bool smReady = string.Equals(sm.State, "ready", StringComparison.OrdinalIgnoreCase) || !sm.SetupNeeded;
-                parts.Add(smReady ? "SpiderMonkey 内置就绪" : "SpiderMonkey 待准备");
+                parts.Add(smReady ? Tr.SpiderMonkeyReadyPart : Tr.SpiderMonkeyNeedsSetupPart);
             }
             else
             {
-                parts.Add("SpiderMonkey 未编入");
+                parts.Add(Tr.SpiderMonkeyNotBuiltPart);
             }
         }
 
@@ -476,30 +492,30 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
             string camPart;
             if (string.Equals(camoufoxSource, "bundle", StringComparison.OrdinalIgnoreCase))
             {
-                camPart = $"Camoufox 随包内置{pinned}";
+                camPart = Tr.CamoufoxBundledPart + pinned;
             }
             else if (string.Equals(camoufoxSource, "setup", StringComparison.OrdinalIgnoreCase))
             {
-                camPart = cam.SetupNeeded ? "Camoufox 待更新" : $"Camoufox 已安装{pinned}";
+                camPart = cam.SetupNeeded ? Tr.CamoufoxNeedsUpdatePart : Tr.CamoufoxInstalledPart + pinned;
             }
             else if (string.Equals(camoufoxSource, "browser_executable", StringComparison.OrdinalIgnoreCase)
                      || string.Equals(camoufoxSource, "custom", StringComparison.OrdinalIgnoreCase))
             {
                 camPart = string.Equals(cam.State, "installed", StringComparison.OrdinalIgnoreCase)
-                    ? $"Camoufox 自定义路径{pinned}"
-                    : "Camoufox 自定义路径（未找到）";
+                    ? Tr.CamoufoxCustomPathPart + pinned
+                    : Tr.CamoufoxCustomPathMissingPart;
             }
             else if (string.Equals(cam.State, "unpinned", StringComparison.OrdinalIgnoreCase))
             {
-                camPart = "Camoufox 当前平台未固定";
+                camPart = Tr.CamoufoxUnpinnedPart;
             }
             else if (string.IsNullOrWhiteSpace(camoufoxSource))
             {
-                camPart = cam.SetupNeeded ? "Camoufox 待安装" : "Camoufox 未安装";
+                camPart = cam.SetupNeeded ? Tr.CamoufoxNeedsInstallPart : Tr.CamoufoxNotInstalledPart;
             }
             else
             {
-                camPart = cam.SetupNeeded ? "Camoufox 待安装" : $"Camoufox ({camoufoxSource}){pinned}";
+                camPart = cam.SetupNeeded ? Tr.CamoufoxNeedsInstallPart : $"Camoufox ({camoufoxSource}){pinned}";
             }
 
             parts.Add(camPart);
@@ -511,20 +527,20 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
             string fpgenPart;
             if (string.Equals(fpgenSource, "embedded", StringComparison.OrdinalIgnoreCase))
             {
-                fpgenPart = "fpgen 已内嵌";
+                fpgenPart = Tr.FpgenEmbeddedPart;
             }
             else if (string.Equals(fpgenSource, "setup", StringComparison.OrdinalIgnoreCase))
             {
                 fpgenPart = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
-                    ? "fpgen 已安装"
-                    : "fpgen 未安装";
+                    ? Tr.FpgenInstalledPart
+                    : Tr.FpgenNotInstalledPart;
             }
             else
             {
                 fpgenPart = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
                             && !string.IsNullOrWhiteSpace(fpgenSource)
                     ? $"fpgen ({fpgenSource})"
-                    : "fpgen 未安装";
+                    : Tr.FpgenNotInstalledPart;
             }
 
             parts.Add(fpgenPart);
@@ -535,17 +551,17 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         {
             prefix = string.Equals(camoufoxSource, "bundle", StringComparison.OrdinalIgnoreCase)
                      && string.Equals(fpgenSource, "embedded", StringComparison.OrdinalIgnoreCase)
-                ? "开箱即用已就绪："
-                : "运行环境已就绪：";
+                ? Tr.ReadyOutOfTheBoxPrefix
+                : Tr.RuntimeReadyPrefix;
         }
         else
         {
-            prefix = "需要运行环境初始化：";
+            prefix = Tr.RuntimeSetupNeededPrefix;
         }
 
         RuntimeEnginesSummaryText = parts.Count > 0
             ? prefix + string.Join(" · ", parts)
-            : (ready ? "运行环境已就绪" : "需要运行环境初始化");
+            : (ready ? Tr.RuntimeReady : Tr.RuntimeSetupNeeded);
     }
 
     public void ApplyQueueSnapshot(QueueSnapshotDto snapshot)
@@ -558,7 +574,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
             ActiveDetailText = string.Join(" · ", new[]
             {
                 GatewayFormatters.EndpointLabel(active.Endpoint),
-                active.Stream ? "流式" : "非流式",
+                active.Stream ? Tr.Streaming : Tr.NonStreaming,
                 GatewayFormatters.BackendLabel(active.Backend),
                 AttemptText(active.Attempt, active.Round),
             }.Where(static part => !string.IsNullOrEmpty(part) && part != "—"));
@@ -590,7 +606,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
                 GatewayFormatters.EndpointLabel(q.Endpoint),
                 GatewayFormatters.ModelId(q.Model),
                 q.Stream,
-                $"已等待 {FormatMilliseconds(q.WaitMs)}"));
+                Tr.WaitedFor(FormatMilliseconds(q.WaitMs))));
         }
 
         HasWaitingRequests = WaitingRequests.Count > 0;
@@ -708,7 +724,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     private void ApplyProgress(long elapsedMs, long? firstTokenMs, long tokens)
     {
         ActiveElapsedText = FormatMilliseconds(elapsedMs);
-        ActiveTtftText = firstTokenMs is long ttft ? FormatMilliseconds(ttft) : "等待首字";
+        ActiveTtftText = firstTokenMs is long ttft ? FormatMilliseconds(ttft) : Tr.WaitingForFirstToken;
         ActiveTokensText = GatewayFormatters.FormatNumber(tokens);
     }
 
@@ -743,7 +759,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     private static string AttemptText(int attempt, int round) =>
         attempt <= 1 && round <= 1
             ? string.Empty
-            : round > 1 ? $"第 {attempt} 次尝试 · 第 {round} 轮" : $"第 {attempt} 次尝试";
+            : round > 1 ? Tr.AttemptAndRound(attempt, round) : Tr.AttemptNumber(attempt);
 
     private static string FormatTps(double tps) =>
         tps > 0 ? tps.ToString("0.0", CultureInfo.InvariantCulture) : "—";
@@ -752,7 +768,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         ms < 1000
             ? $"{ms.ToString(CultureInfo.InvariantCulture)} ms"
             : ms < 60_000
-                ? $"{(ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)} 秒"
+                ? Tr.SecondsValue((ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture))
                 : GatewayFormatters.FormatDuration(ms / 1000);
 
     private static string ReadString(JsonElement data, string name) =>
@@ -777,7 +793,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         }
 
         AcpSessionClient session = GetConnectedSession()
-            ?? throw new InvalidOperationException("当前未连接网关。");
+            ?? throw new InvalidOperationException(Tr.CurrentlyNotConnected);
 
         QueueCancelResponse res = await session.CancelQueueRequestAsync(requestId).ConfigureAwait(false);
         QueueSnapshotDto updated = await session.GetQueueSnapshotAsync().ConfigureAwait(false);
@@ -785,53 +801,53 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
 
         if (!res.Cancelled)
         {
-            Context.Notifications.Notify(NotificationSeverity.Warning, "取消请求", $"请求 {requestId} 状态：{res.State}");
+            Context.Notifications.Notify(NotificationSeverity.Warning, Tr.CancelRequest, Tr.RequestState(requestId, res.State));
         }
-    }, "已发送取消请求");
+    }, Tr.CancellationSent);
 
     [RelayCommand]
     public Task DrainWaitingQueueAsync() => RunSafelyAsync(async () =>
     {
         AcpSessionClient session = GetConnectedSession()
-            ?? throw new InvalidOperationException("当前未连接网关。");
+            ?? throw new InvalidOperationException(Tr.CurrentlyNotConnected);
 
         QueueDrainResponse res = await session.DrainQueueAsync(includeActive: false).ConfigureAwait(false);
         QueueSnapshotDto updated = await session.GetQueueSnapshotAsync().ConfigureAwait(false);
         Context.Dispatcher.Post(() => ApplyQueueSnapshot(updated));
-        Context.Notifications.Notify(NotificationSeverity.Info, "已清空等待队列", $"已取消 {res.CancelledQueued} 条排队请求。");
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.WaitingQueueCleared, Tr.QueuedRequestsCancelled(res.CancelledQueued));
     });
 
     [RelayCommand]
     public Task ProbeAllAccountsAsync() => RunActionAsync(
         "probe",
         static session => session.ProbeAccountsAsync(),
-        "已开始探测全部账号",
-        "后端会逐个启动浏览器确认账号身份，可能需要数分钟，结果见“账号”页。");
+        Tr.ProbeAllStarted,
+        Tr.ProbeAllStartedDetail);
 
     [RelayCommand]
     public Task RotateNextAsync() => RunActionAsync(
         "rotate",
         static session => session.RotateNextAsync(),
-        "已切换到下一个可用账号");
+        Tr.SwitchedToNextAccount);
 
     [RelayCommand]
     public Task RefreshModelsAsync() => RunActionAsync(
         "models",
         static session => session.DiscoverModelsAsync(),
-        "已开始刷新模型列表",
-        "完成后“模型”页会自动更新。");
+        Tr.ModelRefreshStarted,
+        Tr.ModelRefreshStartedDetail);
 
     [RelayCommand]
     public Task ReloadConfigAsync() => RunActionAsync(
         "reload",
         static session => session.ReloadConfigAsync(),
-        "配置已重新加载");
+        Tr.ConfigReloadedNow);
 
     private Task RunActionAsync(string name, Func<AcpSessionClient, Task> action, string successTitle, string? successDetail = null) =>
         RunSafelyAsync(async () =>
         {
             AcpSessionClient session = GetConnectedSession()
-                ?? throw new InvalidOperationException("当前未连接网关。");
+                ?? throw new InvalidOperationException(Tr.CurrentlyNotConnected);
             Context.Dispatcher.Post(() => RunningAction = name);
             try
             {
@@ -850,7 +866,7 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
     {
         if (Context.LocalGatewayHost is not { IsSupported: true } host)
         {
-            throw new PlatformNotSupportedException("当前平台不支持本机网关初始化。");
+            throw new PlatformNotSupportedException(Tr.LocalSetupUnsupported);
         }
 
         IsSetupRunning = true;
@@ -871,5 +887,5 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         {
             IsSetupRunning = false;
         }
-    }, "本机运行环境准备完成");
+    }, Tr.LocalRuntimeReady);
 }

@@ -641,9 +641,11 @@ public sealed class ShellTests
     }
 
     /// <summary>A page with one drill-in level, standing in for account details.</summary>
-    internal sealed class DrillInPage(UiAppContext context) : ModuleViewModelBase(context, NavigationModule.Accounts, "账号")
+    internal sealed class DrillInPage(UiAppContext context) : ModuleViewModelBase(context, NavigationModule.Accounts)
     {
         private bool _isInSubPage;
+
+        public override string Title => "Drill-in";
 
         public bool IsInSubPage
         {

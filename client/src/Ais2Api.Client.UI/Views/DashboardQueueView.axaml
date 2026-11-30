@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              xmlns:svc="using:Ais2Api.Client.UI.Services"
              xmlns:c="using:Ais2Api.Client.UI.Controls"
@@ -83,56 +84,56 @@
 
   <ScrollViewer>
     <StackPanel Classes="page">
-      <c:PageHeader Title="概览">
+      <c:PageHeader Title="{x:Static l:Tr.DashboardTitle}">
         <Button Command="{Binding RefreshCommand}">
           <StackPanel Orientation="Horizontal" Spacing="8">
             <c:FluentIcon Icon="arrow_clockwise" />
-            <TextBlock Text="刷新" />
+            <TextBlock Text="{x:Static l:Tr.Refresh}" />
           </StackPanel>
         </Button>
       </c:PageHeader>
 
       <StackPanel Spacing="12">
         <c:InfoBar Severity="Error"
-                   Title="加载失败"
+                   Title="{x:Static l:Tr.LoadFailed}"
                    Message="{Binding ErrorMessage}"
                    IsClosable="False"
                    IsVisible="{Binding HasError}" />
         <c:InfoBar Severity="Warning"
-                   Title="服务尚未就绪"
+                   Title="{x:Static l:Tr.ServiceNotReady}"
                    Message="{Binding ReadinessText}"
                    IsClosable="False"
                    IsVisible="{Binding IsNotReady}" />
         <c:InfoBar Severity="Warning"
-                   Title="日志写入积压"
+                   Title="{x:Static l:Tr.LogBacklog}"
                    Message="{Binding LoggingBacklogText}"
                    IsClosable="False"
                    IsVisible="{Binding IsLoggingBacklogged}" />
 
         <c:CardGrid Classes="kpis">
-          <c:StatTile Label="服务状态"
+          <c:StatTile Label="{x:Static l:Tr.ServiceStatus}"
                       Icon="pulse"
                       Value="{Binding ServiceStateText}"
                       Caption="{Binding ServiceCaption}"
                       StatusText="{Binding ServiceBadgeText}"
                       StatusTone="{Binding ServiceBadgeTone}"
                       StatusIcon="{Binding ServiceBadgeIcon}" />
-          <c:StatTile Label="可用账号"
+          <c:StatTile Label="{x:Static l:Tr.AvailableAccounts}"
                       Icon="people"
                       Value="{Binding AccountsValueText}"
                       Caption="{Binding AccountsCaption}" />
-          <c:StatTile Label="排队 · 连接"
+          <c:StatTile Label="{x:Static l:Tr.QueuedAndConnections}"
                       Icon="timer"
                       Value="{Binding QueueValueText}"
-                      Caption="生成队列与活动 HTTP 连接" />
-          <c:StatTile Label="累计请求"
+                      Caption="{x:Static l:Tr.QueuedAndConnectionsCaption}" />
+          <c:StatTile Label="{x:Static l:Tr.TotalRequestsKpi}"
                       Icon="data_bar_vertical"
                       Value="{Binding RequestsValueText}"
                       Caption="{Binding RequestsCaption}" />
-          <c:StatTile Label="累计 Tokens"
+          <c:StatTile Label="{x:Static l:Tr.TotalTokensKpi}"
                       Icon="sparkle"
                       Value="{Binding TokensValueText}"
-                      Caption="上游返回的用量元数据" />
+                      Caption="{x:Static l:Tr.TotalTokensCaption}" />
         </c:CardGrid>
 
         <!-- Live request: pushed by request.live; the trend is the speed between pushes. -->
@@ -141,8 +142,8 @@
             <Grid Classes="card-header" ColumnDefinitions="Auto,*,Auto">
               <c:FluentIcon Icon="live" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="实时请求" />
-                <c:StatusBadge Tone="Success" Text="生成中" IsVisible="{Binding HasActiveRequest}" />
+                <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.LiveRequest}" />
+                <c:StatusBadge Tone="Success" Text="{x:Static l:Tr.Generating}" IsVisible="{Binding HasActiveRequest}" />
               </StackPanel>
               <Button Grid.Column="2"
                       Classes="subtle"
@@ -150,14 +151,14 @@
                       IsVisible="{Binding HasActiveRequest}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <c:FluentIcon Icon="dismiss" />
-                  <TextBlock Text="取消请求" />
+                  <TextBlock Text="{x:Static l:Tr.CancelRequest}" />
                 </StackPanel>
               </Button>
             </Grid>
 
             <TextBlock Classes="secondary"
                        TextWrapping="Wrap"
-                       Text="没有进行中的请求，新请求会实时显示在这里。"
+                       Text="{x:Static l:Tr.NoActiveRequest}"
                        IsVisible="{Binding !HasActiveRequest}" />
 
             <StackPanel Spacing="12" IsVisible="{Binding HasActiveRequest}">
@@ -174,33 +175,33 @@
               </StackPanel>
               <WrapPanel ItemSpacing="32" LineSpacing="12">
                 <StackPanel Classes="metric">
-                  <TextBlock Classes="caption secondary" Text="耗时" />
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.Elapsed}" />
                   <TextBlock Classes="value" Text="{Binding ActiveElapsedText}" />
                 </StackPanel>
                 <StackPanel Classes="metric">
-                  <TextBlock Classes="caption secondary" Text="首字" />
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.FirstToken}" />
                   <TextBlock Classes="value" Text="{Binding ActiveTtftText}" />
                 </StackPanel>
                 <StackPanel Classes="metric">
-                  <TextBlock Classes="caption secondary" Text="速度（tok/s）" />
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.SpeedTps}" />
                   <TextBlock Classes="value" Text="{Binding ActiveTpsText}" />
                 </StackPanel>
                 <StackPanel Classes="metric">
-                  <TextBlock Classes="caption secondary" Text="已生成 Tokens" />
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.TokensGenerated}" />
                   <TextBlock Classes="value" Text="{Binding ActiveTokensText}" />
                 </StackPanel>
               </WrapPanel>
               <c:Sparkline Height="40"
                            Values="{Binding TokensPerSecondSamples}"
                            IsVisible="{Binding HasTokensPerSecondTrend}"
-                           AutomationProperties.Name="生成速度趋势" />
+                           AutomationProperties.Name="{x:Static l:Tr.SpeedTrend}" />
             </StackPanel>
 
             <Border Classes="divider" Margin="0" />
 
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
               <TextBlock Classes="body-strong" VerticalAlignment="Center">
-                <Run Text="等待队列（" /><Run Text="{Binding WaitingRequests.Count}" /><Run Text="）" />
+                <Run Text="{x:Static l:Tr.WaitingQueueOpen}" /><Run Text="{Binding WaitingRequests.Count}" /><Run Text="{x:Static l:Tr.ParenClose}" />
               </TextBlock>
               <Button Grid.Column="1"
                       Classes="subtle"
@@ -208,12 +209,12 @@
                       IsEnabled="{Binding HasWaitingRequests}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <c:FluentIcon Icon="eraser" />
-                  <TextBlock Text="清空队列" />
+                  <TextBlock Text="{x:Static l:Tr.ClearQueue}" />
                 </StackPanel>
               </Button>
             </Grid>
             <TextBlock Classes="caption secondary"
-                       Text="没有排队的请求。"
+                       Text="{x:Static l:Tr.NoQueuedRequests}"
                        IsVisible="{Binding !HasWaitingRequests}" />
             <ItemsControl ItemsSource="{Binding WaitingRequests}" IsVisible="{Binding HasWaitingRequests}">
               <ItemsControl.ItemTemplate>
@@ -234,8 +235,8 @@
                                  Text="{Binding WaitDisplay}" />
                       <Button Grid.Column="2"
                               Classes="subtle icon"
-                              ToolTip.Tip="取消此请求"
-                              AutomationProperties.Name="取消此请求"
+                              ToolTip.Tip="{x:Static l:Tr.CancelThisRequest}"
+                              AutomationProperties.Name="{x:Static l:Tr.CancelThisRequest}"
                               Command="{Binding $parent[UserControl].((vm:DashboardQueueViewModel)DataContext).CancelRequestCommand}"
                               CommandParameter="{Binding RequestId}">
                         <c:FluentIcon Icon="dismiss" />
@@ -257,15 +258,15 @@
             <StackPanel Spacing="12">
               <Grid Classes="card-header" ColumnDefinitions="Auto,*,Auto">
                 <c:FluentIcon Icon="people" />
-                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="账号调度" />
+                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.AccountRouting}" />
                 <Button Grid.Column="2"
                         Classes="link"
-                        Content="管理账号"
+                        Content="{x:Static l:Tr.ManageAccounts}"
                         Command="{Binding RequestNavigationCommand}"
                         CommandParameter="{x:Static svc:NavigationModule.Accounts}" />
               </Grid>
               <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="24" RowSpacing="10">
-                <TextBlock Classes="secondary" Text="首选账号" />
+                <TextBlock Classes="secondary" Text="{x:Static l:Tr.PreferredAccount}" />
                 <DockPanel Grid.Column="1">
                   <c:FluentIcon Classes="star"
                                 Margin="0,0,6,0"
@@ -274,9 +275,9 @@
                                 IsVisible="{Binding HasPreferredAccount}" />
                   <TextBlock Classes="truncate" Text="{Binding PreferredAccountText}" />
                 </DockPanel>
-                <TextBlock Grid.Row="1" Classes="secondary" Text="下一个候选" />
+                <TextBlock Grid.Row="1" Classes="secondary" Text="{x:Static l:Tr.NextCandidate}" />
                 <TextBlock Grid.Row="1" Grid.Column="1" Classes="truncate" Text="{Binding NextAccountText}" />
-                <TextBlock Grid.Row="2" Classes="secondary" Text="正在生成" />
+                <TextBlock Grid.Row="2" Classes="secondary" Text="{x:Static l:Tr.GeneratingNow}" />
                 <DockPanel Grid.Row="2" Grid.Column="1">
                   <Ellipse Classes="dot success" Margin="0,0,8,0" IsVisible="{Binding IsGenerating}" />
                   <TextBlock Classes="truncate"
@@ -286,7 +287,7 @@
               </Grid>
               <TextBlock Classes="caption tertiary"
                          TextWrapping="Wrap"
-                         Text="首选账号与实际生成账号是不同概念；就绪仅表示本地前提满足，不代表 Google 生成已验证。" />
+                         Text="{x:Static l:Tr.RoutingNote}" />
             </StackPanel>
           </Border>
 
@@ -294,7 +295,7 @@
             <StackPanel Spacing="4">
               <Grid Classes="card-header" Margin="0,0,0,4" ColumnDefinitions="Auto,*">
                 <c:FluentIcon Icon="options" />
-                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="快捷操作" />
+                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.QuickActions}" />
               </Grid>
               <Button Classes="subtle action-row" Command="{Binding ProbeAllAccountsCommand}" IsEnabled="{Binding CanStartProbe}">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -303,8 +304,8 @@
                     <c:ProgressRing IsActive="{Binding IsProbing}" IsVisible="{Binding IsProbing}" />
                   </Panel>
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Classes="truncate" Text="探测全部账号" />
-                    <TextBlock Classes="caption secondary truncate" Text="启动浏览器检查每个账号的登录状态" />
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.ProbeAllAccounts}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{x:Static l:Tr.ProbeAllAccountsHint}" />
                   </StackPanel>
                   <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
@@ -316,8 +317,8 @@
                     <c:ProgressRing IsActive="{Binding IsRotating}" IsVisible="{Binding IsRotating}" />
                   </Panel>
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Classes="truncate" Text="切换到下一个账号" />
-                    <TextBlock Classes="caption secondary truncate" Text="让下一个候选账号接手生成" />
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.SwitchToNextAccount}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{x:Static l:Tr.SwitchToNextAccountHint}" />
                   </StackPanel>
                   <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
@@ -329,7 +330,7 @@
                     <c:ProgressRing IsActive="{Binding IsRefreshingModels}" IsVisible="{Binding IsRefreshingModels}" />
                   </Panel>
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Classes="truncate" Text="刷新模型列表" />
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.RefreshModelList}" />
                     <TextBlock Classes="caption secondary truncate" Text="{Binding ModelCountCaption}" />
                   </StackPanel>
                   <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
@@ -342,8 +343,8 @@
                     <c:ProgressRing IsActive="{Binding IsReloading}" IsVisible="{Binding IsReloading}" />
                   </Panel>
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Classes="truncate" Text="重新加载配置文件" />
-                    <TextBlock Classes="caption secondary truncate" Text="重新读取配置，无需重启服务" />
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.ReloadConfigFile}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{x:Static l:Tr.ReloadConfigFileHint}" />
                   </StackPanel>
                   <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
@@ -356,8 +357,8 @@
           <StackPanel>
             <Grid Classes="card-header" Margin="16,16,16,8" ColumnDefinitions="Auto,*,Auto">
               <c:FluentIcon Icon="shield" />
-              <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="账号健康" />
-              <TextBlock Grid.Column="2" Classes="caption secondary" VerticalAlignment="Center" Text="成功率按全部模型合计" />
+              <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.AccountHealthTitle}" />
+              <TextBlock Grid.Column="2" Classes="caption secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.SuccessRateAllModels}" />
             </Grid>
             <StackPanel Margin="16,0,16,16" Spacing="8" IsVisible="{Binding !HasLoaded}">
               <Border Classes="skeleton" Height="40" />
@@ -365,9 +366,9 @@
               <Border Classes="skeleton" Height="40" />
             </StackPanel>
             <StackPanel Margin="16,0,16,16" Orientation="Horizontal" Spacing="4" IsVisible="{Binding ShowNoAccounts}">
-              <TextBlock Classes="secondary" VerticalAlignment="Center" Text="尚未导入账号。" />
+              <TextBlock Classes="secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.NoAccountsYet}" />
               <Button Classes="link"
-                      Content="去导入"
+                      Content="{x:Static l:Tr.GoImport}"
                       Command="{Binding RequestNavigationCommand}"
                       CommandParameter="{x:Static svc:NavigationModule.Accounts}" />
             </StackPanel>
@@ -393,7 +394,7 @@
                                         Icon="star"
                                         IsFilled="True"
                                         IsVisible="{Binding IsPreferred}"
-                                        ToolTip.Tip="首选账号" />
+                                        ToolTip.Tip="{x:Static l:Tr.PreferredAccount}" />
                         </c:ShrinkFirstPanel>
                         <TextBlock Classes="caption secondary truncate" Text="{Binding Caption}" />
                       </StackPanel>
@@ -431,15 +432,15 @@
         </Border>
 
         <c:SettingsExpander Icon="arrow_download"
-                            Header="本机初始化"
+                            Header="{x:Static l:Tr.LocalSetup}"
                             Description="{Binding RuntimeEnginesSummaryText}"
                             IsVisible="{Binding HasLocalGatewayHost}"
                             IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
-          <c:SettingsCard Header="Firefox 后端" Description="{Binding SelectedSetupBackend.Hint}">
+          <c:SettingsCard Header="{x:Static l:Tr.FirefoxBackend}" Description="{Binding SelectedSetupBackend.Hint}">
             <ComboBox MinWidth="200"
                       ItemsSource="{Binding SetupBackendChoices}"
                       SelectedItem="{Binding SelectedSetupBackend}"
-                      AutomationProperties.Name="Firefox 后端">
+                      AutomationProperties.Name="{x:Static l:Tr.FirefoxBackend}">
               <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:BackendChoice">
                   <TextBlock Text="{Binding Label}" />
@@ -447,17 +448,17 @@
               </ComboBox.ItemTemplate>
             </ComboBox>
           </c:SettingsCard>
-          <c:SettingsCard Header="准备运行环境"
-                          Description="为本机网关下载或更新浏览器运行环境（ais2api setup）。“自动”按当前配置准备所需组件。">
+          <c:SettingsCard Header="{x:Static l:Tr.PrepareRuntime}"
+                          Description="{x:Static l:Tr.PrepareRuntimeHint}">
             <Button Classes="accent" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <c:ProgressRing IsActive="{Binding IsSetupRunning}" IsVisible="{Binding IsSetupRunning}" />
                 <c:FluentIcon Icon="arrow_download" IsVisible="{Binding !IsSetupRunning}" />
-                <TextBlock Text="准备" />
+                <TextBlock Text="{x:Static l:Tr.Prepare}" />
               </StackPanel>
             </Button>
           </c:SettingsCard>
-          <c:SettingsCard Header="输出" IsStacked="True" IsVisible="{Binding HasSetupProgress}">
+          <c:SettingsCard Header="{x:Static l:Tr.Output}" IsStacked="True" IsVisible="{Binding HasSetupProgress}">
             <Border Classes="code-block" MaxHeight="220">
               <ScrollViewer>
                 <ItemsControl ItemsSource="{Binding SetupProgressLines}">

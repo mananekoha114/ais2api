@@ -52,13 +52,13 @@ internal sealed class FakeDialogService : IDialogService
         return Task.FromResult(ConfirmResult ? new DialogResult(DialogButton.Primary) : DialogResult.None);
     }
 
-    public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消")
+    public Task<bool> ConfirmAsync(string title, string message, string? confirmText = null, string? cancelText = null)
     {
         ConfirmTitles.Add(title);
         return Task.FromResult(ConfirmResult);
     }
 
-    public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string confirmText = "确定") =>
+    public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string? confirmText = null) =>
         Task.FromResult(PromptResult);
 
     public Task ShowInfoAsync(string title, string message)
@@ -466,11 +466,13 @@ internal static class TestContextFactory
 {
     /// <param name="time">Clock for the shell's polling and the notification timers; the system clock by default.</param>
     /// <param name="dialogs">Replaces the <see cref="FakeDialogService"/> in the context, for example with the real overlay router.</param>
+    /// <param name="dispatcher">Replaces the inline <see cref="SyncUiDispatcher"/>, for example with the Avalonia dispatcher when views stay attached while data loads.</param>
     public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, InMemoryThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
         Func<GatewayProfile, string?, IAcpTransport> transportFactory,
         bool isMacOs = false,
         TimeProvider? time = null,
-        IDialogService? dialogs = null)
+        IDialogService? dialogs = null,
+        IUiDispatcher? dispatcher = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
@@ -491,7 +493,7 @@ internal static class TestContextFactory
             Files = files,
             Theme = theme,
             Notifications = new InlineNotificationService(time),
-            Dispatcher = new SyncUiDispatcher(),
+            Dispatcher = dispatcher ?? new SyncUiDispatcher(),
             LocalGatewayHost = isMacOs ? null : host,
             Time = time ?? TimeProvider.System,
         };

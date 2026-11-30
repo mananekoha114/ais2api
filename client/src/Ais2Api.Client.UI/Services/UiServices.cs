@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.ComponentModel;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
@@ -150,11 +151,11 @@ public sealed record DialogPrompt(string Placeholder = "", bool IsSecret = false
 /// </summary>
 public sealed record DialogRequest(string Title, string Message)
 {
-    public string PrimaryText { get; init; } = "确定";
+    public string PrimaryText { get; init; } = Tr.Ok;
 
     public string? SecondaryText { get; init; }
 
-    public string? CloseText { get; init; } = "取消";
+    public string? CloseText { get; init; } = Tr.Cancel;
 
     /// <summary>Styles the primary button as destructive (WebUI .btn.danger).</summary>
     public bool IsDanger { get; init; }
@@ -177,18 +178,20 @@ public interface IDialogService
 {
     Task<DialogResult> ShowAsync(DialogRequest request);
 
+    /// <summary>Asks a yes or no question; the buttons default to Confirm and Cancel.</summary>
     Task<bool> ConfirmAsync(
         string title,
         string message,
-        string confirmText = "确认",
-        string cancelText = "取消");
+        string? confirmText = null,
+        string? cancelText = null);
 
+    /// <summary>Asks for a text; the primary button defaults to OK.</summary>
     Task<string?> PromptAsync(
         string title,
         string message,
         string placeholder = "",
         bool isSecret = false,
-        string confirmText = "确定");
+        string? confirmText = null);
 
     Task ShowInfoAsync(string title, string message);
 }
@@ -505,13 +508,13 @@ public sealed class AvaloniaDialogService : IDialogService
     public async Task<bool> ConfirmAsync(
         string title,
         string message,
-        string confirmText = "确认",
-        string cancelText = "取消")
+        string? confirmText = null,
+        string? cancelText = null)
     {
         DialogResult result = await ShowAsync(new DialogRequest(title, message)
         {
-            PrimaryText = confirmText,
-            CloseText = cancelText,
+            PrimaryText = confirmText ?? Tr.Confirm,
+            CloseText = cancelText ?? Tr.Cancel,
         }).ConfigureAwait(false);
         return result.Button == DialogButton.Primary;
     }
@@ -521,18 +524,18 @@ public sealed class AvaloniaDialogService : IDialogService
         string message,
         string placeholder = "",
         bool isSecret = false,
-        string confirmText = "确定")
+        string? confirmText = null)
     {
         DialogResult result = await ShowAsync(new DialogRequest(title, message)
         {
-            PrimaryText = confirmText,
+            PrimaryText = confirmText ?? Tr.Ok,
             Prompt = new DialogPrompt(placeholder, isSecret),
         }).ConfigureAwait(false);
         return result.Button == DialogButton.Primary ? result.InputText ?? string.Empty : null;
     }
 
     public Task ShowInfoAsync(string title, string message) =>
-        ShowAsync(new DialogRequest(title, message) { PrimaryText = "关闭", CloseText = null });
+        ShowAsync(new DialogRequest(title, message) { PrimaryText = Tr.Close, CloseText = null });
 
     private IShellModalHost? ResolveModalHost()
     {

@@ -24,7 +24,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Reuse the in-memory ACP server and platform fakes from the UI test harness. -->
+    <!-- Reuse the in-memory ACP server, platform fakes and demo gateway from the UI test harness. -->
     <Compile Include="..\..\tests\Ais2Api.Client.UI.Tests\TestUiHarness.cs" Link="Shared\TestUiHarness.cs" />
+    <Compile Include="..\..\tests\Ais2Api.Client.UI.Tests\SyntheticGateway.cs" Link="Shared\SyntheticGateway.cs" />
   </ItemGroup>
 </Project>

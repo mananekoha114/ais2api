@@ -383,7 +383,7 @@ public static class GatewayFormatters
         bool english = Locale.IsEnglish;
         (double Divisor, string Suffix)[] tiers = english
             ? [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")]
-            : [(1e12, "万亿"), (1e8, "亿"), (1e4, "万")];
+            : [(1e12, "万亿"), (1e8, "亿"), (1e4, "万")]; // i18n-ok: Chinese-only units
         double rollover = english ? 1000.0 : 10000.0;
 
         int idx = 0;
@@ -752,8 +752,8 @@ public static class GatewayFormatters
         long whole = tenths / 10;
         long frac = tenths % 10;
         return frac == 0
-            ? $"{FormatNumber(whole)} 万"
-            : $"{FormatNumber(whole)}.{frac.ToString(CultureInfo.InvariantCulture)} 万";
+            ? $"{FormatNumber(whole)} 万" // i18n-ok: Chinese-only unit
+            : $"{FormatNumber(whole)}.{frac.ToString(CultureInfo.InvariantCulture)} 万"; // i18n-ok: Chinese-only unit
     }
 
     public static string QuotaRequestsCell(long used, long? limit) =>

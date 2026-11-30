@@ -342,8 +342,8 @@
                     Classes="subtle icon"
                     Margin="12,0,0,0"
                     VerticalAlignment="Top"
-                    ToolTip.Tip="关闭"
-                    AutomationProperties.Name="关闭"
+                    ToolTip.Tip="{DynamicResource Ais.Str.Close}"
+                    AutomationProperties.Name="{DynamicResource Ais.Str.Close}"
                     IsVisible="{TemplateBinding IsClosable}">
               <c:FluentIcon Icon="dismiss" />
             </Button>

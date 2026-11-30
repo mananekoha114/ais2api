@@ -9,6 +9,7 @@ using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -35,9 +36,11 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
     private readonly List<ModelRowViewModel> _allModels = [];
 
     public ModelsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Models, "模型目录")
+        : base(context, NavigationModule.Models)
     {
     }
+
+    public override string Title => Tr.ModelsTitle;
 
     public ObservableCollection<ModelRowViewModel> Models { get; } = [];
     public ObservableCollection<ModelAliasRowViewModel> Aliases { get; } = [];
@@ -112,7 +115,7 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
                 m.SupportedGenerationMethods is { Count: > 0 } ? string.Join(", ", m.SupportedGenerationMethods) : "—"));
         }
 
-        CatalogSourceText = $"来源：{catalog.Source} · 共 {GatewayFormatters.FormatNumber(_allModels.Count)} 个模型 · 更新于 {GatewayFormatters.FormatTimestamp(catalog.SavedAt)}";
+        CatalogSourceText = Tr.CatalogSource(catalog.Source, _allModels.Count, GatewayFormatters.FormatTimestamp(catalog.SavedAt));
         ApplyFilter();
     }
 
@@ -142,19 +145,19 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
         }
 
         await Context.SystemIntegration.CopyTextAsync(modelId).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Info, "已复制模型 ID", modelId);
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.ModelIdCopied, modelId);
     }
 
     [RelayCommand]
     public Task DiscoverModelsAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         OperationDto op = await session.DiscoverModelsAsync().ConfigureAwait(false);
         ActiveDiscoveryOperationId = op.OperationId;
         IsDiscovering = op.Status == "queued";
         DiscoveryStatusText = op.Status == "queued"
-            ? $"实时发现已启动（任务 {op.OperationId}，等待 ACP 事件推送…）"
-            : $"任务状态：{op.Status}";
+            ? Tr.DiscoveryStarted(op.OperationId)
+            : Tr.DiscoveryOperationStatus(op.Status);
 
         if (op.Status == "done")
         {
@@ -193,20 +196,20 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
             if (status == "done")
             {
                 IsDiscovering = false;
-                DiscoveryStatusText = "实时模型发现已完成，正在刷新目录…";
+                DiscoveryStatusText = Tr.DiscoveryDone;
                 ActiveDiscoveryOperationId = string.Empty;
                 _ = RefreshAsync();
             }
             else if (status == "failed")
             {
                 IsDiscovering = false;
-                string err = data.TryGetProperty("error", out JsonElement errEl) ? errEl.GetRawText() : "发现失败";
-                DiscoveryStatusText = $"模型发现失败：{err}";
+                string err = data.TryGetProperty("error", out JsonElement errEl) ? errEl.GetRawText() : Tr.DiscoveryFailedFallback;
+                DiscoveryStatusText = Tr.DiscoveryFailed(err);
                 ActiveDiscoveryOperationId = string.Empty;
             }
             else if (!string.IsNullOrEmpty(status))
             {
-                DiscoveryStatusText = $"发现进度：{status}";
+                DiscoveryStatusText = Tr.DiscoveryProgress(status);
             }
         });
     }

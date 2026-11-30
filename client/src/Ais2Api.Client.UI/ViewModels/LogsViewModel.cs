@@ -11,6 +11,7 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -73,10 +74,12 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
     private Task? _tailTask;
 
     public LogsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Logs, "实时日志")
+        : base(context, NavigationModule.Logs)
     {
         Sources.Add(new LogSourceDto { Id = "journal" });
     }
+
+    public override string Title => Tr.LogsTitle;
 
     public ObservableCollection<LogSourceDto> Sources { get; } = [];
     public ObservableCollection<LogLineViewModel> VisibleLines { get; } = [];
@@ -91,7 +94,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
     private bool _isStreaming;
 
     [ObservableProperty]
-    private string _lineCountSummary = "0 / 20,000 行";
+    private string _lineCountSummary = Tr.LogLineCount(0, 0);
 
     [ObservableProperty]
     private LogLineViewModel? _selectedLine;
@@ -154,7 +157,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
         AcpSessionClient? session = GetConnectedSession();
         if (session is null)
         {
-            ErrorMessage = "未连接网关。";
+            ErrorMessage = Tr.NotConnectedToGateway;
             return;
         }
 
@@ -221,7 +224,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
 
         byte[] bytes = Encoding.UTF8.GetBytes(sb.ToString());
         bool saved = await Context.Files.SaveBytesAsync(
-                "导出日志",
+                Tr.ExportLogs,
                 $"ais2api-{SelectedSourceId}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.{ext}",
                 ext,
                 bytes)
@@ -229,7 +232,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
 
         if (saved)
         {
-            Context.Notifications.Notify(NotificationSeverity.Success, "日志已导出", $"共导出 {VisibleLines.Count} 行。");
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.LogsExported, Tr.LogsExportedDetail(VisibleLines.Count));
         }
     });
 
@@ -355,8 +358,10 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
 
     private void UpdateLineCountSummary()
     {
-        LineCountSummary = $"{GatewayFormatters.FormatNumber(VisibleLines.Count)} / {GatewayFormatters.FormatNumber(_ring.Count)}（上限 20,000 行）";
+        LineCountSummary = Tr.LogLineCount(VisibleLines.Count, _ring.Count);
     }
+
+    protected override void OnLanguageChanged() => UpdateLineCountSummary();
 
     private static LogLineViewModel FormatJournalEntry(JournalEntryDto entry)
     {

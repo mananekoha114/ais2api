@@ -1,11 +1,12 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              x:Class="Ais2Api.Client.UI.Views.WorkspaceConnectView"
              x:DataType="vm:WorkspaceConnectViewModel">
   <ScrollViewer>
     <StackPanel Classes="page" Spacing="16">
-      <TextBlock Text="工作区与多网关连接" FontSize="20" FontWeight="SemiBold" />
+      <TextBlock Text="{x:Static l:Tr.WorkspaceHeading}" FontSize="20" FontWeight="SemiBold" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
       <!-- Local IPC passwordless attach (auto-hidden on macOS) -->
@@ -15,10 +16,10 @@
               CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
-          <TextBlock Text="本机托管网关（系统管道 / Unix 套接字免密直连）" FontWeight="SemiBold" />
-          <TextBox PlaceholderText="网关名称" Text="{Binding LocalProfileName}" />
-          <TextBox PlaceholderText="网关数据目录（包含 acp.endpoint.json）" Text="{Binding LocalDataDirInput}" />
-          <Button Content="一键免密连接本机网关"
+          <TextBlock Text="{x:Static l:Tr.LocalGatewaySection}" FontWeight="SemiBold" />
+          <TextBox PlaceholderText="{x:Static l:Tr.GatewayNamePlaceholder}" Text="{Binding LocalProfileName}" />
+          <TextBox PlaceholderText="{x:Static l:Tr.GatewayDataDirPlaceholder}" Text="{Binding LocalDataDirInput}" />
+          <Button Content="{x:Static l:Tr.ConnectLocalGateway}"
                   Command="{Binding AttachLocalIpcCommand}"
                   IsEnabled="{Binding !IsBusy}" />
         </StackPanel>
@@ -30,13 +31,13 @@
               CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
-          <TextBlock Text="远程 WSS 网关（/api/acp/v1 HMAC 挑战应答）" FontWeight="SemiBold" />
-          <TextBox PlaceholderText="远程档案名称" Text="{Binding RemoteProfileName}" />
+          <TextBlock Text="{x:Static l:Tr.RemoteGatewaySection}" FontWeight="SemiBold" />
+          <TextBox PlaceholderText="{x:Static l:Tr.RemoteProfileNamePlaceholder}" Text="{Binding RemoteProfileName}" />
           <TextBox PlaceholderText="wss://host:18451/api/acp/v1" Text="{Binding RemoteEndpointInput}" />
-          <TextBox PlaceholderText="管理密钥（admin_key）" PasswordChar="●" Text="{Binding RemoteAdminKeyInput}" />
-          <CheckBox Content="在系统凭据库中记住管理密钥（取消则仅本次会话有效）"
+          <TextBox PlaceholderText="{x:Static l:Tr.AdminKeyPlaceholder}" PasswordChar="●" Text="{Binding RemoteAdminKeyInput}" />
+          <CheckBox Content="{x:Static l:Tr.RememberAdminKey}"
                     IsChecked="{Binding RememberRemoteCredential}" />
-          <Button Content="添加并连接远程网关"
+          <Button Content="{x:Static l:Tr.AddAndConnectRemote}"
                   Command="{Binding AddAndConnectRemoteCommand}"
                   IsEnabled="{Binding !IsBusy}" />
         </StackPanel>
@@ -48,19 +49,19 @@
               CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
-          <TextBlock Text="已配置网关实例" FontWeight="SemiBold" />
+          <TextBlock Text="{x:Static l:Tr.ConfiguredGateways}" FontWeight="SemiBold" />
           <ListBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}" MinHeight="120">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:GatewayProfileItemViewModel">
                 <DockPanel LastChildFill="True" Margin="2,4">
                   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-                    <Button Content="连接"
+                    <Button Content="{x:Static l:Tr.Connect}"
                             Command="{Binding $parent[UserControl].((vm:WorkspaceConnectViewModel)DataContext).ConnectProfileCommand}"
                             CommandParameter="{Binding}" />
-                    <Button Content="断开"
+                    <Button Content="{x:Static l:Tr.Disconnect}"
                             Command="{Binding $parent[UserControl].((vm:WorkspaceConnectViewModel)DataContext).DisconnectProfileCommand}"
                             CommandParameter="{Binding}" />
-                    <Button Content="移除"
+                    <Button Content="{x:Static l:Tr.Remove}"
                             Command="{Binding $parent[UserControl].((vm:WorkspaceConnectViewModel)DataContext).RemoveProfileCommand}"
                             CommandParameter="{Binding}" />
                   </StackPanel>

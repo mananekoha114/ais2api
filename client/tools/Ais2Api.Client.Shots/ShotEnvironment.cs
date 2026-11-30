@@ -22,9 +22,9 @@ namespace Ais2Api.Client.Shots;
 /// </summary>
 internal static class ShotEnvironment
 {
-    public const string SyntheticAppDir = @"C:\ais2api";
-    public const string SyntheticDataDir = @"C:\ais2api\data";
-    public const string SyntheticConfigFile = @"C:\ais2api\config.json";
+    public const string SyntheticAppDir = SyntheticGateway.SyntheticAppDir;
+    public const string SyntheticDataDir = SyntheticGateway.SyntheticDataDir;
+    public const string SyntheticConfigFile = SyntheticGateway.SyntheticConfigFile;
 
     public static PlatformPaths SyntheticPaths { get; } = new()
     {

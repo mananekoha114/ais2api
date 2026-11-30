@@ -5,13 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections.ObjectModel;
-using System.Globalization;
 using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Validation;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Serialization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -29,9 +29,11 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
     private GatewayConfigDto? _loadedConfig;
 
     public ConfigViewModel(UiAppContext context)
-        : base(context, NavigationModule.Config, "服务配置")
+        : base(context, NavigationModule.Config)
     {
     }
+
+    public override string Title => Tr.ConfigTitle;
 
     public ObservableCollection<ConfigValidationIssue> ValidationIssues { get; } = [];
 
@@ -245,7 +247,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
         }
         catch (JsonException ex)
         {
-            ValidationIssues.Add(new ConfigValidationIssue("json", $"高级 JSON 字段格式错误：{ex.Message}"));
+            ValidationIssues.Add(new ConfigValidationIssue("json", Tr.AdvancedJsonInvalid(ex.Message)));
         }
 
         OnPropertyChanged(nameof(HasValidationIssues));
@@ -257,11 +259,10 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
     {
         if (!ValidateLocally())
         {
-            throw new InvalidOperationException(
-                string.Create(CultureInfo.InvariantCulture, $"配置存在 {ValidationIssues.Count} 项校验错误，请先修正。"));
+            throw new InvalidOperationException(Tr.ConfigValidationErrors(ValidationIssues.Count));
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         GatewayConfigDto draft = BuildDraftConfig();
 
         bool? confirmRemoteLockout = null;
@@ -271,10 +272,10 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
         if (draft.AdminHttpEnabled == false && isRemoteSession)
         {
             bool confirmed = await Context.Dialogs.ConfirmAsync(
-                    "确认关闭远程网页与管理端口",
-                    "当前通过远程连接管理此网关。将 admin_http_enabled 设为 false 后，WebUI、/api/admin/v1 及远程 /api/acp/v1 将立即关闭，后续只能在本机通过系统管道管理。确定继续吗？",
-                    "确认关闭",
-                    "取消")
+                    Tr.CloseRemoteAdminTitle,
+                    Tr.CloseRemoteAdminMessage,
+                    Tr.CloseRemoteAdminConfirm,
+                    Tr.Cancel)
                 .ConfigureAwait(false);
             if (!confirmed)
             {
@@ -295,9 +296,9 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
         });
 
         string detail = saved.RestartRequired
-            ? "部分网络或资源上限配置需重启服务后生效。"
-            : "配置已热生效，无需重启服务。";
-        Context.Notifications.Notify(NotificationSeverity.Success, "配置已保存", detail);
+            ? Tr.ConfigRestartRequired
+            : Tr.ConfigAppliedLive;
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.ConfigSaved, detail);
     });
 
     [RelayCommand]
@@ -313,17 +314,17 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
         {
             await host.RestartAsync().ConfigureAwait(false);
             RestartRequired = false;
-            Context.Notifications.Notify(NotificationSeverity.Success, "本机服务已重启", "所有新配置已生效。");
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalServiceRestarted, Tr.AllNewSettingsApplied);
         }
     });
 
     [RelayCommand]
     public Task ReloadAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.ReloadConfigAsync().ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "已重载配置文件");
+    }, Tr.ConfigReloaded);
 
     [RelayCommand]
     public Task OpenConfigDirectoryAsync() => RunSafelyAsync(async () =>

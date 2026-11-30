@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.UI.Localization;
 using Android;
 using Android.App;
 using Android.Content;
@@ -42,7 +43,7 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
         ValueTask.FromResult(false);
 
     public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
-        throw new PlatformNotSupportedException("Android 不支持桌面式随登录自启配置。");
+        throw new PlatformNotSupportedException(Tr.AndroidNoAutoStart);
 
     public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
     {
@@ -57,7 +58,7 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
             return ValueTask.CompletedTask;
         }
 
-        var channel = new NotificationChannel(AlertsChannelId, "客户端通知", NotificationImportance.Default);
+        var channel = new NotificationChannel(AlertsChannelId, Tr.AlertsChannelName, NotificationImportance.Default);
         nm.CreateNotificationChannel(channel);
 
         using var builder = new Notification.Builder(_context, AlertsChannelId)
@@ -72,7 +73,7 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
     }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) =>
-        throw new PlatformNotSupportedException("Android 应用私有目录无法直接通过外部文件管理器打开。");
+        throw new PlatformNotSupportedException(Tr.AndroidCannotOpenPrivateFolder);
 
     public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default)
     {

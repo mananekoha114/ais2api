@@ -10,6 +10,7 @@ using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -32,9 +33,11 @@ public sealed record BackendEventCounterRowViewModel(
 public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
 {
     public DiagnosticsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Diagnostics, "诊断与维护")
+        : base(context, NavigationModule.Diagnostics)
     {
     }
+
+    public override string Title => Tr.DiagnosticsTitle;
 
     public bool HasLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
 
@@ -49,7 +52,7 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
     [ObservableProperty] private string _eventsSinceText = "—";
     [ObservableProperty] private string _runtimeSourcesText = "—";
     [ObservableProperty] private bool _isCamoufoxBundled;
-    [ObservableProperty] private string _maintainCamoufoxButtonText = "维护 / 更新 Camoufox 运行时";
+    [ObservableProperty] private string _maintainCamoufoxButtonText = Tr.MaintainCamoufox;
     [ObservableProperty] private string _bundledRuntimeNoteText = string.Empty;
     [ObservableProperty] private bool _forceRecycle;
     [ObservableProperty] private string _doctorSummaryText = string.Empty;
@@ -77,14 +80,14 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         ProxyModeText = GatewayFormatters.ProxyModeLabel(b?.Proxy?.Mode);
         if (!string.IsNullOrEmpty(b?.Proxy?.RelayError))
         {
-            ProxyModeText += $"（错误：{b.Proxy.RelayError}）";
+            ProxyModeText += Tr.ErrorSuffix(b.Proxy.RelayError);
         }
 
         CookieRefreshText = GatewayFormatters.CookieRefreshLabel(b?.CookieRefresh);
         ModelDiscoveryText = GatewayFormatters.ModelDiscoveryLabel(b?.ModelDiscovery);
         EventsSinceText = summary.Events?.Since is > 0
-            ? $"统计起点：{GatewayFormatters.FormatTimestamp(summary.Events.Since)}"
-            : "统计起点：—";
+            ? Tr.EventsSince(GatewayFormatters.FormatTimestamp(summary.Events.Since))
+            : Tr.EventsSinceUnknown;
 
         ApplyRuntimeSources(summary.Runtime);
 
@@ -115,7 +118,7 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         {
             RuntimeSourcesText = "—";
             IsCamoufoxBundled = false;
-            MaintainCamoufoxButtonText = "维护 / 更新 Camoufox 运行时";
+            MaintainCamoufoxButtonText = Tr.MaintainCamoufox;
             BundledRuntimeNoteText = string.Empty;
             return;
         }
@@ -126,18 +129,18 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
             string smState;
             if (!sm.Available)
             {
-                smState = "未编入";
+                smState = Tr.SpiderMonkeyNotBuilt;
             }
             else if (string.Equals(sm.State, "ready", StringComparison.OrdinalIgnoreCase) || !sm.SetupNeeded)
             {
-                smState = "内置就绪";
+                smState = Tr.SpiderMonkeyReady;
             }
             else
             {
-                smState = sm.SetupNeeded ? "需准备 fpgen" : sm.State;
+                smState = sm.SetupNeeded ? Tr.SpiderMonkeyNeedsFpgen : sm.State;
             }
 
-            parts.Add($"SpiderMonkey：{smState}");
+            parts.Add(Tr.WithDetail("SpiderMonkey", smState));
         }
 
         string camSource = runtime.Camoufox?.Source ?? string.Empty;
@@ -147,33 +150,33 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
             string camLabel;
             if (string.Equals(camSource, "bundle", StringComparison.OrdinalIgnoreCase))
             {
-                camLabel = $"随包内置 (bundle){pinned}";
+                camLabel = Tr.RuntimeBundled + pinned;
             }
             else if (string.Equals(camSource, "setup", StringComparison.OrdinalIgnoreCase))
             {
-                camLabel = cam.SetupNeeded ? "setup（需更新）" : $"setup 安装{pinned}";
+                camLabel = cam.SetupNeeded ? Tr.RuntimeSetupNeedsUpdate : Tr.RuntimeSetupInstalled + pinned;
             }
             else if (string.Equals(camSource, "browser_executable", StringComparison.OrdinalIgnoreCase)
                      || string.Equals(camSource, "custom", StringComparison.OrdinalIgnoreCase))
             {
                 camLabel = string.Equals(cam.State, "installed", StringComparison.OrdinalIgnoreCase)
-                    ? $"自定义路径{pinned}"
-                    : "自定义路径（未找到）";
+                    ? Tr.RuntimeCustomPath + pinned
+                    : Tr.RuntimeCustomPathMissing;
             }
             else if (string.Equals(cam.State, "unpinned", StringComparison.OrdinalIgnoreCase))
             {
-                camLabel = "当前平台未固定";
+                camLabel = Tr.RuntimeUnpinned;
             }
             else if (string.IsNullOrWhiteSpace(camSource))
             {
-                camLabel = cam.SetupNeeded ? "未安装（需 setup）" : "未安装";
+                camLabel = cam.SetupNeeded ? Tr.RuntimeNotInstalledNeedsSetup : Tr.RuntimeNotInstalled;
             }
             else
             {
                 camLabel = $"{camSource}{pinned}";
             }
 
-            parts.Add($"Camoufox：{camLabel}");
+            parts.Add(Tr.WithDetail("Camoufox", camLabel));
         }
 
         if (runtime.FpgenModel is RuntimeFpgenDto fpgen)
@@ -182,23 +185,23 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
             string fpgenLabel;
             if (string.Equals(fpgen.Source, "embedded", StringComparison.OrdinalIgnoreCase))
             {
-                fpgenLabel = $"二进制内嵌 (embedded){tag}";
+                fpgenLabel = Tr.RuntimeEmbedded + tag;
             }
             else if (string.Equals(fpgen.Source, "setup", StringComparison.OrdinalIgnoreCase))
             {
                 fpgenLabel = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
-                    ? $"setup 安装{tag}"
-                    : "setup（未安装）";
+                    ? Tr.RuntimeSetupInstalled + tag
+                    : Tr.RuntimeSetupNotInstalled;
             }
             else
             {
                 fpgenLabel = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
                              && !string.IsNullOrWhiteSpace(fpgen.Source)
                     ? $"{fpgen.Source}{tag}"
-                    : "未安装";
+                    : Tr.RuntimeNotInstalled;
             }
 
-            parts.Add($"fpgen：{fpgenLabel}");
+            parts.Add(Tr.WithDetail("fpgen", fpgenLabel));
         }
 
         RuntimeSourcesText = parts.Count > 0 ? string.Join(" · ", parts) : "—";
@@ -206,13 +209,13 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         if (string.Equals(camSource, "bundle", StringComparison.OrdinalIgnoreCase))
         {
             IsCamoufoxBundled = true;
-            MaintainCamoufoxButtonText = "校验随包内置 Camoufox（免下载）";
-            BundledRuntimeNoteText = "当前运行随客户端一并打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端安装包统一更新，无需联网下载。";
+            MaintainCamoufoxButtonText = Tr.VerifyBundledCamoufox;
+            BundledRuntimeNoteText = Tr.BundledRuntimeNote;
         }
         else
         {
             IsCamoufoxBundled = false;
-            MaintainCamoufoxButtonText = "维护 / 更新 Camoufox 运行时";
+            MaintainCamoufoxButtonText = Tr.MaintainCamoufox;
             BundledRuntimeNoteText = string.Empty;
         }
     }
@@ -223,19 +226,19 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task RecycleBrowserAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         BrowserRecycleResponse res = await session.RecycleBrowserAsync(ForceRecycle).ConfigureAwait(false);
         if (res.Recycled)
         {
-            Context.Notifications.Notify(NotificationSeverity.Success, "已回收浏览器内存", "空闲适配器与浏览器资源已安全释放。");
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.BrowserMemoryFreed, Tr.BrowserMemoryFreedDetail);
         }
         else if (res.Busy)
         {
-            Context.Notifications.Notify(NotificationSeverity.Warning, "网关正在处理请求", "当前存在活跃生成请求，请等待完成或勾选强制回收。");
+            Context.Notifications.Notify(NotificationSeverity.Warning, Tr.GatewayBusy, Tr.GatewayBusyDetail);
         }
         else
         {
-            Context.Notifications.Notify(NotificationSeverity.Info, "无需回收", "当前没有运行中的浏览器适配器实例。");
+            Context.Notifications.Notify(NotificationSeverity.Info, Tr.NothingToRecycle, Tr.NothingToRecycleDetail);
         }
 
         await RefreshAsync().ConfigureAwait(false);
@@ -244,18 +247,18 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task ExportDiagnosticsAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         JsonElement bundle = await session.ExportDiagnosticsAsync().ConfigureAwait(false);
         byte[] bytes = Encoding.UTF8.GetBytes(bundle.GetRawText());
         bool saved = await Context.Files.SaveBytesAsync(
-                "导出脱敏诊断包",
+                Tr.ExportRedactedDiagnostics,
                 $"ais2api-diagnostics-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.json",
                 "json",
                 bytes)
             .ConfigureAwait(false);
         if (saved)
         {
-            Context.Notifications.Notify(NotificationSeverity.Success, "诊断包已导出", "已自动脱敏，不包含 Cookie 或敏感密钥。");
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.DiagnosticsExported, Tr.DiagnosticsExportedDetail);
         }
     });
 
@@ -264,19 +267,19 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
     {
         if (Context.LocalGatewayHost is not { IsSupported: true } host)
         {
-            throw new PlatformNotSupportedException("当前平台不支持本机 doctor 诊断。");
+            throw new PlatformNotSupportedException(Tr.DoctorUnsupported);
         }
 
         JsonElement result = await host.DoctorAsync().ConfigureAwait(false);
         Context.Dispatcher.Post(() => DoctorSummaryText = result.GetRawText());
-    }, "本机环境检查完成");
+    }, Tr.DoctorDone);
 
     [RelayCommand]
     public Task MaintainCamoufoxRuntimeAsync() => RunSafelyAsync(async () =>
     {
         if (Context.LocalGatewayHost is not { IsSupported: true } host)
         {
-            throw new PlatformNotSupportedException("当前平台不支持本机 Camoufox 运行时维护。");
+            throw new PlatformNotSupportedException(Tr.CamoufoxMaintenanceUnsupported);
         }
 
         Context.Dispatcher.Post(() => MaintenanceLogLines.Clear());
@@ -284,5 +287,5 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
             "camoufox",
             line => Context.Dispatcher.Post(() => MaintenanceLogLines.Add(GatewayFormatters.StripAnsi(line))))
             .ConfigureAwait(false);
-    }, "Camoufox 运行时维护完成");
+    }, Tr.CamoufoxMaintenanceDone);
 }

@@ -8,6 +8,7 @@ using System.Collections.ObjectModel;
 using Ais2Api.Acp.Client;
 using Ais2Api.Client.Core.Validation;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -25,10 +26,12 @@ public sealed record PasswordRuleDisplayItem(string Id, bool Satisfied, string D
 public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
 {
     public ChangePasswordViewModel(UiAppContext context)
-        : base(context, NavigationModule.ChangePassword, "修改管理密码")
+        : base(context, NavigationModule.ChangePassword)
     {
         Revalidate();
     }
+
+    public override string Title => Tr.ChangePasswordTitle;
 
     [ObservableProperty]
     private bool _isForced;
@@ -83,11 +86,11 @@ public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
         Revalidate();
         if (!CanSubmit)
         {
-            throw new InvalidOperationException("新密码尚未满足全部 5 项安全要求。");
+            throw new InvalidOperationException(Tr.PasswordRulesNotMet);
         }
 
         AcpSessionClient session = GetConnectedSession()
-            ?? throw new InvalidOperationException("当前没有已连接的网关会话。");
+            ?? throw new InvalidOperationException(Tr.NoConnectedSession);
 
         string nextPassword = NewPassword;
         await session.ChangePasswordAsync(nextPassword).ConfigureAwait(false);
@@ -104,5 +107,5 @@ public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
         NewPassword = string.Empty;
         ConfirmPassword = string.Empty;
         PasswordChanged?.Invoke();
-    }, "管理密码已修改", "旧密码已立即失效，其他设备会话需使用新密码重新连接。");
+    }, Tr.AdminPasswordChanged, Tr.AdminPasswordChangedDetail);
 }

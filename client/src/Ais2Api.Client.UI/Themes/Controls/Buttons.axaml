@@ -128,4 +128,10 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
   </Style>
+
+  <!-- Toggle switch: "On" and "Off" follow the app's language (UiStringResources). -->
+  <Style Selector="ToggleSwitch">
+    <Setter Property="OnContent" Value="{DynamicResource Ais.Str.On}" />
+    <Setter Property="OffContent" Value="{DynamicResource Ais.Str.Off}" />
+  </Style>
 </Styles>

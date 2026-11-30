@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              x:Class="Ais2Api.Client.UI.Views.KeysView"
              x:DataType="vm:KeysViewModel">
@@ -7,20 +8,20 @@
     <StackPanel Classes="page" Spacing="14">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-          <Button Content="刷新" Command="{Binding RefreshCommand}" />
-          <Button Content="本机一键热重启生效"
+          <Button Content="{x:Static l:Tr.Refresh}" Command="{Binding RefreshCommand}" />
+          <Button Content="{x:Static l:Tr.HotRestartLocal}"
                   IsVisible="{Binding CanLocalHotRestart}"
                   Command="{Binding LocalHotRestartCommand}" />
         </StackPanel>
-        <TextBlock Text="API 密钥与接入代码" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+        <TextBlock Text="{x:Static l:Tr.KeysHeading}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
       </DockPanel>
 
       <TextBlock Text="{Binding ConfigKeySummary}" FontSize="12" Opacity="0.8" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
       <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBox Width="240" PlaceholderText="新托管密钥名称" Text="{Binding NewKeyName}" />
-        <Button Content="创建密钥" Command="{Binding CreateKeyCommand}" IsEnabled="{Binding !IsBusy}" />
+        <TextBox Width="240" PlaceholderText="{x:Static l:Tr.NewKeyNamePlaceholder}" Text="{Binding NewKeyName}" />
+        <Button Content="{x:Static l:Tr.CreateKey}" Command="{Binding CreateKeyCommand}" IsEnabled="{Binding !IsBusy}" />
       </StackPanel>
 
       <Border IsVisible="{Binding HasCreatedSecret}"
@@ -30,11 +31,11 @@
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <DockPanel LastChildFill="True">
           <Button DockPanel.Dock="Right"
-                  Content="复制明文密钥"
+                  Content="{x:Static l:Tr.CopyPlaintextKey}"
                   Command="{Binding CopyTextCommand}"
                   CommandParameter="{Binding LastCreatedSecret}" />
           <StackPanel Spacing="4">
-            <TextBlock Text="新创建的明文密钥（仅显示一次）：" FontWeight="SemiBold" />
+            <TextBlock Text="{x:Static l:Tr.NewKeyShownOnce}" FontWeight="SemiBold" />
             <TextBlock Text="{Binding LastCreatedSecret}" FontFamily="Consolas, monospace" TextWrapping="Wrap" />
           </StackPanel>
         </DockPanel>
@@ -43,10 +44,10 @@
       <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel>
           <Grid ColumnDefinitions="*,110,170,160" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="名称" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="来源" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="2" Text="创建时间" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="操作" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="0" Text="{x:Static l:Tr.NameColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="{x:Static l:Tr.SourceColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="{x:Static l:Tr.CreatedColumn}" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="{x:Static l:Tr.KeyActionsColumn}" FontWeight="SemiBold" />
           </Grid>
           <ListBox ItemsSource="{Binding Keys}" MinHeight="140">
             <ListBox.ItemTemplate>
@@ -56,10 +57,10 @@
                   <TextBlock Grid.Column="1" Text="{Binding SourceLabel}" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="2" Text="{Binding CreatedText}" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsManaged}">
-                    <Button Content="重命名"
+                    <Button Content="{x:Static l:Tr.Rename}"
                             Command="{Binding $parent[UserControl].((vm:KeysViewModel)DataContext).RenameKeyCommand}"
                             CommandParameter="{Binding}" />
-                    <Button Content="吊销"
+                    <Button Content="{x:Static l:Tr.Revoke}"
                             Command="{Binding $parent[UserControl].((vm:KeysViewModel)DataContext).RevokeKeyCommand}"
                             CommandParameter="{Binding}" />
                   </StackPanel>
@@ -70,7 +71,7 @@
         </StackPanel>
       </Border>
 
-      <TextBlock Text="接入代码预设（OpenAI / Anthropic / Responses / Gemini）" FontWeight="SemiBold" />
+      <TextBlock Text="{x:Static l:Tr.SnippetPresets}" FontWeight="SemiBold" />
       <ItemsControl ItemsSource="{Binding Snippets}">
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:IntegrationSnippetViewModel">
@@ -79,7 +80,7 @@
               <StackPanel Spacing="6">
                 <DockPanel LastChildFill="True">
                   <Button DockPanel.Dock="Right"
-                          Content="复制代码"
+                          Content="{x:Static l:Tr.CopyCode}"
                           Command="{Binding $parent[UserControl].((vm:KeysViewModel)DataContext).CopyTextCommand}"
                           CommandParameter="{Binding Snippet}" />
                   <StackPanel>

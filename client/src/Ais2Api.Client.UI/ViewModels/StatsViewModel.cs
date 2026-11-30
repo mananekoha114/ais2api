@@ -10,6 +10,7 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Billing;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -61,9 +62,11 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     private long? _snapshot;
 
     public StatsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Stats, "用量与账单")
+        : base(context, NavigationModule.Stats)
     {
     }
+
+    public override string Title => Tr.UsageTitle;
 
     public ObservableCollection<UsageAggregateRowViewModel> AggregateRows { get; } = [];
     public ObservableCollection<RequestHistoryRowViewModel> Requests { get; } = [];
@@ -98,7 +101,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     private string _quotaSourceSummary = "—";
 
     [ObservableProperty]
-    private string _selectedRequestHeader = "选择一条请求查看多轮执行与计费明细";
+    private string _selectedRequestHeader = Tr.SelectRequestHint;
 
     [ObservableProperty]
     private string _selectedRequestAttemptsSummary = string.Empty;
@@ -148,7 +151,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
             _rawGroups.AddRange(summary.Records);
 
             TokenUsageTotals totals = GatewayFormatters.ComputeUsageTotals(summary.Totals.Usage);
-            TotalRequestsText = $"{GatewayFormatters.FormatNumber(summary.Totals.Success)} 成功 / {GatewayFormatters.FormatNumber(summary.Totals.Failure)} 失败";
+            TotalRequestsText = Tr.SucceededAndFailed(summary.Totals.Success, summary.Totals.Failure);
             TotalTokensText = GatewayFormatters.FormatCompact(totals.Total);
             TotalAmountText = GatewayFormatters.FormatDollars(summary.Totals.AmountNano);
             PricingCoverageText = GatewayFormatters.PricingCoverage(summary.Totals);
@@ -169,7 +172,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         UsageBounds bounds = GatewayFormatters.ComputeUsageBounds(
             SelectedRange,
             start: CustomStartDate,
@@ -195,7 +198,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         RequestDetailDto detail = await session.GetUsageRequestDetailAsync(row.Id).ConfigureAwait(false);
 
         Context.Dispatcher.Post(() =>
@@ -229,33 +232,33 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task RefreshPricingAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.RefreshPricingAsync().ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "已刷新参考价表");
+    }, Tr.PricingRefreshed);
 
     [RelayCommand]
     public Task RefreshQuotasAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         QuotaStatusDto status = await session.RefreshQuotasAsync().ConfigureAwait(false);
         Context.Dispatcher.Post(() => QuotaSourceSummary = GatewayFormatters.QuotaSourceText(status));
-    }, "已刷新每日额度表");
+    }, Tr.QuotasRefreshed);
 
     [RelayCommand]
     public Task ResetStatsAsync() => RunSafelyAsync(async () =>
     {
-        bool ok = await Context.Dialogs.ConfirmAsync("重置统计", "确定要清空累计统计与后端事件计数吗？", "清空")
+        bool ok = await Context.Dialogs.ConfirmAsync(Tr.ResetStatsTitle, Tr.ResetStatsMessage, Tr.ClearAll)
             .ConfigureAwait(false);
         if (!ok)
         {
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.ResetStatsAsync().ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "统计数据已清空");
+    }, Tr.StatsCleared);
 
     /// <summary>
     /// Exports current aggregate usage rows as UTF-8 with BOM CSV via <see cref="IFileTransferService"/>.
@@ -265,7 +268,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     {
         byte[] csvBytes = BuildUtf8BomCsvBytes(AggregateRows);
         bool saved = await Context.Files.SaveBytesAsync(
-                "导出用量 CSV",
+                Tr.ExportUsageCsv,
                 $"ais2api-usage-{GatewayFormatters.UsageRangeKey(SelectedRange)}-{DateTimeOffset.UtcNow:yyyyMMdd}.csv",
                 "csv",
                 csvBytes)
@@ -273,7 +276,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
 
         if (saved)
         {
-            Context.Notifications.Notify(NotificationSeverity.Success, "已导出 CSV", $"共导出 {AggregateRows.Count} 行聚合记录。");
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.CsvExported, Tr.CsvExportedDetail(AggregateRows.Count));
         }
     });
 

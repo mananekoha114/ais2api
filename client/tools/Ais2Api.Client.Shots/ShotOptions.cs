@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Globalization;
+using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
 
@@ -35,6 +36,7 @@ internal sealed class ShotOptions
           --scale <factor>   Render scaling, for example 2 for HiDPI images (default: 1)
           --accent <name>    Accent color: blue, teal, purple, plum, slate or system
                              (default: blue)
+          --lang <list>      Comma-separated languages: zh-CN, en (default: zh-CN)
           --icon-sheet       Render every icon resource to icons-<theme>.png instead of pages.
           --gallery          Render every custom control to gallery-<theme>-<size>.png instead
                              of pages (default sizes: 1100x1700,412x3000).
@@ -44,7 +46,7 @@ internal sealed class ShotOptions
           -h, --help         Show this help.
 
         Files are named <page>-<theme>-<width>x<height>.png, with the accent added after the
-        theme when it is not blue. The tool renders the real MainShellView against an in-memory
+        theme when it is not blue and -en added before the extension for English. The tool renders the real MainShellView against an in-memory
         synthetic gateway; it never contacts a real gateway.
         """;
 
@@ -84,22 +86,27 @@ internal sealed class ShotOptions
 
     public static IReadOnlyList<ShotSize> GallerySizes { get; } = [new(1100, 1700), new(412, 3000)];
 
+    public static IReadOnlyList<ClientLanguage> DefaultLanguages { get; } = [ClientLanguage.ZhCn];
+
     public string OutputDirectory { get; private init; } = string.Empty;
     public IReadOnlyList<ShotPage> Pages { get; private init; } = AllPages;
     public IReadOnlyList<string> Themes { get; private init; } = AllThemes;
     public IReadOnlyList<ShotSize> Sizes { get; private init; } = DefaultSizes;
     public double Scale { get; private init; } = 1.0;
     public ClientAccent Accent { get; private init; } = ClientAccent.Blue;
+    public IReadOnlyList<ClientLanguage> Languages { get; private init; } = DefaultLanguages;
     public bool IconSheet { get; private init; }
     public bool Gallery { get; private init; }
     public bool Overlays { get; private init; }
     public bool ShowHelp { get; private init; }
 
-    /// <summary>Output file name for one capture.</summary>
-    public string FileName(ShotPage page, string theme, ShotSize size) =>
-        Accent == ClientAccent.Blue
-            ? $"{page.Name}-{theme}-{size}.png"
-            : $"{page.Name}-{theme}-{Accent.ToString().ToLowerInvariant()}-{size}.png";
+    /// <summary>Output file name for one capture in the current <see cref="Locale"/> language.</summary>
+    public string FileName(ShotPage page, string theme, ShotSize size)
+    {
+        string accent = Accent == ClientAccent.Blue ? string.Empty : $"-{Accent.ToString().ToLowerInvariant()}";
+        string language = Locale.Current == ClientLanguage.En ? "-en" : string.Empty;
+        return $"{page.Name}-{theme}{accent}-{size}{language}.png";
+    }
 
     /// <exception cref="ArgumentException">The arguments are invalid.</exception>
     public static ShotOptions Parse(IReadOnlyList<string> args)
@@ -110,6 +117,7 @@ internal sealed class ShotOptions
         IReadOnlyList<ShotSize>? sizes = null;
         double scale = 1.0;
         ClientAccent accent = ClientAccent.Blue;
+        IReadOnlyList<ClientLanguage> languages = DefaultLanguages;
         bool iconSheet = false;
         bool gallery = false;
         bool overlays = false;
@@ -145,6 +153,9 @@ internal sealed class ShotOptions
                 case "--accent":
                     accent = ParseAccent(Value(args, ref i, arg));
                     break;
+                case "--lang":
+                    languages = [.. SplitList(Value(args, ref i, arg)).Select(ParseLanguage).Distinct()];
+                    break;
                 case "--icon-sheet":
                     iconSheet = true;
                     break;
@@ -172,6 +183,7 @@ internal sealed class ShotOptions
             Sizes = sizes ?? (gallery ? GallerySizes : DefaultSizes),
             Scale = scale,
             Accent = accent,
+            Languages = languages,
             IconSheet = iconSheet,
             Gallery = gallery,
             Overlays = overlays,
@@ -213,6 +225,13 @@ internal sealed class ShotOptions
         Enum.TryParse(name, ignoreCase: true, out ClientAccent accent) && Enum.IsDefined(accent) && !char.IsDigit(name[0])
             ? accent
             : throw new ArgumentException($"Unknown accent '{name}'. Use blue, teal, purple, plum, slate or system.");
+
+    private static ClientLanguage ParseLanguage(string name) => name.ToUpperInvariant() switch
+    {
+        "ZH" or "ZH-CN" or "ZH-HANS" => ClientLanguage.ZhCn,
+        "EN" or "EN-US" => ClientLanguage.En,
+        _ => throw new ArgumentException($"Unknown language '{name}'. Use zh-CN or en."),
+    };
 
     private static ShotSize ParseSize(string value)
     {

@@ -8,5 +8,5 @@
         MinWidth="420"
         MinHeight="520"
         WindowStartupLocation="CenterScreen">
-  <v:MainShellView Name="Shell" />
+  <v:ShellHostView Name="Host" />
 </Window>

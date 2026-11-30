@@ -5,9 +5,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Diagnostics;
+using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI;
 using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.Tests;
 using Ais2Api.Client.UI.ViewModels;
 using Ais2Api.Client.UI.Views;
 using Avalonia;
@@ -82,87 +84,24 @@ internal static class ShotRunner
                 return await IconSheet.RenderAsync(options, logSink);
             }
 
-            if (options.Gallery)
-            {
-                return await Gallery.RenderAsync(options, logSink);
-            }
-
-            await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
-            var host = new ShotGatewayHost();
-            UiAppContext context = ShotEnvironment.CreateContext(gateway.ClientTransport, host);
-            await using var shell = new MainShellViewModel(context);
-
-            // A second, disconnected profile makes the gateway switcher realistic.
-            context.Workspace.AddProfile(new GatewayProfile
-            {
-                Id = "remote-demo",
-                Name = "远程网关（演示）",
-                Kind = GatewayProfileKind.RemoteWss,
-                RemoteEndpoint = "wss://gateway.example.com/api/acp/v1",
-                AutoConnect = false,
-            });
-
-            await host.StartOrAttachAsync();
-            await shell.WorkspaceConnect.AttachLocalIpcAsync();
-            if (shell.WorkspaceConnect.HasError)
-            {
-                Console.Error.WriteLine($"Connecting to the synthetic gateway failed: {shell.WorkspaceConnect.ErrorMessage}");
-                return 1;
-            }
-
-            context.Theme.ApplyAccent(options.Accent);
-            shell.Logs.IngestStreamChunk(gateway.BuildJournalChunk());
-            await WaitIdleAsync(shell.DashboardQueue);
-            context.Notifications.DismissAll();
-
             int written = 0;
-            foreach (ShotPage page in options.Pages)
+            foreach (ClientLanguage language in options.Languages)
             {
-                // Page variants open an accounts sub page or the import dialog; start every page without them.
-                shell.CancelModal();
-                if (shell.Accounts.CanGoBack)
+                // Each language gets a fresh gateway and shell, so demo data and kept texts start out in it.
+                Locale.Set(language);
+                if (options.Gallery)
                 {
-                    shell.Accounts.GoBack();
+                    await Gallery.RenderAsync(options);
+                    continue;
                 }
 
-                await PumpAsync(TimeSpan.FromMilliseconds(50));
-                await shell.NavigateToAsync(page.Module);
-                await WaitIdleAsync(shell.CurrentPage);
-                if (page.Prepare is not null)
+                int pages = await RenderPagesAsync(options);
+                if (pages < 0)
                 {
-                    page.Prepare(shell);
-                    await WaitIdleAsync(shell.CurrentPage);
-                    await PumpAsync(TimeSpan.FromMilliseconds(300));
-                }
-                if (shell.CurrentPage.HasError)
-                {
-                    Console.Error.WriteLine($"warning: page '{page.Name}' reported an error: {shell.CurrentPage.ErrorMessage}");
-                }
-                else
-                {
-                    context.Notifications.DismissAll();
+                    return 1;
                 }
 
-                foreach (string theme in options.Themes)
-                {
-                    Application.Current!.RequestedThemeVariant = theme == "dark" ? ThemeVariant.Dark : ThemeVariant.Light;
-                    foreach (ShotSize size in options.Sizes)
-                    {
-                        string path = Path.Combine(options.OutputDirectory, options.FileName(page, theme, size));
-                        await CaptureAsync(shell, size, options.Scale, path);
-                        Console.WriteLine(path);
-                        written++;
-                        if (options.Overlays)
-                        {
-                            written += await CaptureOverlaysAsync(shell, context, options, page, theme, size);
-                        }
-                    }
-                }
-            }
-
-            foreach (string method in gateway.UnhandledMethods)
-            {
-                Console.Error.WriteLine($"note: no synthetic data for RPC '{method}' (answered with an empty object)");
+                written += pages;
             }
 
             foreach (string message in logSink.Messages)
@@ -170,13 +109,101 @@ internal static class ShotRunner
                 Console.Error.WriteLine($"avalonia: {message}");
             }
 
-            Console.WriteLine($"{written} screenshot(s) written to {options.OutputDirectory}");
+            if (!options.Gallery)
+            {
+                Console.WriteLine($"{written} screenshot(s) written to {options.OutputDirectory}");
+            }
+
             return 0;
         }
         finally
         {
             Logger.Sink = null;
         }
+    }
+
+    /// <summary>Captures every selected page in the current language; returns the file count, or -1 on failure.</summary>
+    private static async Task<int> RenderPagesAsync(ShotOptions options)
+    {
+        await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
+        var host = new ShotGatewayHost();
+        UiAppContext context = ShotEnvironment.CreateContext(gateway.ClientTransport, host);
+        await using var shell = new MainShellViewModel(context);
+
+        // A second, disconnected profile makes the gateway switcher realistic.
+        context.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "remote-demo",
+            Name = Locale.T("远程网关（演示）", "Remote gateway (demo)"),
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://gateway.example.com/api/acp/v1",
+            AutoConnect = false,
+        });
+
+        await host.StartOrAttachAsync();
+        await shell.WorkspaceConnect.AttachLocalIpcAsync();
+        if (shell.WorkspaceConnect.HasError)
+        {
+            Console.Error.WriteLine($"Connecting to the synthetic gateway failed: {shell.WorkspaceConnect.ErrorMessage}");
+            return -1;
+        }
+
+        context.Theme.ApplyAccent(options.Accent);
+        shell.Logs.IngestStreamChunk(gateway.BuildJournalChunk());
+        await WaitIdleAsync(shell.DashboardQueue);
+        context.Notifications.DismissAll();
+
+        int written = 0;
+        foreach (ShotPage page in options.Pages)
+        {
+            // Page variants open an accounts sub page or the import dialog; start every page without them.
+            shell.CancelModal();
+            if (shell.Accounts.CanGoBack)
+            {
+                shell.Accounts.GoBack();
+            }
+
+            await PumpAsync(TimeSpan.FromMilliseconds(50));
+            await shell.NavigateToAsync(page.Module);
+            await WaitIdleAsync(shell.CurrentPage);
+            if (page.Prepare is not null)
+            {
+                page.Prepare(shell);
+                await WaitIdleAsync(shell.CurrentPage);
+                await PumpAsync(TimeSpan.FromMilliseconds(300));
+            }
+            if (shell.CurrentPage.HasError)
+            {
+                Console.Error.WriteLine($"warning: page '{page.Name}' reported an error: {shell.CurrentPage.ErrorMessage}");
+            }
+            else
+            {
+                context.Notifications.DismissAll();
+            }
+
+            foreach (string theme in options.Themes)
+            {
+                Application.Current!.RequestedThemeVariant = theme == "dark" ? ThemeVariant.Dark : ThemeVariant.Light;
+                foreach (ShotSize size in options.Sizes)
+                {
+                    string path = Path.Combine(options.OutputDirectory, options.FileName(page, theme, size));
+                    await CaptureAsync(shell, size, options.Scale, path);
+                    Console.WriteLine(path);
+                    written++;
+                    if (options.Overlays)
+                    {
+                        written += await CaptureOverlaysAsync(shell, context, options, page, theme, size);
+                    }
+                }
+            }
+        }
+
+        foreach (string method in gateway.UnhandledMethods)
+        {
+            Console.Error.WriteLine($"note: no synthetic data for RPC '{method}' (answered with an empty object)");
+        }
+
+        return written;
     }
 
     /// <summary>
@@ -192,9 +219,9 @@ internal static class ShotRunner
         ShotSize size)
     {
         context.Notifications.DismissAll();
-        context.Notifications.Notify(NotificationSeverity.Success, "配置已保存", "新的监听地址会在重启后生效。");
-        context.Notifications.Notify(NotificationSeverity.Warning, "需要重启", "监听地址的修改要重启网关后才生效。");
-        context.Notifications.Notify(NotificationSeverity.Error, "连接失败", "无法连接远程网关 wss://gateway.example.com。");
+        context.Notifications.Notify(NotificationSeverity.Success, Locale.T("配置已保存", "Configuration saved"), Locale.T("新的监听地址会在重启后生效。", "The new listen address takes effect after a restart."));
+        context.Notifications.Notify(NotificationSeverity.Warning, Locale.T("需要重启", "Restart required"), Locale.T("监听地址的修改要重启网关后才生效。", "The new listen address takes effect after the gateway restarts."));
+        context.Notifications.Notify(NotificationSeverity.Error, Locale.T("连接失败", "Couldn't connect"), Locale.T("无法连接远程网关 wss://gateway.example.com。", "Couldn't reach the remote gateway wss://gateway.example.com."));
         string toasts = Path.Combine(options.OutputDirectory, options.FileName(page with { Name = page.Name + "-toasts" }, theme, size));
         await CaptureAsync(shell, size, options.Scale, toasts);
         Console.WriteLine(toasts);
@@ -207,11 +234,11 @@ internal static class ShotRunner
         }
 
         Task<DialogResult> dialog = context.Dialogs.ShowAsync(new DialogRequest(
-            "删除账号",
-            "删除 demo-03 后，它的 Cookie 与指纹会一并移除，无法恢复。也可以只停用它。")
+            Locale.T("删除账号", "Delete account"),
+            Locale.T("删除 demo-03 后，它的 Cookie 与指纹会一并移除，无法恢复。也可以只停用它。", "Deleting demo-03 also removes its cookies and fingerprint, and can't be undone. You can disable it instead."))
         {
-            PrimaryText = "删除",
-            SecondaryText = "仅停用",
+            PrimaryText = Locale.T("删除", "Delete"),
+            SecondaryText = Locale.T("仅停用", "Disable only"),
             IsDanger = true,
         });
         string dialogPath = Path.Combine(options.OutputDirectory, options.FileName(page with { Name = page.Name + "-dialog" }, theme, size));

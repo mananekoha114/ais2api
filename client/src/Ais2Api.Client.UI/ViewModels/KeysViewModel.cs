@@ -9,6 +9,7 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -31,10 +32,12 @@ public sealed record IntegrationSnippetViewModel(string Title, string EndpointPa
 public sealed partial class KeysViewModel : ModuleViewModelBase
 {
     public KeysViewModel(UiAppContext context)
-        : base(context, NavigationModule.Keys, "API 密钥")
+        : base(context, NavigationModule.Keys)
     {
         RebuildSnippets();
     }
+
+    public override string Title => Tr.KeysTitle;
 
     public ObservableCollection<ApiKeyRowViewModel> Keys { get; } = [];
     public ObservableCollection<IntegrationSnippetViewModel> Snippets { get; } = [];
@@ -95,8 +98,8 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
         Context.Dispatcher.Post(() =>
         {
             ConfigKeySummary = list.ConfigKeyConfigured == true
-                ? "配置文件 api_key：已配置"
-                : "配置文件 api_key：未配置（仅使用托管密钥或免鉴权）";
+                ? Tr.ConfigKeyConfigured
+                : Tr.ConfigKeyNotConfigured;
             if (cfg is not null)
             {
                 RestartRequired = cfg.RestartRequired;
@@ -113,7 +116,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
                 Keys.Add(new ApiKeyRowViewModel(
                     key.Id,
                     string.IsNullOrEmpty(key.Name) ? key.Id : key.Name,
-                    isManaged ? "托管密钥" : "配置密钥",
+                    isManaged ? Tr.ManagedKey : Tr.ConfigKey,
                     GatewayFormatters.FormatTimestamp(key.Created),
                     isManaged));
             }
@@ -126,10 +129,10 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
         string name = NewKeyName.Trim();
         if (string.IsNullOrEmpty(name))
         {
-            throw new InvalidOperationException("请输入密钥名称。");
+            throw new InvalidOperationException(Tr.EnterKeyName);
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         KeyCreatedDto created = await session.CreateKeyAsync(name).ConfigureAwait(false);
         Context.Dispatcher.Post(() =>
         {
@@ -137,7 +140,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             NewKeyName = string.Empty;
         });
         await RefreshAsync().ConfigureAwait(false);
-    }, "已创建新 API 密钥", "明文密钥仅显示一次，请及时复制保存。");
+    }, Tr.KeyCreated, Tr.KeyCreatedDetail);
 
     [RelayCommand]
     public Task RenameKeyAsync(ApiKeyRowViewModel? item) => RunSafelyAsync(async () =>
@@ -147,17 +150,17 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             return;
         }
 
-        string? nextName = await Context.Dialogs.PromptAsync("重命名 API 密钥", $"请输入密钥 {item.Name} 的新名称：", item.Name)
+        string? nextName = await Context.Dialogs.PromptAsync(Tr.RenameKeyTitle, Tr.RenameKeyMessage(item.Name), item.Name)
             .ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(nextName))
         {
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.RenameKeyAsync(item.Id, nextName.Trim()).ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "密钥名称已更新");
+    }, Tr.KeyRenamed);
 
     [RelayCommand]
     public Task RevokeKeyAsync(ApiKeyRowViewModel? item) => RunSafelyAsync(async () =>
@@ -167,17 +170,17 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             return;
         }
 
-        bool ok = await Context.Dialogs.ConfirmAsync("吊销 API 密钥", $"确定要吊销密钥 {item.Name} 吗？", "吊销")
+        bool ok = await Context.Dialogs.ConfirmAsync(Tr.RevokeKeyTitle, Tr.RevokeKeyMessage(item.Name), Tr.Revoke)
             .ConfigureAwait(false);
         if (!ok)
         {
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.RevokeKeyAsync(item.Id).ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "密钥已吊销");
+    }, Tr.KeyRevoked);
 
     [RelayCommand]
     public async Task CopyTextAsync(string? text)
@@ -188,7 +191,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
         }
 
         await Context.SystemIntegration.CopyTextAsync(text).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Info, "已复制到剪贴板");
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.CopiedToClipboard);
     }
 
     [RelayCommand]
@@ -196,12 +199,12 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     {
         if (Context.LocalGatewayHost is not { IsSupported: true } host)
         {
-            throw new PlatformNotSupportedException("当前平台不支持本机服务热重启。");
+            throw new PlatformNotSupportedException(Tr.HotRestartUnsupported);
         }
 
         await host.RestartAsync().ConfigureAwait(false);
         RestartRequired = false;
-    }, "本机服务已重启并应用配置");
+    }, Tr.LocalServiceRestartedApplied);
 
     public void RebuildSnippets()
     {

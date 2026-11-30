@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              xmlns:svc="using:Ais2Api.Client.UI.Services"
              xmlns:c="using:Ais2Api.Client.UI.Controls"
@@ -26,11 +27,11 @@
           <TextBlock Classes="caption tertiary" Text="{Binding ActiveGatewayKindText}" IsVisible="{Binding HasActiveGateway}" />
         </StackPanel>
         <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
-          <TextBlock Classes="caption secondary" Text="版本" />
+          <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.Version}" />
           <SelectableTextBlock Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayVersionText}" />
-          <TextBlock Grid.Row="1" Classes="caption secondary" Text="运行时长" />
+          <TextBlock Grid.Row="1" Classes="caption secondary" Text="{x:Static l:Tr.Uptime}" />
           <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayUptimeText}" />
-          <TextBlock Grid.Row="2" Classes="caption secondary" Text="地址" />
+          <TextBlock Grid.Row="2" Classes="caption secondary" Text="{x:Static l:Tr.Address}" />
           <SelectableTextBlock Grid.Row="2" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding GatewayAddressText}" />
         </Grid>
         <TextBlock Classes="caption critical" TextWrapping="Wrap" Text="{Binding GatewayErrorText}" IsVisible="{Binding HasGatewayError}" />
@@ -41,30 +42,30 @@
             <Button Command="{Binding StartLocalServiceCommand}">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <c:FluentIcon Icon="play" />
-                <TextBlock Text="启动" />
+                <TextBlock Text="{x:Static l:Tr.Start}" />
               </StackPanel>
             </Button>
             <Button Command="{Binding StopLocalServiceCommand}">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <c:FluentIcon Icon="stop" />
-                <TextBlock Text="停止" />
+                <TextBlock Text="{x:Static l:Tr.Stop}" />
               </StackPanel>
             </Button>
             <Button Command="{Binding RestartLocalServiceCommand}">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <c:FluentIcon Icon="arrow_clockwise" />
-                <TextBlock Text="重启" />
+                <TextBlock Text="{x:Static l:Tr.Restart}" />
               </StackPanel>
             </Button>
           </WrapPanel>
         </StackPanel>
         <StackPanel Spacing="2">
           <Border Classes="divider" Margin="0,0,0,6" />
-          <TextBlock Margin="12,0,12,6" Classes="caption secondary" Text="切换网关" />
+          <TextBlock Margin="12,0,12,6" Classes="caption secondary" Text="{x:Static l:Tr.SwitchGateway}" />
           <TextBlock Margin="12,0,12,8"
                      Classes="caption tertiary"
                      TextWrapping="Wrap"
-                     Text="还没有添加网关。"
+                     Text="{x:Static l:Tr.NoGatewaysYet}"
                      IsVisible="{Binding !GatewayItems.Count}" />
           <ItemsControl ItemsSource="{Binding GatewayItems}">
             <ItemsControl.ItemTemplate>
@@ -89,7 +90,7 @@
                   CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">
             <StackPanel Orientation="Horizontal" Spacing="12">
               <c:FluentIcon Icon="server" />
-              <TextBlock Text="管理工作区" />
+              <TextBlock Text="{x:Static l:Tr.ManageWorkspace}" />
             </StackPanel>
           </Button>
         </StackPanel>
@@ -324,8 +325,8 @@
                   Height="36"
                   IsVisible="{Binding CanGoBack}"
                   Command="{Binding GoBackCommand}"
-                  ToolTip.Tip="返回"
-                  AutomationProperties.Name="返回"
+                  ToolTip.Tip="{x:Static l:Tr.Back}"
+                  AutomationProperties.Name="{x:Static l:Tr.Back}"
                   chrome:WindowDecorationProperties.ElementRole="User">
             <c:FluentIcon Icon="arrow_left" />
           </Button>
@@ -336,8 +337,8 @@
                   Height="36"
                   IsVisible="{Binding HasPane}"
                   Command="{Binding TogglePaneCommand}"
-                  ToolTip.Tip="导航"
-                  AutomationProperties.Name="导航"
+                  ToolTip.Tip="{x:Static l:Tr.Navigation}"
+                  AutomationProperties.Name="{x:Static l:Tr.Navigation}"
                   chrome:WindowDecorationProperties.ElementRole="User">
             <c:FluentIcon Icon="line_horizontal_3" />
           </Button>

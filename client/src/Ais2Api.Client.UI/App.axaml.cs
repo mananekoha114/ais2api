@@ -4,7 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Controls;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Themes;
 using Ais2Api.Client.UI.ViewModels;
 using Ais2Api.Client.UI.Views;
@@ -12,6 +14,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 
 namespace Ais2Api.Client.UI;
 
@@ -34,6 +37,22 @@ public partial class Ais2ApiApp : Application
         // Accent colors are computed from a palette, so they are written here instead of in Tokens.axaml.
         // Blue is the default until the theme service applies the saved choice.
         AccentResources.Apply(Resources, AccentPalette.Blue);
+
+        // Texts that styles read as dynamic resources follow the language.
+        UiStringResources.Apply(Resources);
+        Locale.Changed += OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            UiStringResources.Apply(Resources);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => UiStringResources.Apply(Resources));
+        }
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -57,12 +76,12 @@ public partial class Ais2ApiApp : Application
                     // Android (Avalonia 12): the framework may initialize for a service-only process,
                     // so the shell is created on first view request and reused when the activity is recreated.
                     MainShellViewModel? shellVm = null;
-                    activity.MainViewFactory = () => new MainShellView { DataContext = shellVm ??= factory() };
+                    activity.MainViewFactory = () => new ShellHostView { DataContext = shellVm ??= factory() };
                     break;
                 }
 
                 case ISingleViewApplicationLifetime singleView:
-                    singleView.MainView = new MainShellView { DataContext = factory() };
+                    singleView.MainView = new ShellHostView { DataContext = factory() };
                     break;
             }
         }

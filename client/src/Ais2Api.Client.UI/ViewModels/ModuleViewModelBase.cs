@@ -48,16 +48,17 @@ public abstract partial class ModuleViewModelBase : ObservableObject
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly AsyncLocal<int> _reentrancyDepth = new();
 
-    protected ModuleViewModelBase(UiAppContext context, NavigationModule module, string title)
+    protected ModuleViewModelBase(UiAppContext context, NavigationModule module)
     {
         Context = context ?? throw new ArgumentNullException(nameof(context));
         Module = module;
-        Title = title;
     }
 
     public UiAppContext Context { get; }
     public NavigationModule Module { get; }
-    public string Title { get; }
+
+    /// <summary>The page's name in the current language, also the title of its error notifications.</summary>
+    public abstract string Title { get; }
 
     [ObservableProperty]
     private bool _isBusy;
@@ -102,6 +103,21 @@ public abstract partial class ModuleViewModelBase : ObservableObject
     }
 
     public virtual Task ActivateAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>
+    /// Called by the shell after the language changed, before it rebuilds the views and activates the
+    /// current page again. Raises a change of every property, then lets the page rebuild texts it keeps.
+    /// </summary>
+    public void NotifyLanguageChanged()
+    {
+        OnLanguageChanged();
+        OnPropertyChanged(string.Empty);
+    }
+
+    /// <summary>Rebuilds texts the page computed in the old language, such as option lists.</summary>
+    protected virtual void OnLanguageChanged()
+    {
+    }
 
     public virtual Task DeactivateAsync() => Task.CompletedTask;
 

@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -42,8 +43,9 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
     [NotifyPropertyChangedFor(nameof(ModeIndex), nameof(Description), nameof(NameLabel), nameof(SubmitText), nameof(BusyText), nameof(IsAuthUserInvalid), nameof(CanSubmit))]
     private bool _isVerify;
 
-    public IReadOnlyList<SegmentOption> Modes { get; } =
-        [new SegmentOption("直接导入", "arrow_upload"), new SegmentOption("验证后导入", "shield")];
+    /// <summary>The two modes, labeled in the current language.</summary>
+    public IReadOnlyList<SegmentOption> Modes =>
+        [new SegmentOption(Tr.ImportDirect, "arrow_upload"), new SegmentOption(Tr.ImportVerified, "shield")];
 
     public int ModeIndex
     {
@@ -82,14 +84,14 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
 
     public bool CanSubmit => CookieText.Trim().Length > 0 && !IsImporting && !IsAuthUserInvalid;
 
-    public string? SubmitText => IsVerify ? "验证并导入" : "导入";
+    public string? SubmitText => IsVerify ? Tr.VerifyAndImport : Tr.Import;
 
     public string Description => IsVerify
-        ? "后端会启动浏览器确认 Google 账号身份后再保存；重复导入会更新同一账号。未指定账号索引时依次探测 0–7，单个索引未登录会继续，连续三次失败后停止，最长可能需要数分钟。storage state 中的 localStorage 会被丢弃，仅保留 Cookie。"
-        : "支持 Cookie 请求头、Netscape Cookie 文本、Cookie JSON、storage state 和凭据包。凭据只保存在后端数据库，不会返回到客户端。";
+        ? Tr.ImportVerifiedDescription
+        : Tr.ImportDirectDescription;
 
-    public string NameLabel => IsVerify ? "名称前缀（可选）" : "名称（可选）";
-    public string BusyText => IsVerify ? "正在启动浏览器验证身份，请稍候…" : "正在导入…";
+    public string NameLabel => IsVerify ? Tr.NamePrefixOptional : Tr.NameOptional;
+    public string BusyText => IsVerify ? Tr.VerifyingIdentity : Tr.Importing;
 
     /// <summary>Clears the form; a re-import starts verified with the account's index and email.</summary>
     public void Reset(bool verify = false, string authUser = "", string email = "")
@@ -112,14 +114,14 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
 
         if (IsAuthUserInvalid)
         {
-            Error = "账号索引 authuser 应为一到两位数字。";
+            Error = Tr.AuthUserInvalid;
             return false;
         }
 
         AcpSessionClient? session = _session();
         if (session is null)
         {
-            Error = "当前未连接网关。";
+            Error = Tr.CurrentlyNotConnected;
             return false;
         }
 
@@ -146,7 +148,7 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
                 }).ConfigureAwait(false);
                 _context.Notifications.Notify(
                     NotificationSeverity.Success,
-                    $"已验证并导入 {result.ImportedCount.ToString(CultureInfo.InvariantCulture)} 个账号",
+                    Tr.VerifiedAndImported(result.ImportedCount),
                     GatewayFormatters.DescribeProbeImport(result));
             }
             else
@@ -155,8 +157,8 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
                     .ConfigureAwait(false);
                 _context.Notifications.Notify(
                     NotificationSeverity.Success,
-                    $"已导入 {result.Imported.ToString(CultureInfo.InvariantCulture)} 个账号",
-                    "建议随后执行一次账号探测以确认登录状态。");
+                    Tr.ImportedAccounts(result.Imported),
+                    Tr.ProbeAfterImport);
             }
 
             IsImporting = false;
@@ -179,7 +181,7 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
     {
         try
         {
-            string? content = await _context.Files.OpenTextFileAsync("选择凭据文件", ["json", "txt"])
+            string? content = await _context.Files.OpenTextFileAsync(Tr.ChooseCredentialsFile, ["json", "txt"])
                 .ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(content))
             {
@@ -188,7 +190,7 @@ public sealed partial class AccountImportViewModel : ObservableObject, IDialogCo
 
             if (content.Length > MaxFileLength)
             {
-                Error = "文件超过 1 MiB。";
+                Error = Tr.FileTooLarge;
                 return;
             }
 

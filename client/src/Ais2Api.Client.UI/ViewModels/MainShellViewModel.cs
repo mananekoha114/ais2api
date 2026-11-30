@@ -12,6 +12,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using Avalonia;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -37,26 +38,38 @@ public enum ShellLayoutMode
 /// <summary>A page entry of the navigation pane, the bottom tabs or the More page.</summary>
 public sealed partial class NavigationItemViewModel : ObservableObject
 {
-    public NavigationItemViewModel(NavigationModule module, string label, string icon, string? shortLabel = null)
+    private readonly Func<string> _label;
+    private readonly Func<string>? _shortLabel;
+
+    /// <param name="label">Reads the label in the current language.</param>
+    /// <param name="shortLabel">Reads the bottom tab label, when shorter than the label.</param>
+    public NavigationItemViewModel(NavigationModule module, Func<string> label, string icon, Func<string>? shortLabel = null)
     {
         Module = module;
-        Label = label;
+        _label = label ?? throw new ArgumentNullException(nameof(label));
         Icon = icon;
-        ShortLabel = shortLabel ?? label;
+        _shortLabel = shortLabel;
     }
 
     public NavigationModule Module { get; }
 
-    public string Label { get; }
+    public string Label => _label();
 
     /// <summary>Label for the narrow bottom tabs.</summary>
-    public string ShortLabel { get; }
+    public string ShortLabel => (_shortLabel ?? _label)();
 
     /// <summary>Icon name from Icons.axaml; the filled style marks the selected page.</summary>
     public string Icon { get; }
 
     [ObservableProperty]
     private bool _isSelected;
+
+    /// <summary>Raises a change of the labels after the language changed.</summary>
+    public void RefreshLabels()
+    {
+        OnPropertyChanged(nameof(Label));
+        OnPropertyChanged(nameof(ShortLabel));
+    }
 }
 
 public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpConnectionState State, bool IsActive)
@@ -70,10 +83,10 @@ public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpCon
 
     public string StateText => State switch
     {
-        AcpConnectionState.Connected => "已连接",
-        AcpConnectionState.Connecting or AcpConnectionState.Handshaking => "连接中",
-        AcpConnectionState.Reconnecting => "正在重连",
-        _ => "未连接",
+        AcpConnectionState.Connected => Tr.GatewayConnected,
+        AcpConnectionState.Connecting or AcpConnectionState.Handshaking => Tr.GatewayConnecting,
+        AcpConnectionState.Reconnecting => Tr.GatewayReconnecting,
+        _ => Tr.NotConnected,
     };
 }
 
@@ -132,17 +145,17 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         Settings = new SettingsViewModel(context);
         More = new MoreViewModel(context, this);
 
-        var dashboard = new NavigationItemViewModel(NavigationModule.DashboardQueue, "概览", "home");
-        var accounts = new NavigationItemViewModel(NavigationModule.Accounts, "账号", "people");
-        var models = new NavigationItemViewModel(NavigationModule.Models, "模型", "cube");
-        var keys = new NavigationItemViewModel(NavigationModule.Keys, "API 密钥", "key_multiple", "密钥");
-        var stats = new NavigationItemViewModel(NavigationModule.Stats, "用量统计", "data_bar_vertical", "用量");
-        var logs = new NavigationItemViewModel(NavigationModule.Logs, "日志", "document_text");
-        var config = new NavigationItemViewModel(NavigationModule.Config, "服务配置", "options", "配置");
-        var diagnostics = new NavigationItemViewModel(NavigationModule.Diagnostics, "诊断", "stethoscope");
-        var workspace = new NavigationItemViewModel(NavigationModule.WorkspaceConnect, "工作区", "server");
-        var settings = new NavigationItemViewModel(NavigationModule.Settings, "设置", "settings");
-        MoreItem = new NavigationItemViewModel(NavigationModule.More, "更多", "more_horizontal");
+        var dashboard = new NavigationItemViewModel(NavigationModule.DashboardQueue, static () => Tr.NavOverview, "home");
+        var accounts = new NavigationItemViewModel(NavigationModule.Accounts, static () => Tr.NavAccounts, "people");
+        var models = new NavigationItemViewModel(NavigationModule.Models, static () => Tr.NavModels, "cube");
+        var keys = new NavigationItemViewModel(NavigationModule.Keys, static () => Tr.NavKeys, "key_multiple", static () => Tr.NavKeysShort);
+        var stats = new NavigationItemViewModel(NavigationModule.Stats, static () => Tr.NavUsage, "data_bar_vertical", static () => Tr.NavUsageShort);
+        var logs = new NavigationItemViewModel(NavigationModule.Logs, static () => Tr.NavLogs, "document_text");
+        var config = new NavigationItemViewModel(NavigationModule.Config, static () => Tr.NavConfig, "options", static () => Tr.NavConfigShort);
+        var diagnostics = new NavigationItemViewModel(NavigationModule.Diagnostics, static () => Tr.NavDiagnostics, "stethoscope");
+        var workspace = new NavigationItemViewModel(NavigationModule.WorkspaceConnect, static () => Tr.NavWorkspace, "server");
+        var settings = new NavigationItemViewModel(NavigationModule.Settings, static () => Tr.NavSettings, "settings");
+        MoreItem = new NavigationItemViewModel(NavigationModule.More, static () => Tr.NavMore, "more_horizontal");
 
         PrimaryItems = [dashboard, accounts, models, keys, stats, logs, config, diagnostics];
         FooterItems = [workspace, settings];
@@ -152,8 +165,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         CurrentPage = WorkspaceConnect;
 
-        foreach (ModuleViewModelBase page in (ModuleViewModelBase[])
-            [WorkspaceConnect, ChangePassword, DashboardQueue, Accounts, Models, Keys, Stats, Logs, Config, Diagnostics, Settings, More])
+        Pages = [WorkspaceConnect, ChangePassword, DashboardQueue, Accounts, Models, Keys, Stats, Logs, Config, Diagnostics, Settings, More];
+        foreach (ModuleViewModelBase page in Pages)
         {
             page.NavigationRequested += module => _ = NavigateToAsync(module);
         }
@@ -172,10 +185,9 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             {
                 _context.Dispatcher.Post(() =>
                 {
+                    _localServiceState = state;
                     IsLocalServiceRunning = state.Running;
-                    LocalServiceStatusText = state.Running
-                        ? (state.AttachedExternal ? "本机服务：已附着外部实例" : $"本机服务：运行中 (PID {state.OwnedProcessId})")
-                        : "本机服务：已停止";
+                    LocalServiceStatusText = DescribeLocalService(state);
                 });
             };
         }
@@ -209,6 +221,9 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     public DiagnosticsViewModel Diagnostics { get; }
     public SettingsViewModel Settings { get; }
     public MoreViewModel More { get; }
+
+    /// <summary>Every page, the ones without a navigation entry included.</summary>
+    public IReadOnlyList<ModuleViewModelBase> Pages { get; }
 
     /// <summary>The eight pages at the top of the navigation pane.</summary>
     public IReadOnlyList<NavigationItemViewModel> PrimaryItems { get; }
@@ -513,7 +528,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private GatewaySwitcherItemViewModel? _selectedGateway;
 
     [ObservableProperty]
-    private string _activeGatewayName = "未选择网关";
+    private string _activeGatewayName = Tr.NoGatewaySelected;
 
     [ObservableProperty]
     private string _activeGatewayKindText = string.Empty;
@@ -522,14 +537,14 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private bool _hasActiveGateway;
 
     [ObservableProperty]
-    private string _healthText = "未连接";
+    private string _healthText = Tr.NotConnected;
 
     [ObservableProperty]
     private SemanticTone _healthTone = SemanticTone.Neutral;
 
     /// <summary>Health pill tooltip: the last connection or status error, else the health text.</summary>
     [ObservableProperty]
-    private string _healthTooltip = "未连接";
+    private string _healthTooltip = Tr.NotConnected;
 
     [ObservableProperty]
     private string _gatewayVersionText = "—";
@@ -545,7 +560,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     /// <summary>Second line of the gateway card: the health text and, when known, the listen address.</summary>
     [ObservableProperty]
-    private string _gatewaySummaryText = "未连接";
+    private string _gatewaySummaryText = Tr.NotConnected;
 
     public bool HasGatewayError => GatewayErrorText.Length > 0;
 
@@ -674,14 +689,14 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         string? error = link == GatewayLinkState.Connected ? statusError : entry?.LastError;
         GatewayErrorText = error ?? string.Empty;
-        HealthTooltip = string.IsNullOrEmpty(error) ? health.Text : $"{health.Text}：{error}";
+        HealthTooltip = string.IsNullOrEmpty(error) ? health.Text : Tr.WithDetail(health.Text, error);
 
         HasActiveGateway = entry is not null;
-        ActiveGatewayName = entry?.Profile.Name ?? "未选择网关";
+        ActiveGatewayName = entry is null ? Tr.NoGatewaySelected : Tr.GatewayName(entry.Profile.Name);
         ActiveGatewayKindText = entry?.Profile.Kind switch
         {
-            GatewayProfileKind.LocalIpc => "本机网关 · IPC",
-            GatewayProfileKind.RemoteWss => "远程网关 · WSS",
+            GatewayProfileKind.LocalIpc => Tr.LocalGatewayIpc,
+            GatewayProfileKind.RemoteWss => Tr.RemoteGatewayWss,
             _ => string.Empty,
         };
 
@@ -728,7 +743,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         foreach (GatewayWorkspaceEntry entry in _context.Workspace.GetGateways())
         {
             bool isActive = string.Equals(entry.Profile.Id, activeId, StringComparison.Ordinal);
-            var item = new GatewaySwitcherItemViewModel(entry.Profile.Id, entry.Profile.Name, entry.ConnectionState, isActive);
+            var item = new GatewaySwitcherItemViewModel(entry.Profile.Id, Tr.GatewayName(entry.Profile.Name), entry.ConnectionState, isActive);
             GatewayItems.Add(item);
             if (isActive)
             {
@@ -800,7 +815,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     /// <summary>Primary button text.</summary>
     [ObservableProperty]
-    private string _modalConfirmText = "确定";
+    private string _modalConfirmText = Tr.Ok;
 
     [ObservableProperty]
     private string _modalSecondaryText = string.Empty;
@@ -810,7 +825,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     /// <summary>Close button text; the close button also answers Esc.</summary>
     [ObservableProperty]
-    private string _modalCancelText = "取消";
+    private string _modalCancelText = Tr.Cancel;
 
     [ObservableProperty]
     private bool _isModalCancelVisible = true;
@@ -837,7 +852,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private bool _isModalCloseEnabled = true;
 
-    private string _modalPrimaryText = "确定";
+    private string _modalPrimaryText = Tr.Ok;
 
     public async Task<DialogResult> ShowDialogAsync(DialogRequest request)
     {
@@ -985,8 +1000,18 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private bool _isLocalServiceRunning;
 
+    private GatewayHostState? _localServiceState;
+
     [ObservableProperty]
-    private string _localServiceStatusText = "本机服务：未启动";
+    private string _localServiceStatusText = Tr.LocalServiceNotStarted;
+
+    private static string DescribeLocalService(GatewayHostState? state) => state switch
+    {
+        null => Tr.LocalServiceNotStarted,
+        { Running: false } => Tr.LocalServiceStopped,
+        { AttachedExternal: true } => Tr.LocalServiceAttached,
+        _ => Tr.LocalServiceRunning(state.OwnedProcessId),
+    };
 
     [RelayCommand]
     public async Task StartLocalServiceAsync()
@@ -999,11 +1024,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         try
         {
             await host.StartOrAttachAsync().ConfigureAwait(false);
-            _context.Notifications.Notify(NotificationSeverity.Success, "本机网关已启动");
+            _context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalGatewayStarted);
         }
         catch (Exception ex)
         {
-            _context.Notifications.Notify(NotificationSeverity.Error, "启动本机网关失败", ex.Message);
+            _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayStartFailed, ex.Message);
         }
     }
 
@@ -1020,10 +1045,10 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             if (host.CurrentState.AttachedExternal)
             {
                 DialogResult choice = await _context.Dialogs.ShowAsync(new DialogRequest(
-                        "停止外部本机服务",
-                        "当前附着的是外部已运行的 ais2api 实例，确定要发送优雅停止指令吗？")
+                        Tr.StopExternalServiceTitle,
+                        Tr.StopExternalServiceMessage)
                     {
-                        PrimaryText = "停止",
+                        PrimaryText = Tr.Stop,
                         IsDanger = true,
                     })
                     .ConfigureAwait(false);
@@ -1039,11 +1064,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 await host.StopOwnedAsync().ConfigureAwait(false);
             }
 
-            _context.Notifications.Notify(NotificationSeverity.Info, "本机网关已停止");
+            _context.Notifications.Notify(NotificationSeverity.Info, Tr.LocalGatewayStopped);
         }
         catch (Exception ex)
         {
-            _context.Notifications.Notify(NotificationSeverity.Error, "停止本机网关失败", ex.Message);
+            _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayStopFailed, ex.Message);
         }
     }
 
@@ -1058,11 +1083,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         try
         {
             await host.RestartAsync().ConfigureAwait(false);
-            _context.Notifications.Notify(NotificationSeverity.Success, "本机网关已重启");
+            _context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalGatewayRestarted);
         }
         catch (Exception ex)
         {
-            _context.Notifications.Notify(NotificationSeverity.Error, "重启本机网关失败", ex.Message);
+            _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayRestartFailed, ex.Message);
         }
     }
 
@@ -1182,6 +1207,41 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         data.TryGetProperty("phase", out JsonElement phase) &&
         phase.ValueKind == JsonValueKind.String &&
         phase.GetString() is "queued" or "finished" or "cancelled";
+
+    // ---------- Language ----------
+
+    /// <summary>
+    /// Refreshes the texts computed in the old language after a language switch: the navigation labels,
+    /// the gateway card and every page; then activates the current page again so its data is formatted
+    /// anew. <see cref="Views.ShellHostView"/> calls it on the UI thread before it rebuilds the views.
+    /// </summary>
+    public void ApplyLanguage()
+    {
+        foreach (NavigationItemViewModel item in NavigationItems)
+        {
+            item.RefreshLabels();
+        }
+
+        MoreItem.RefreshLabels();
+        RefreshGatewaySwitcher();
+        UpdateHealth();
+        LocalServiceStatusText = DescribeLocalService(_localServiceState);
+
+        // Open notifications were written in the old language; the dialog buttons get their texts on opening.
+        _context.Notifications.DismissAll();
+        if (!IsModalOpen)
+        {
+            ModalConfirmText = Tr.Ok;
+            ModalCancelText = Tr.Cancel;
+        }
+
+        foreach (ModuleViewModelBase page in Pages)
+        {
+            page.NotifyLanguageChanged();
+        }
+
+        _ = CurrentPage.ActivateAsync();
+    }
 
     public async ValueTask DisposeAsync()
     {

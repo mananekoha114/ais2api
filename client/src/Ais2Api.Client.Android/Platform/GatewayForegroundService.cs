@@ -13,6 +13,8 @@ using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.UI.Localization;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
@@ -106,6 +108,17 @@ public sealed class GatewayForegroundService : Service
         _platformPaths = new AndroidPlatformPaths(this);
         _resolvedPaths = _platformPaths.Resolve();
         EnsureNotificationChannel();
+        Locale.Changed += OnLanguageChanged;
+    }
+
+    /// <summary>Renames the channel (same ID) and posts the notification again in the new language.</summary>
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        EnsureNotificationChannel();
+        if (_gatewayRunning)
+        {
+            UpdateNotificationSafe();
+        }
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
@@ -139,6 +152,7 @@ public sealed class GatewayForegroundService : Service
 
     public override void OnDestroy()
     {
+        Locale.Changed -= OnLanguageChanged;
         try
         {
             StopGatewayInternalAsync(CancellationToken.None).GetAwaiter().GetResult();
@@ -591,13 +605,13 @@ public sealed class GatewayForegroundService : Service
 
         if (rotatePi is not null)
         {
-            using var rotateAction = new Notification.Action.Builder(actionIcon, "切换下一账号", rotatePi).Build();
+            using var rotateAction = new Notification.Action.Builder(actionIcon, Tr.NextAccount, rotatePi).Build();
             builder.AddAction(rotateAction);
         }
 
         if (stopPi is not null)
         {
-            using var stopAction = new Notification.Action.Builder(actionIcon, "停止服务", stopPi).Build();
+            using var stopAction = new Notification.Action.Builder(actionIcon, Tr.StopService, stopPi).Build();
             builder.AddAction(stopAction);
         }
 
@@ -611,9 +625,9 @@ public sealed class GatewayForegroundService : Service
             return;
         }
 
-        var channel = new NotificationChannel(ChannelId, "本地网关服务", NotificationImportance.Low)
+        var channel = new NotificationChannel(ChannelId, Tr.GatewayChannelName, NotificationImportance.Low)
         {
-            Description = "ais2api 本地 API 网关常驻后台运行状态",
+            Description = Tr.GatewayChannelDescription,
         };
         channel.SetShowBadge(false);
         nm.CreateNotificationChannel(channel);
