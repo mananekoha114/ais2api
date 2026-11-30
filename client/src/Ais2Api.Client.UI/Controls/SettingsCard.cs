@@ -9,6 +9,7 @@ using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 
 namespace Ais2Api.Client.UI.Controls;
 
@@ -41,6 +42,10 @@ public class SettingsCard : Button
     /// <summary>Icon name from Icons.axaml.</summary>
     public static readonly StyledProperty<string?> IconProperty =
         AvaloniaProperty.Register<SettingsCard, string?>(nameof(Icon));
+
+    /// <summary>Custom header in place of the icon, header and description texts, such as an avatar with two lines.</summary>
+    public static readonly StyledProperty<object?> HeaderContentProperty =
+        AvaloniaProperty.Register<SettingsCard, object?>(nameof(HeaderContent));
 
     /// <summary>Always puts the control under the text, for wide controls such as text boxes.</summary>
     public static readonly StyledProperty<bool> IsStackedProperty =
@@ -79,6 +84,12 @@ public class SettingsCard : Button
         set => SetValue(IconProperty, value);
     }
 
+    public object? HeaderContent
+    {
+        get => GetValue(HeaderContentProperty);
+        set => SetValue(HeaderContentProperty, value);
+    }
+
     public bool IsStacked
     {
         get => GetValue(IsStackedProperty);
@@ -109,6 +120,23 @@ public class SettingsCard : Button
             bool clickable = change.GetNewValue<bool>();
             PseudoClasses.Set(ClickablePseudoClass, clickable);
             Focusable = clickable;
+        }
+    }
+
+    // Cards listed in a SettingsExpander (directly or through an item template) become its rows; the
+    // expander's own header card does not.
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        SettingsExpander? expander = this.FindAncestorOfType<SettingsExpander>();
+        bool isItem = expander is not null && !ReferenceEquals(TemplatedParent, expander);
+        if (isItem && !Classes.Contains(SettingsExpander.ItemClass))
+        {
+            Classes.Add(SettingsExpander.ItemClass);
+        }
+        else if (!isItem)
+        {
+            Classes.Remove(SettingsExpander.ItemClass);
         }
     }
 

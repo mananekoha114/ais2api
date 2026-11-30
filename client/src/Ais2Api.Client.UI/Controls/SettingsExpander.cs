@@ -25,7 +25,7 @@ public class SettingsExpander : ItemsControl
 {
     public const string HeaderPartName = "PART_Header";
 
-    /// <summary>Class given to <see cref="SettingsCard"/> items so the theme lays them out as group rows.</summary>
+    /// <summary>Class that <see cref="SettingsCard"/> items take on so the theme lays them out as group rows.</summary>
     public const string ItemClass = "expander-item";
 
     private const string ExpandedPseudoClass = ":expanded";
@@ -102,15 +102,6 @@ public class SettingsExpander : ItemsControl
         if (change.Property == IsExpandedProperty)
         {
             PseudoClasses.Set(ExpandedPseudoClass, change.GetNewValue<bool>());
-        }
-    }
-
-    protected override void PrepareContainerForItemOverride(Control container, object? item, int index)
-    {
-        base.PrepareContainerForItemOverride(container, item, index);
-        if ((item ?? container) is SettingsCard card && !card.Classes.Contains(ItemClass))
-        {
-            card.Classes.Add(ItemClass);
         }
     }
 

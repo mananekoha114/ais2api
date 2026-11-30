@@ -1,0 +1,92 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.AccountImportView"
+             x:DataType="vm:AccountImportViewModel">
+  <!-- Form of the "import accounts" dialog; the dialog's primary button submits it. -->
+  <UserControl.Styles>
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+    <Style Selector="TextBox.mono">
+      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel Spacing="12">
+    <ListBox Classes="segmented"
+             HorizontalAlignment="Left"
+             ItemsSource="{Binding Modes}"
+             SelectedIndex="{Binding ModeIndex}"
+             IsEnabled="{Binding CanEdit}"
+             AutomationProperties.Name="导入方式">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:SegmentOption">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <c:FluentIcon Width="16" Height="16" VerticalAlignment="Center" Icon="{Binding Icon}" />
+            <TextBlock VerticalAlignment="Center" Text="{Binding Label}" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Description}" />
+    <c:InfoBar Severity="Error"
+               Message="{Binding Error}"
+               IsClosable="False"
+               IsVisible="{Binding HasError}" />
+    <StackPanel Spacing="4">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Classes="field-label" VerticalAlignment="Center" Text="凭据内容" />
+        <Button Grid.Column="1"
+                Classes="subtle"
+                Command="{Binding ImportFromFileCommand}"
+                IsEnabled="{Binding CanEdit}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <c:FluentIcon Icon="document_arrow_down" />
+            <TextBlock Text="从文件读取" />
+          </StackPanel>
+        </Button>
+      </Grid>
+      <TextBox Name="CookieInput"
+               Classes="mono"
+               Height="160"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               VerticalContentAlignment="Top"
+               Text="{Binding CookieText}"
+               PlaceholderText="SID=…; __Secure-1PSID=…   或粘贴 JSON"
+               IsEnabled="{Binding CanEdit}"
+               AutomationProperties.Name="凭据内容" />
+    </StackPanel>
+    <StackPanel Spacing="4">
+      <TextBlock Classes="field-label" Text="{Binding NameLabel}" />
+      <TextBox MaxLength="128"
+               Text="{Binding AccountName}"
+               IsEnabled="{Binding CanEdit}"
+               AutomationProperties.Name="{Binding NameLabel}" />
+    </StackPanel>
+    <Grid ColumnDefinitions="*,*" ColumnSpacing="12" IsVisible="{Binding IsVerify}">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="账号索引 authuser（可选）" />
+        <TextBox Text="{Binding AuthUser}"
+                 PlaceholderText="0"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="账号索引" />
+        <TextBlock Classes="caption critical" Text="请输入一到两位数字。" IsVisible="{Binding IsAuthUserInvalid}" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Spacing="4">
+        <TextBlock Classes="field-label" Text="预期邮箱（可选）" />
+        <TextBox Text="{Binding Email}"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="预期邮箱" />
+      </StackPanel>
+    </Grid>
+    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsImporting}">
+      <c:ProgressRing IsActive="{Binding IsImporting}" />
+      <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{Binding BusyText}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

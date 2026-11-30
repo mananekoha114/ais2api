@@ -27,8 +27,8 @@ internal sealed class ShotOptions
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              workspace, dashboard, accounts, account-details, account-import,
-                             models, keys, usage, logs, config, diagnostics, settings,
-                             password, more
+                             account-transfer, models, keys, usage, logs, config, diagnostics,
+                             settings, password, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -55,15 +55,18 @@ internal sealed class ShotOptions
         new("accounts", NavigationModule.Accounts),
         new("account-details", NavigationModule.Accounts, static shell =>
         {
-            // The account with cooldowns and today's usage shows the most of the details panel.
+            // The account with cooldowns and today's usage shows the most of the details page.
             AccountsViewModel accounts = shell.Accounts;
-            accounts.SelectedAccount = accounts.Accounts.FirstOrDefault(static row => row.Id == "demo-03") ?? accounts.Accounts.FirstOrDefault();
+            accounts.OpenDetailsCommand.Execute(
+                accounts.Accounts.FirstOrDefault(static row => row.Id == "demo-03") ?? accounts.Accounts.FirstOrDefault());
         }),
         new("account-import", NavigationModule.Accounts, static shell =>
         {
+            // The verifying mode shows every field of the dialog.
             shell.Accounts.OpenImportCommand.Execute(null);
-            shell.Accounts.IsVerifyImport = true;
+            shell.Accounts.Import.IsVerify = true;
         }),
+        new("account-transfer", NavigationModule.Accounts, static shell => shell.Accounts.OpenTransferCommand.Execute(null)),
         new("models", NavigationModule.Models),
         new("keys", NavigationModule.Keys),
         new("usage", NavigationModule.Stats),

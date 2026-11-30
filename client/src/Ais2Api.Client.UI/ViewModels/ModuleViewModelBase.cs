@@ -91,6 +91,16 @@ public abstract partial class ModuleViewModelBase : ObservableObject
 
     protected void NotifyCanGoBackChanged() => OnPropertyChanged(nameof(CanGoBack));
 
+    /// <summary>Leaves the current sub page, for the parent segment of a breadcrumb.</summary>
+    [RelayCommand]
+    private void NavigateBack()
+    {
+        if (CanGoBack)
+        {
+            GoBack();
+        }
+    }
+
     public virtual Task ActivateAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public virtual Task DeactivateAsync() => Task.CompletedTask;
@@ -147,7 +157,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
         }
     }
 
-    protected static string FormatException(Exception ex) => ex switch
+    protected internal static string FormatException(Exception ex) => ex switch
     {
         AcpRpcException rpc => GatewayFormatters.DescribeError(rpc.Status, rpc.Code, rpc.Message),
         AcpAuthenticationException auth => GatewayFormatters.DescribeError(auth.Status, auth.Code, auth.Message),

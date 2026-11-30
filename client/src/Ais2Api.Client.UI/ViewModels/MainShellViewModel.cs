@@ -455,11 +455,27 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         ModuleViewModelBase next = ResolveModuleViewModel(module);
         if (ReferenceEquals(CurrentPage, next))
         {
+            // As in the Windows 11 Settings app, choosing the current page again leaves its sub page.
+            if (next.CanGoBack)
+            {
+                _context.Dispatcher.Post(next.GoBack);
+            }
+
             return;
         }
 
-        await CurrentPage.DeactivateAsync().ConfigureAwait(false);
-        _context.Dispatcher.Post(() => CurrentPage = next);
+        ModuleViewModelBase previous = CurrentPage;
+        await previous.DeactivateAsync().ConfigureAwait(false);
+        _context.Dispatcher.Post(() =>
+        {
+            CurrentPage = next;
+
+            // A page comes back at its top level.
+            if (previous.CanGoBack)
+            {
+                previous.GoBack();
+            }
+        });
         await next.ActivateAsync().ConfigureAwait(false);
     }
 
@@ -802,6 +818,27 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private bool _isModalDanger;
 
+    [ObservableProperty]
+    private bool _hasModalMessage;
+
+    /// <summary>The form of the open dialog, if any.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasModalContent))]
+    private IDialogContent? _modalContent;
+
+    public bool HasModalContent => ModalContent is not null;
+
+    [ObservableProperty]
+    private bool _isModalWide;
+
+    [ObservableProperty]
+    private bool _isModalPrimaryEnabled = true;
+
+    [ObservableProperty]
+    private bool _isModalCloseEnabled = true;
+
+    private string _modalPrimaryText = "确定";
+
     public async Task<DialogResult> ShowDialogAsync(DialogRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -825,6 +862,16 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 ModalCancelText = request.CloseText ?? string.Empty;
                 IsModalCancelVisible = request.CloseText is not null;
                 IsModalDanger = request.IsDanger;
+                HasModalMessage = request.Message.Length > 0;
+                IsModalWide = request.IsWide;
+                _modalPrimaryText = request.PrimaryText;
+                ModalContent = request.Content;
+                if (request.Content is not null)
+                {
+                    request.Content.PropertyChanged += OnModalContentPropertyChanged;
+                }
+
+                UpdateModalContentState();
                 IsModalOpen = true;
             });
 
@@ -838,24 +885,86 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             {
                 IsModalOpen = false;
                 ModalPromptText = string.Empty;
+                if (ModalContent is not null)
+                {
+                    ModalContent.PropertyChanged -= OnModalContentPropertyChanged;
+                    ModalContent = null;
+                }
+
+                UpdateModalContentState();
             });
             _modalGate.Release();
         }
     }
 
-    /// <summary>Primary button.</summary>
+    // The form may change from a background thread while it submits.
+    private void OnModalContentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) =>
+        _context.Dispatcher.Post(UpdateModalContentState);
+
+    private void UpdateModalContentState()
+    {
+        IDialogContent? content = ModalContent;
+        IsModalPrimaryEnabled = content?.CanSubmit ?? true;
+        IsModalCloseEnabled = content?.CanClose ?? true;
+        ModalConfirmText = content?.SubmitText ?? _modalPrimaryText;
+    }
+
+    private static async Task SubmitModalContentAsync(IDialogContent content, TaskCompletionSource<ModalCompletion> completion)
+    {
+        bool close;
+        try
+        {
+            close = await content.SubmitAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The form reports its own errors; an unexpected one keeps the dialog open.
+            close = false;
+        }
+
+        if (close)
+        {
+            completion.TrySetResult(new ModalCompletion(DialogButton.Primary, string.Empty));
+        }
+    }
+
+    /// <summary>Primary button; with a form, the form decides whether the dialog closes.</summary>
     [RelayCommand]
-    public void ConfirmModal() =>
-        _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.Primary, ModalPromptText ?? string.Empty));
+    public void ConfirmModal()
+    {
+        if (_activeModalTcs is not { } completion)
+        {
+            return;
+        }
+
+        if (ModalContent is { } content)
+        {
+            if (content.CanSubmit)
+            {
+                _ = SubmitModalContentAsync(content, completion);
+            }
+
+            return;
+        }
+
+        completion.TrySetResult(new ModalCompletion(DialogButton.Primary, ModalPromptText ?? string.Empty));
+    }
 
     [RelayCommand]
     public void SecondaryModal() =>
         _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.Secondary, ModalPromptText ?? string.Empty));
 
-    /// <summary>Close button.</summary>
+    /// <summary>Close button; a busy form keeps the dialog open.</summary>
     [RelayCommand]
-    public void CancelModal() =>
+    public void CancelModal()
+    {
+        if (ModalContent is { CanClose: false })
+        {
+            return;
+        }
+
         _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.None, string.Empty));
+    }
 
     /// <summary>Esc: the close button, or the only button of an information dialog.</summary>
     [RelayCommand]

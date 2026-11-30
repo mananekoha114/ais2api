@@ -14,9 +14,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Shapes;
+using Avalonia.Controls.Templates;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Logging;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -74,6 +76,30 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 // Tone changes after load restyle the template.
                 badges[SemanticTone.Neutral].Tone = SemanticTone.Critical;
                 Assert.Same(Resource("Ais.CriticalBackgroundBrush"), badges[SemanticTone.Neutral].Background);
+            };
+        });
+
+    [Fact]
+    public Task SubtleStatusBadgeColorsOnlyItsIcon() =>
+        RunInWindow("Light", 600, panel =>
+        {
+            var subtle = new StatusBadge { Appearance = StatusBadgeAppearance.Subtle, Tone = SemanticTone.Critical, Text = "已过期", Icon = "warning" };
+            var neutral = new StatusBadge { Appearance = StatusBadgeAppearance.Subtle, Text = "已禁用", Icon = "circle" };
+            panel.Children.Add(subtle);
+            panel.Children.Add(neutral);
+            return () =>
+            {
+                Assert.Contains(":subtle", subtle.Classes);
+                Assert.Equal(Brushes.Transparent, subtle.Background);
+                Assert.Equal(new Thickness(0), subtle.Padding);
+                Assert.Same(Resource("Ais.TextSecondaryBrush"), Part<TextBlock>(subtle, "PART_Text").Foreground);
+                Assert.Same(Resource("Ais.CriticalBrush"), Part<FluentIcon>(subtle, "PART_Icon").Foreground);
+                Assert.Same(Resource("Ais.TextSecondaryBrush"), Part<FluentIcon>(neutral, "PART_Icon").Foreground);
+
+                // Back to the filled pill.
+                subtle.Appearance = StatusBadgeAppearance.Filled;
+                Assert.DoesNotContain(":subtle", subtle.Classes);
+                Assert.Same(Resource("Ais.CriticalBackgroundBrush"), subtle.Background);
             };
         });
 
@@ -241,11 +267,12 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
             return () =>
             {
                 Assert.DoesNotContain(":stacked", wide.Classes);
-                Assert.Equal(2, Grid.GetColumn(Part<ContentPresenter>(wide, "PART_ContentPresenter")));
+                Assert.Equal(2, Grid.GetColumn(Part<Panel>(wide, "PART_ContentHost")));
                 Assert.True(Part<FluentIcon>(wide, "PART_Icon").IsVisible);
                 Assert.True(wide.Bounds.Height >= 68);
                 Assert.Contains(":stacked", stacked.Classes);
-                Assert.Equal(1, Grid.GetRow(Part<ContentPresenter>(stacked, "PART_ContentPresenter")));
+                Assert.Equal(1, Grid.GetRow(Part<Panel>(stacked, "PART_ContentHost")));
+                Assert.Equal(HorizontalAlignment.Stretch, Part<ContentPresenter>(stacked, "PART_ContentPresenter").HorizontalAlignment);
                 Assert.False(Part<FluentIcon>(stacked, "PART_Icon").IsVisible);
                 Assert.False(Part<TextBlock>(stacked, "PART_Description").IsVisible);
 
@@ -265,9 +292,19 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         RunInWindow("Light", 800, panel =>
         {
             var card = new SettingsCard { Header = "主题", Description = "跟随系统", Icon = "dark_theme", Content = new ToggleSwitch() };
+            var value = new TextBlock { Text = "1" };
+            var valueCard = new SettingsCard { Header = "账号索引", Content = value };
             panel.Children.Add(card);
+            panel.Children.Add(valueCard);
             return () =>
             {
+                // A value narrower than the content column sits at its right edge.
+                Panel valueHost = Part<Panel>(valueCard, "PART_ContentHost");
+                Assert.Equal(120, valueHost.Bounds.Width);
+                Point valueEnd = value.TranslatePoint(new Point(value.Bounds.Width, 0), valueHost)!.Value;
+                Assert.Equal(valueHost.Bounds.Width, valueEnd.X, 1);
+                Assert.True(value.Bounds.Width < 20);
+
                 Assert.Equal(new Thickness(16), card.Padding);
                 Assert.Equal(new CornerRadius(4), card.CornerRadius);
                 Assert.True(card.Bounds.Height >= 68);
@@ -275,7 +312,7 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 FluentIcon icon = Part<FluentIcon>(card, "PART_Icon");
                 Assert.Equal(20, icon.Width);
                 Assert.Equal(new Thickness(2, 0, 20, 0), icon.Margin);
-                ContentPresenter content = Part<ContentPresenter>(card, "PART_ContentPresenter");
+                Panel content = Part<Panel>(card, "PART_ContentHost");
                 Assert.Equal(120, content.MinWidth);
                 Assert.Equal(0, Grid.GetRow(content));
                 Assert.False(Part<FluentIcon>(card, "PART_ActionIcon").IsVisible);
@@ -328,6 +365,50 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 Click(plain);
                 Assert.Equal(new object?[] { "logs" }, command.Parameters);
                 Assert.Same(Resource("Ais.CardDefaultBrush"), Part<Border>(plain, "PART_Root").Background);
+            };
+        });
+
+    [Fact]
+    public Task SettingsCardShowsCustomHeaderContentInPlaceOfItsTexts() =>
+        RunInWindow("Dark", 800, panel =>
+        {
+            var custom = new TextBlock { Text = "Demo One" };
+            var card = new SettingsCard { Header = "ignored", Icon = "people", HeaderContent = custom, IsClickEnabled = true };
+            panel.Children.Add(card);
+            return () =>
+            {
+                Assert.True(custom.IsEffectivelyVisible);
+                Assert.False(Part<StackPanel>(card, "PART_Text").IsVisible);
+                Assert.True(card.Bounds.Height >= 68);
+
+                card.HeaderContent = null;
+                panel.UpdateLayout();
+                Assert.True(Part<StackPanel>(card, "PART_Text").IsVisible);
+                Assert.False(Part<ContentPresenter>(card, "PART_HeaderPresenter").IsVisible);
+            };
+        });
+
+    [Fact]
+    public Task SettingsExpanderLaysOutTemplatedItemsAsRows() =>
+        RunInWindow("Light", 700, panel =>
+        {
+            var expander = new SettingsExpander
+            {
+                Header = "冷却",
+                IsExpanded = true,
+                ItemsSource = new[] { "全局", "gemini-3.1-pro" },
+                ItemTemplate = new FuncDataTemplate<string>(static (model, _) => new SettingsCard { Header = model }),
+            };
+            panel.Children.Add(expander);
+            return () =>
+            {
+                SettingsCard[] rows = expander.GetVisualDescendants().OfType<SettingsCard>()
+                    .Where(card => !ReferenceEquals(card, Part<SettingsCard>(expander, "PART_Header")))
+                    .ToArray();
+                Assert.Equal(2, rows.Length);
+                Assert.All(rows, row => Assert.Contains(SettingsExpander.ItemClass, row.Classes));
+                Assert.All(rows, row => Assert.Equal(new Thickness(58, 8, 44, 8), row.Padding));
+                Assert.DoesNotContain(SettingsExpander.ItemClass, Part<SettingsCard>(expander, "PART_Header").Classes);
             };
         });
 

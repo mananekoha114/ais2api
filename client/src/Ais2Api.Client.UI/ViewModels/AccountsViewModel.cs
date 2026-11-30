@@ -28,6 +28,8 @@ public sealed record DailyQuotaRowViewModel(
     bool HasLimits)
 {
     public string StatusText => Exhausted ? "已用完" : HasLimits ? "可用" : "无已知上限";
+
+    public string UsageText => $"次数 {RequestsCell} · Token {TokensCell}";
 }
 
 /// <summary>One cooldown of an account (WebUI cooldown table row).</summary>
@@ -40,7 +42,10 @@ public sealed record CooldownRowViewModel(
     bool Indefinite,
     bool Ended,
     string UntilText,
-    string UntilTitle);
+    string UntilTitle)
+{
+    public string DetailText => $"{Reason} · {Count.ToString(CultureInfo.InvariantCulture)} 次";
+}
 
 /// <summary>A segment of the account status filter with its live count.</summary>
 public sealed partial class AccountFilterOption : ObservableObject
@@ -68,12 +73,11 @@ public sealed record SegmentOption(string Label, string Icon);
 /// <summary>Another connected gateway that accounts can be synchronized to.</summary>
 public sealed record SyncTargetOption(string Id, string Name);
 
-/// <summary>What the accounts side panel shows.</summary>
-public enum AccountsPanel
+/// <summary>The sub page the accounts page shows over its list.</summary>
+public enum AccountsSubPage
 {
     None,
     Details,
-    Import,
     Transfer,
 }
 
@@ -208,7 +212,7 @@ public sealed partial class AccountRowViewModel : ObservableObject
     public ObservableCollection<CooldownRowViewModel> Cooldowns { get; } = [];
     public bool HasCooldowns => Cooldowns.Count > 0;
 
-    /// <summary>Checked in the backup and sync panel to export or sync only some accounts.</summary>
+    /// <summary>Checked on the backup and sync page to export or sync only some accounts.</summary>
     [ObservableProperty]
     private bool _isSelectedForSync;
 
@@ -218,16 +222,16 @@ public sealed partial class AccountRowViewModel : ObservableObject
 }
 
 /// <summary>
-/// Accounts page (WebUI AccountsView): the account list with search and status filter, a side panel
-/// with the details of the selected account (fingerprint, backend, quotas, cooldowns, maintenance),
-/// Cookie import in direct or verified mode, and encrypted <c>.ais2vault</c> backup and sync to other
-/// connected gateways.
+/// Accounts page: the account list with search and status filter; drill-in sub pages for the details
+/// of an account (fingerprint, backend, quotas, cooldowns, maintenance) and for encrypted
+/// <c>.ais2vault</c> backup and sync to other connected gateways; Cookie import in direct or verified
+/// mode as a dialog (<see cref="AccountImportViewModel"/>).
 /// </summary>
 public sealed partial class AccountsViewModel : ModuleViewModelBase
 {
     private const int OperationTimeoutMinutes = 10;
 
-    private readonly List<AccountRowViewModel> _allAccounts = [];
+    private readonly ObservableCollection<AccountRowViewModel> _allAccounts = [];
     private FingerprintViewDto? _fingerprint;
     private QuotaStatusDto? _quotas;
     private bool _selectionGuard;
@@ -237,10 +241,18 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         : base(context, NavigationModule.Accounts, "账号")
     {
         FilterOptions = [new("all", "全部"), new("available", "可用"), new("unavailable", "不可用")];
+        Import = new AccountImportViewModel(context, GetConnectedSession, RefreshAsync);
         UpdateQuotaCountdown();
     }
 
+    /// <summary>The rows that pass the search and the filter.</summary>
     public ObservableCollection<AccountRowViewModel> Accounts { get; } = [];
+
+    /// <summary>Every account, for the backup and sync selection.</summary>
+    public IReadOnlyList<AccountRowViewModel> AllAccounts => _allAccounts;
+
+    /// <summary>Form of the import dialog.</summary>
+    public AccountImportViewModel Import { get; }
 
     public IReadOnlyList<AccountFilterOption> FilterOptions { get; }
 
@@ -312,78 +324,29 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     [ObservableProperty]
     private bool _isRefreshingQuotas;
 
-    // ---- Side panel ----
+    // ---- Sub pages ----
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsPanelOpen), nameof(IsDetailsOpen), nameof(IsImportOpen), nameof(IsTransferOpen), nameof(PanelTitle))]
-    private AccountsPanel _panel;
+    [NotifyPropertyChangedFor(nameof(IsListVisible), nameof(IsDetailsOpen), nameof(IsTransferOpen), nameof(SubPageTitle))]
+    private AccountsSubPage _subPage;
 
-    public bool IsPanelOpen => Panel != AccountsPanel.None;
-    public bool IsDetailsOpen => Panel == AccountsPanel.Details;
-    public bool IsImportOpen => Panel == AccountsPanel.Import;
-    public bool IsTransferOpen => Panel == AccountsPanel.Transfer;
+    public bool IsListVisible => SubPage == AccountsSubPage.None;
+    public bool IsDetailsOpen => SubPage == AccountsSubPage.Details;
+    public bool IsTransferOpen => SubPage == AccountsSubPage.Transfer;
 
-    public string PanelTitle => Panel switch
+    /// <summary>Last segment of the breadcrumb: the account name, or the backup page.</summary>
+    public string SubPageTitle => SubPage switch
     {
-        AccountsPanel.Details => "账号详情",
-        AccountsPanel.Import => "导入账号",
-        AccountsPanel.Transfer => "加密备份与同步",
+        AccountsSubPage.Details => SelectedAccount?.DisplayName ?? string.Empty,
+        AccountsSubPage.Transfer => "加密备份与同步",
         _ => string.Empty,
     };
 
-    // ---- Import ----
+    public override bool CanGoBack => SubPage != AccountsSubPage.None;
 
-    /// <summary>Verified import: the backend confirms the Google identity in a browser before saving.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ImportModeIndex), nameof(ImportDescription), nameof(ImportNameLabel), nameof(ImportSubmitText), nameof(ImportBusyText))]
-    private bool _isVerifyImport;
+    public override void GoBack() => ShowSubPage(AccountsSubPage.None);
 
-    public IReadOnlyList<SegmentOption> ImportModes { get; } =
-        [new SegmentOption("直接导入", "arrow_upload"), new SegmentOption("验证后导入", "shield")];
-
-    public int ImportModeIndex
-    {
-        get => IsVerifyImport ? 1 : 0;
-        set => IsVerifyImport = value == 1;
-    }
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSubmitImport))]
-    private string _importCookieText = string.Empty;
-
-    [ObservableProperty]
-    private string _importAccountName = string.Empty;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsImportAuthUserInvalid), nameof(CanSubmitImport))]
-    private string _importAuthUser = string.Empty;
-
-    [ObservableProperty]
-    private string _importEmail = string.Empty;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSubmitImport), nameof(CanEditImport))]
-    private bool _isImporting;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasImportError))]
-    private string _importError = string.Empty;
-
-    public bool HasImportError => ImportError.Length > 0;
-    public bool CanEditImport => !IsImporting;
-
-    public bool IsImportAuthUserInvalid =>
-        IsVerifyImport && ImportAuthUser.Trim().Length > 0 && !AuthUserPattern().IsMatch(ImportAuthUser.Trim());
-
-    public bool CanSubmitImport => ImportCookieText.Trim().Length > 0 && !IsImporting && !IsImportAuthUserInvalid;
-
-    public string ImportDescription => IsVerifyImport
-        ? "后端会启动浏览器确认 Google 账号身份后再保存；重复导入会更新同一账号。未指定账号索引时依次探测 0–7，单个索引未登录会继续，连续三次失败后停止，最长可能需要数分钟。storage state 中的 localStorage 会被丢弃，仅保留 Cookie。"
-        : "支持 Cookie 请求头、Netscape Cookie 文本、Cookie JSON、storage state 和凭据包。凭据保存在后端数据库，不会出现在列表中。";
-
-    public string ImportNameLabel => IsVerifyImport ? "名称前缀（可选）" : "名称（可选）";
-    public string ImportSubmitText => IsVerifyImport ? "验证并导入" : "导入";
-    public string ImportBusyText => IsVerifyImport ? "正在启动浏览器验证身份，请稍候…" : "正在导入…";
+    partial void OnSubPageChanged(AccountsSubPage value) => NotifyCanGoBackChanged();
 
     // ---- Fingerprint and backend of the selected account ----
 
@@ -513,7 +476,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         {
             int selected = _allAccounts.Count(static row => row.IsSelectedForSync);
             return selected == 0
-                ? $"将处理全部 {_allAccounts.Count.ToString(CultureInfo.InvariantCulture)} 个账号；在列表中勾选账号可只处理所选账号。"
+                ? $"将处理全部 {_allAccounts.Count.ToString(CultureInfo.InvariantCulture)} 个账号；勾选账号可只处理所选账号。"
                 : $"已选择 {selected.ToString(CultureInfo.InvariantCulture)} 个账号。";
         }
     }
@@ -526,6 +489,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
     partial void OnSelectedAccountChanged(AccountRowViewModel? oldValue, AccountRowViewModel? newValue)
     {
+        OnPropertyChanged(nameof(SubPageTitle));
         if (_selectionGuard)
         {
             return;
@@ -533,15 +497,15 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
         if (newValue is null)
         {
-            if (Panel == AccountsPanel.Details)
+            if (SubPage == AccountsSubPage.Details)
             {
-                Panel = AccountsPanel.None;
+                SubPage = AccountsSubPage.None;
             }
 
             return;
         }
 
-        Panel = AccountsPanel.Details;
+        SubPage = AccountsSubPage.Details;
         if (oldValue?.Id != newValue.Id)
         {
             _ = LoadFingerprintAsync(newValue.Id);
@@ -664,12 +628,15 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         OnPropertyChanged(nameof(SelectedSyncTarget));
     }
 
-    /// <summary>Rebuilds the visible rows; the selection follows the selected account to its new row.</summary>
+    /// <summary>
+    /// Rebuilds the visible rows. The details page follows its account to the new row, even when the
+    /// filter now hides it, and closes only when the account is gone.
+    /// </summary>
     private void ApplyFilter()
     {
         string query = SearchQuery.Trim();
         string? selectedId = SelectedAccount?.Id;
-        AccountRowViewModel? reselected = null;
+        AccountRowViewModel? reselected = selectedId is null ? null : _allAccounts.FirstOrDefault(row => row.Id == selectedId);
 
         _selectionGuard = true;
         try
@@ -677,15 +644,9 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             Accounts.Clear();
             foreach (AccountRowViewModel row in _allAccounts)
             {
-                if (!MatchesFilter(row) || !MatchesQuery(row, query))
+                if (MatchesFilter(row) && MatchesQuery(row, query))
                 {
-                    continue;
-                }
-
-                Accounts.Add(row);
-                if (row.Id == selectedId)
-                {
-                    reselected = row;
+                    Accounts.Add(row);
                 }
             }
 
@@ -697,10 +658,10 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         }
 
         HasVisibleAccounts = Accounts.Count > 0;
-        if (selectedId is not null && reselected is null && Panel == AccountsPanel.Details)
+        if (selectedId is not null && reselected is null && SubPage == AccountsSubPage.Details)
         {
-            // The selected account was deleted or filtered out.
-            Panel = AccountsPanel.None;
+            // The account was deleted.
+            SubPage = AccountsSubPage.None;
         }
     }
 
@@ -721,13 +682,23 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         row.AuthUser.Contains(query, StringComparison.OrdinalIgnoreCase) ||
         row.TierText.Contains(query, StringComparison.OrdinalIgnoreCase);
 
-    // ---- Panel ----
+    // ---- Sub pages and the import dialog ----
+
+    /// <summary>Opens the details sub page of an account.</summary>
+    [RelayCommand]
+    private void OpenDetails(AccountRowViewModel? item)
+    {
+        if (item is not null)
+        {
+            SelectedAccount = item;
+        }
+    }
 
     [RelayCommand]
     private void OpenImport()
     {
-        ResetImportForm();
-        ShowPanel(AccountsPanel.Import);
+        Import.Reset();
+        _ = ShowImportDialogAsync("导入账号");
     }
 
     /// <summary>Verified import prefilled with the account's index and email, which updates the same account.</summary>
@@ -735,45 +706,47 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     private void OpenReimport(AccountRowViewModel? item)
     {
         AccountRowViewModel? target = item ?? SelectedAccount;
-        ResetImportForm();
-        IsVerifyImport = true;
-        if (target is not null)
-        {
-            ImportAuthUser = target.AuthUser;
-            ImportEmail = target.Email;
-        }
-
-        ShowPanel(AccountsPanel.Import);
+        Import.Reset(verify: true, authUser: target?.AuthUser ?? string.Empty, email: target?.Email ?? string.Empty);
+        _ = ShowImportDialogAsync("重新导入 Cookie");
     }
 
-    [RelayCommand]
-    private void OpenTransfer() => ShowPanel(AccountsPanel.Transfer);
-
-    [RelayCommand]
-    private void ClosePanel()
-    {
-        if (IsImporting)
+    private Task<DialogResult> ShowImportDialogAsync(string title) =>
+        Context.Dialogs.ShowAsync(new DialogRequest(title, string.Empty)
         {
-            return;
-        }
+            Content = Import,
+            PrimaryText = "导入",
+            IsWide = true,
+        });
 
-        ShowPanel(AccountsPanel.None);
-    }
+    [RelayCommand]
+    private void OpenTransfer() => ShowSubPage(AccountsSubPage.Transfer);
 
-    /// <summary>Shows a panel other than the details, clearing the list selection without closing it.</summary>
-    private void ShowPanel(AccountsPanel panel)
+    /// <summary>Shows a sub page, or the list; leaving the details clears the selection.</summary>
+    private void ShowSubPage(AccountsSubPage page)
     {
         _selectionGuard = true;
         try
         {
-            SelectedAccount = null;
+            SelectedAccount = page == AccountsSubPage.Details ? SelectedAccount : null;
         }
         finally
         {
             _selectionGuard = false;
         }
 
-        Panel = panel;
+        SubPage = page;
+    }
+
+    [RelayCommand]
+    public async Task CopyAccountIdAsync(string? id)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return;
+        }
+
+        await Context.SystemIntegration.CopyTextAsync(id).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Info, "已复制账号 ID");
     }
 
     // ---- Page commands ----
@@ -1115,139 +1088,6 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
     private static string IdentityLabel(string? identity) => identity == "firefox" ? "Firefox" : "—";
 
-    // ---- Import ----
-
-    private void ResetImportForm()
-    {
-        IsVerifyImport = false;
-        ImportCookieText = string.Empty;
-        ImportAccountName = string.Empty;
-        ImportAuthUser = string.Empty;
-        ImportEmail = string.Empty;
-        ImportError = string.Empty;
-    }
-
-    [RelayCommand]
-    public async Task SubmitImportAsync()
-    {
-        string raw = ImportCookieText.Trim();
-        if (raw.Length == 0 || IsImporting)
-        {
-            return;
-        }
-
-        if (IsImportAuthUserInvalid)
-        {
-            ImportError = "账号索引 authuser 应为一到两位数字。";
-            return;
-        }
-
-        AcpSessionClient? session = GetConnectedSession();
-        if (session is null)
-        {
-            ImportError = "当前未连接网关。";
-            return;
-        }
-
-        ImportError = string.Empty;
-        IsImporting = true;
-        try
-        {
-            string? name = string.IsNullOrWhiteSpace(ImportAccountName) ? null : ImportAccountName.Trim();
-            JsonElement input = ParseCredentialInput(raw);
-            if (IsVerifyImport)
-            {
-                // The server takes Cookie input or a storage state, never both.
-                bool storageState = input.ValueKind == JsonValueKind.Object &&
-                    (input.TryGetProperty("origins", out _) || input.TryGetProperty("cookies", out _));
-                string authUser = ImportAuthUser.Trim();
-                string email = ImportEmail.Trim();
-                AccountProbeImportResponse result = await session.ProbeImportAccountAsync(new AccountProbeImportRequest
-                {
-                    StorageState = storageState ? input : null,
-                    Cookies = storageState ? null : input,
-                    AuthUser = authUser.Length > 0 ? authUser : null,
-                    Email = email.Length > 0 ? email : null,
-                    NamePrefix = name,
-                }).ConfigureAwait(false);
-                Context.Notifications.Notify(
-                    NotificationSeverity.Success,
-                    $"已验证并导入 {result.ImportedCount.ToString(CultureInfo.InvariantCulture)} 个账号",
-                    GatewayFormatters.DescribeProbeImport(result));
-            }
-            else
-            {
-                AccountImportResponse result = await session.ImportAccountAsync(new AccountImportRequest { Input = input, Name = name })
-                    .ConfigureAwait(false);
-                Context.Notifications.Notify(
-                    NotificationSeverity.Success,
-                    $"已导入 {result.Imported.ToString(CultureInfo.InvariantCulture)} 个账号",
-                    "建议随后执行一次账号探测以确认登录状态。");
-            }
-
-            IsImporting = false;
-            Context.Dispatcher.Post(() =>
-            {
-                ResetImportForm();
-                Panel = AccountsPanel.None;
-            });
-            await RefreshAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ImportError = FormatException(ex);
-        }
-        finally
-        {
-            IsImporting = false;
-        }
-    }
-
-    [RelayCommand]
-    public Task ImportCookieFromFileAsync() => RunSafelyAsync(async () =>
-    {
-        string? content = await Context.Files.OpenTextFileAsync("选择凭据文件", ["json", "txt"])
-            .ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            return;
-        }
-
-        if (content.Length > 1024 * 1024)
-        {
-            ImportError = "文件超过 1 MiB。";
-            return;
-        }
-
-        ImportCookieText = content;
-    });
-
-    /// <summary>JSON text becomes the JSON value; anything else (Cookie header, Netscape text) a JSON string.</summary>
-    private static JsonElement ParseCredentialInput(string raw)
-    {
-        if (raw.StartsWith('[') || raw.StartsWith('{'))
-        {
-            try
-            {
-                using JsonDocument doc = JsonDocument.Parse(raw);
-                return doc.RootElement.Clone();
-            }
-            catch (JsonException)
-            {
-                // Not JSON after all: send it as Cookie text.
-            }
-        }
-
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStringValue(raw);
-        }
-
-        using JsonDocument text = JsonDocument.Parse(buffer.ToArray());
-        return text.RootElement.Clone();
-    }
-
     // ---- Backup and sync ----
 
     /// <summary>
@@ -1470,7 +1310,4 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
     [GeneratedRegex(@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
     private static partial Regex LocalePattern();
-
-    [GeneratedRegex(@"^\d{1,2}$")]
-    private static partial Regex AuthUserPattern();
 }

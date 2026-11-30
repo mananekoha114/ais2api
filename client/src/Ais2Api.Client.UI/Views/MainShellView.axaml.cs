@@ -160,6 +160,12 @@ public partial class MainShellView : UserControl
                 DialogPrompt.Focus(NavigationMethod.Tab);
                 DialogPrompt.SelectAll();
             }
+            else if (_viewModel.HasModalContent &&
+                     DialogContent.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(static box => box.IsEffectivelyEnabled) is { } field)
+            {
+                // A form starts in its first text field.
+                field.Focus(NavigationMethod.Tab);
+            }
             else
             {
                 DialogPrimary.Focus(NavigationMethod.Tab);

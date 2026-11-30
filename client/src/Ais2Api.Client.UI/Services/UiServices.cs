@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.ComponentModel;
 using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
@@ -121,6 +122,25 @@ public enum DialogButton
     Secondary,
 }
 
+/// <summary>
+/// A view model shown in a dialog under its message, turned into a view by <see cref="AotViewLocator"/>.
+/// It takes over the primary button: whether it is enabled, its text, and what it does.
+/// </summary>
+public interface IDialogContent : INotifyPropertyChanged
+{
+    /// <summary>Whether the primary button is enabled.</summary>
+    bool CanSubmit { get; }
+
+    /// <summary>Text of the primary button; null keeps <see cref="DialogRequest.PrimaryText"/>.</summary>
+    string? SubmitText { get; }
+
+    /// <summary>Whether the close button and Esc may close the dialog (false while it is busy).</summary>
+    bool CanClose { get; }
+
+    /// <summary>Runs for the primary button; true closes the dialog, false keeps it open (for example on an error).</summary>
+    Task<bool> SubmitAsync();
+}
+
 /// <summary>A text field shown under the dialog message.</summary>
 public sealed record DialogPrompt(string Placeholder = "", bool IsSecret = false, string InitialText = "");
 
@@ -140,6 +160,12 @@ public sealed record DialogRequest(string Title, string Message)
     public bool IsDanger { get; init; }
 
     public DialogPrompt? Prompt { get; init; }
+
+    /// <summary>A form shown under the message; it decides when the primary button closes the dialog.</summary>
+    public IDialogContent? Content { get; init; }
+
+    /// <summary>540 DIPs wide instead of 440, for forms.</summary>
+    public bool IsWide { get; init; }
 }
 
 public sealed record DialogResult(DialogButton Button, string? InputText = null)

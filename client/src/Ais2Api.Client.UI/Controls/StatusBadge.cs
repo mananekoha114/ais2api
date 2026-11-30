@@ -27,13 +27,28 @@ internal static class TonePseudoClasses
     }
 }
 
+/// <summary>How a <see cref="StatusBadge"/> is drawn.</summary>
+public enum StatusBadgeAppearance
+{
+    /// <summary>A tinted pill, for places that need emphasis such as a details header.</summary>
+    Filled,
+
+    /// <summary>Just the icon and the text, the tone on the icon only, for lists.</summary>
+    Subtle,
+}
+
 /// <summary>
 /// Pill with an optional filled icon and a short status text (WebUI <c>.badge</c>). The tone sets the
 /// colors; the text always states the status, so it never depends on color alone.
 /// </summary>
-[PseudoClasses(TonePseudoClasses.Success, TonePseudoClasses.Caution, TonePseudoClasses.Critical)]
+[PseudoClasses(TonePseudoClasses.Success, TonePseudoClasses.Caution, TonePseudoClasses.Critical, SubtlePseudoClass)]
 public class StatusBadge : TemplatedControl
 {
+    private const string SubtlePseudoClass = ":subtle";
+
+    public static readonly StyledProperty<StatusBadgeAppearance> AppearanceProperty =
+        AvaloniaProperty.Register<StatusBadge, StatusBadgeAppearance>(nameof(Appearance));
+
     public static readonly StyledProperty<SemanticTone> ToneProperty =
         AvaloniaProperty.Register<StatusBadge, SemanticTone>(nameof(Tone), SemanticTone.Neutral);
 
@@ -64,12 +79,22 @@ public class StatusBadge : TemplatedControl
         set => SetValue(IconProperty, value);
     }
 
+    public StatusBadgeAppearance Appearance
+    {
+        get => GetValue(AppearanceProperty);
+        set => SetValue(AppearanceProperty, value);
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == ToneProperty)
         {
             TonePseudoClasses.Apply(PseudoClasses, Tone);
+        }
+        else if (change.Property == AppearanceProperty)
+        {
+            PseudoClasses.Set(SubtlePseudoClass, Appearance == StatusBadgeAppearance.Subtle);
         }
     }
 }

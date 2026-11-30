@@ -452,6 +452,71 @@ public sealed class ShellTests
     }
 
     [Fact]
+    public async Task Dialogs_HostAForm_ThatDecidesWhenToSubmitAndClose()
+    {
+        var router = new AvaloniaDialogService();
+        await using MainShellViewModel shell = CreateOfflineShell(out _, dialogs: router);
+        var form = new FakeDialogForm();
+
+        Task<DialogResult> pending = router.ShowAsync(new DialogRequest("导入账号", string.Empty)
+        {
+            Content = form,
+            PrimaryText = "导入",
+            IsWide = true,
+        });
+        Assert.True(shell.IsModalOpen);
+        Assert.Same(form, shell.ModalContent);
+        Assert.True(shell.HasModalContent);
+        Assert.False(shell.HasModalMessage);
+        Assert.True(shell.IsModalWide);
+        Assert.True(form.HasListeners);
+
+        // The form enables and names the primary button.
+        Assert.False(shell.IsModalPrimaryEnabled);
+        Assert.Equal("导入", shell.ModalConfirmText);
+        form.Ready = true;
+        form.Label = "验证并导入";
+        Assert.True(shell.IsModalPrimaryEnabled);
+        Assert.Equal("验证并导入", shell.ModalConfirmText);
+
+        // A submit that fails keeps the dialog open; so does closing while the form is busy.
+        form.NextResult = false;
+        shell.ConfirmModal();
+        Assert.Equal(1, form.Submits);
+        Assert.False(pending.IsCompleted);
+        form.Busy = true;
+        Assert.False(shell.IsModalCloseEnabled);
+        shell.EscapeModal();
+        shell.CancelModal();
+        Assert.False(pending.IsCompleted);
+        form.Busy = false;
+        Assert.True(shell.IsModalCloseEnabled);
+
+        // A form that cannot submit ignores the primary button.
+        form.Ready = false;
+        shell.ConfirmModalCommand.Execute(null);
+        Assert.Equal(1, form.Submits);
+
+        form.Ready = true;
+        form.NextResult = true;
+        shell.ConfirmModalCommand.Execute(null);
+        Assert.Equal(new DialogResult(DialogButton.Primary), await pending);
+        Assert.False(shell.IsModalOpen);
+        Assert.Null(shell.ModalContent);
+        Assert.False(form.HasListeners);
+        Assert.True(shell.IsModalPrimaryEnabled);
+
+        // A plain dialog afterwards has its own button text and a message again.
+        pending = router.ShowAsync(new DialogRequest("继续", "确定继续？"));
+        Assert.Equal("确定", shell.ModalConfirmText);
+        Assert.True(shell.HasModalMessage);
+        Assert.False(shell.HasModalContent);
+        Assert.False(shell.IsModalWide);
+        shell.CancelModal();
+        Assert.Equal(DialogResult.None, await pending);
+    }
+
+    [Fact]
     public void Notifications_AutoDismissInfoAndSuccess_ButKeepWarningsAndErrors()
     {
         var time = new ManualTimeProvider();
@@ -598,6 +663,58 @@ public sealed class ShellTests
         {
             BackCount++;
             IsInSubPage = false;
+        }
+    }
+
+    /// <summary>A dialog form whose state the test sets directly.</summary>
+    private sealed class FakeDialogForm : IDialogContent
+    {
+        private bool _ready;
+        private bool _busy;
+        private string? _label;
+
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+        public bool HasListeners => PropertyChanged is not null;
+
+        public bool NextResult { get; set; }
+
+        public int Submits { get; private set; }
+
+        public bool Ready
+        {
+            get => _ready;
+            set => Set(ref _ready, value, nameof(CanSubmit));
+        }
+
+        public bool Busy
+        {
+            get => _busy;
+            set => Set(ref _busy, value, nameof(CanClose));
+        }
+
+        public string? Label
+        {
+            get => _label;
+            set => Set(ref _label, value, nameof(SubmitText));
+        }
+
+        public bool CanSubmit => _ready;
+
+        public string? SubmitText => _label;
+
+        public bool CanClose => !_busy;
+
+        public Task<bool> SubmitAsync()
+        {
+            Submits++;
+            return Task.FromResult(NextResult);
+        }
+
+        private void Set<T>(ref T field, T value, string property)
+        {
+            field = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(property));
         }
     }
 

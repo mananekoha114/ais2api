@@ -25,7 +25,27 @@ public partial class DashboardQueueView : UserControl
 
 public partial class AccountsView : UserControl
 {
-    public AccountsView() => InitializeComponent();
+    public AccountsView()
+    {
+        InitializeComponent();
+
+        // A sub page opens at its top, whatever the previous account's page was scrolled to.
+        foreach (ScrollViewer scroller in new[] { DetailsScroller, TransferScroller })
+        {
+            scroller.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == IsVisibleProperty && scroller.IsVisible)
+                {
+                    scroller.Offset = default;
+                }
+            };
+        }
+    }
+}
+
+public partial class AccountImportView : UserControl
+{
+    public AccountImportView() => InitializeComponent();
 }
 
 public partial class ModelsView : UserControl

@@ -118,8 +118,14 @@ internal static class ShotRunner
             int written = 0;
             foreach (ShotPage page in options.Pages)
             {
-                // Page variants open the accounts side panel; start every page without it.
-                shell.Accounts.ClosePanelCommand.Execute(null);
+                // Page variants open an accounts sub page or the import dialog; start every page without them.
+                shell.CancelModal();
+                if (shell.Accounts.CanGoBack)
+                {
+                    shell.Accounts.GoBack();
+                }
+
+                await PumpAsync(TimeSpan.FromMilliseconds(50));
                 await shell.NavigateToAsync(page.Module);
                 await WaitIdleAsync(shell.CurrentPage);
                 if (page.Prepare is not null)
@@ -193,6 +199,12 @@ internal static class ShotRunner
         await CaptureAsync(shell, size, options.Scale, toasts);
         Console.WriteLine(toasts);
         context.Notifications.DismissAll();
+
+        // A page that is itself a dialog has no room for the sample one.
+        if (shell.IsModalOpen)
+        {
+            return 1;
+        }
 
         Task<DialogResult> dialog = context.Dialogs.ShowAsync(new DialogRequest(
             "删除账号",

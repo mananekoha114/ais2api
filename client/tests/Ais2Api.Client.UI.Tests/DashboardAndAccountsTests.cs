@@ -218,7 +218,8 @@ public sealed class DashboardAndAccountsTests
         Assert.Equal(3, accounts.Accounts.Count);
         Assert.Equal(["全部 3", "可用 1", "不可用 2"], accounts.FilterOptions.Select(static option => option.Text));
         Assert.Null(accounts.SelectedAccount);
-        Assert.False(accounts.IsPanelOpen);
+        Assert.True(accounts.IsListVisible);
+        Assert.False(accounts.CanGoBack);
 
         AccountRowViewModel cooling = accounts.Accounts[2];
         Assert.Equal("冷却中", cooling.StateText);
@@ -237,10 +238,15 @@ public sealed class DashboardAndAccountsTests
         accounts.SearchQuery = string.Empty;
         accounts.StatusFilter = "all";
 
-        // Selecting a row opens its details and loads the fingerprint.
-        accounts.SelectedAccount = accounts.Accounts[0];
+        // Opening a row drills into its details page and loads the fingerprint.
+        await shell.NavigateToAsync(NavigationModule.Accounts);
+        accounts.OpenDetailsCommand.Execute(accounts.Accounts[0]);
+        Assert.Equal("demo-01", accounts.SelectedAccount?.Id);
         Assert.True(accounts.IsDetailsOpen);
-        Assert.Equal("账号详情", accounts.PanelTitle);
+        Assert.False(accounts.IsListVisible);
+        Assert.Equal(accounts.SelectedAccount!.DisplayName, accounts.SubPageTitle);
+        Assert.True(accounts.CanGoBack);
+        Assert.True(shell.CanGoBack);
         await TestWait.UntilAsync(() => accounts.HasFingerprint, "the fingerprint loaded");
         Assert.Equal("424242", accounts.FingerprintSeedText);
         Assert.Equal("Firefox · Windows", accounts.FingerprintIdentityText);
@@ -265,20 +271,33 @@ public sealed class DashboardAndAccountsTests
         Assert.False(accounts.IsFingerprintDirty);
         Assert.Contains(Notifications(ctx), static n => n.Title == "浏览器时区与语言已保存");
 
-        // A refresh keeps the selected account and its panel.
+        // A refresh keeps the details page, even when a filter hides the account in the list.
+        accounts.SearchQuery = "nobody";
         await accounts.RefreshAsync();
         Assert.Equal("demo-01", accounts.SelectedAccount?.Id);
         Assert.True(accounts.IsDetailsOpen);
+        accounts.SearchQuery = string.Empty;
 
-        // Other panels clear the selection; closing returns to the list.
+        // Back returns to the list and clears the selection.
+        Assert.True(shell.TryGoBack());
+        Assert.True(accounts.IsListVisible);
+        Assert.Null(accounts.SelectedAccount);
+        Assert.False(shell.CanGoBack);
+
+        // The backup and sync page lists every account, whatever the filter.
+        accounts.SelectedFilterOption = accounts.FilterOptions[1];
         accounts.OpenTransferCommand.Execute(null);
         Assert.True(accounts.IsTransferOpen);
-        Assert.Null(accounts.SelectedAccount);
+        Assert.Equal("加密备份与同步", accounts.SubPageTitle);
+        Assert.Equal(3, accounts.AllAccounts.Count);
         Assert.Contains("全部 3 个账号", accounts.SyncSelectionText);
-        accounts.Accounts[1].IsSelectedForSync = true;
+        accounts.AllAccounts[1].IsSelectedForSync = true;
         Assert.Equal("已选择 1 个账号。", accounts.SyncSelectionText);
-        accounts.ClosePanelCommand.Execute(null);
-        Assert.False(accounts.IsPanelOpen);
+
+        // Choosing the current page again in the navigation returns to its top level.
+        await shell.NavigateToAsync(NavigationModule.Accounts);
+        await TestWait.UntilAsync(() => accounts.IsListVisible, "the accounts list shows again");
+        Assert.False(shell.CanGoBack);
 
         AcpRpcResponseEnvelope UpdateFingerprint(JsonElement? p)
         {
@@ -329,40 +348,47 @@ public sealed class DashboardAndAccountsTests
         });
         await server.StartAsync();
 
-        var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => clientT);
+        var (ctx, dialogs, _, _, _, _) = TestContextFactory.Create((_, _) => clientT);
         await using var shell = new MainShellViewModel(ctx);
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
         AccountsViewModel accounts = shell.Accounts;
+        AccountImportViewModel import = accounts.Import;
 
-        // Direct import: Cookie text travels as a JSON string with the optional name.
+        // Direct import: the dialog opens with a cleared form; Cookie text travels as a JSON string with the optional name.
+        import.CookieText = "stale text from an earlier dialog";
         accounts.OpenImportCommand.Execute(null);
-        Assert.True(accounts.IsImportOpen);
-        Assert.False(accounts.CanSubmitImport);
-        accounts.ImportCookieText = "SID=abc; HSID=def";
-        accounts.ImportAccountName = "Demo";
-        await accounts.SubmitImportAsync();
+        DialogRequest asked = Assert.Single(dialogs.Requests);
+        Assert.Equal("导入账号", asked.Title);
+        Assert.Same(import, asked.Content);
+        Assert.True(asked.IsWide);
+        Assert.Equal(string.Empty, import.CookieText);
+        Assert.False(import.CanSubmit);
+        Assert.Equal("导入", import.SubmitText);
+        import.CookieText = "SID=abc; HSID=def";
+        import.AccountName = "Demo";
+        Assert.True(import.CanSubmit);
+        Assert.True(await import.SubmitAsync());
 
         JsonElement direct = Assert.Single(imports);
         Assert.Equal(JsonValueKind.String, direct.GetProperty("input").ValueKind);
         Assert.Equal("SID=abc; HSID=def", direct.GetProperty("input").GetString());
         Assert.Equal("Demo", direct.GetProperty("name").GetString());
-        Assert.False(accounts.IsPanelOpen);
-        Assert.Equal(string.Empty, accounts.ImportCookieText);
         Assert.Contains(Notifications(ctx), static n => n.Title == "已导入 1 个账号");
 
         // Verified import of a storage state: only the fields the server accepts.
         accounts.OpenImportCommand.Execute(null);
-        accounts.ImportModeIndex = 1;
-        Assert.True(accounts.IsVerifyImport);
-        Assert.Equal("名称前缀（可选）", accounts.ImportNameLabel);
-        accounts.ImportCookieText = """{"cookies":[],"origins":[]}""";
-        accounts.ImportAccountName = "Team";
-        accounts.ImportAuthUser = "abc";
-        Assert.True(accounts.IsImportAuthUserInvalid);
-        Assert.False(accounts.CanSubmitImport);
-        accounts.ImportAuthUser = "1";
-        accounts.ImportEmail = "demo@example.com";
-        await accounts.SubmitImportAsync();
+        import.ModeIndex = 1;
+        Assert.True(import.IsVerify);
+        Assert.Equal("名称前缀（可选）", import.NameLabel);
+        Assert.Equal("验证并导入", import.SubmitText);
+        import.CookieText = """{"cookies":[],"origins":[]}""";
+        import.AccountName = "Team";
+        import.AuthUser = "abc";
+        Assert.True(import.IsAuthUserInvalid);
+        Assert.False(import.CanSubmit);
+        import.AuthUser = "1";
+        import.Email = "demo@example.com";
+        Assert.True(await import.SubmitAsync());
 
         JsonElement verified = Assert.Single(probeImports);
         Assert.Equal(JsonValueKind.Object, verified.GetProperty("storage_state").ValueKind);
@@ -375,23 +401,43 @@ public sealed class DashboardAndAccountsTests
         NotificationMessage done = Assert.Single(Notifications(ctx), static n => n.Title == "已验证并导入 2 个账号");
         Assert.Contains("已丢弃 3 个来源的 localStorage", done.Detail);
 
-        // Cookie text for a verified import goes in cookies.
+        // Cookie text for a verified import goes in cookies; submitting through the dialog closes it.
+        bool? submitted = null;
+        dialogs.ShowHandler = request =>
+        {
+            import.IsVerify = true;
+            import.CookieText = "SID=abc";
+            submitted = import.SubmitAsync().GetAwaiter().GetResult();
+            return submitted == true ? new DialogResult(DialogButton.Primary) : DialogResult.None;
+        };
         accounts.OpenImportCommand.Execute(null);
-        accounts.IsVerifyImport = true;
-        accounts.ImportCookieText = "SID=abc";
-        await accounts.SubmitImportAsync();
+        Assert.True(submitted);
         Assert.Equal("SID=abc", probeImports[1].GetProperty("cookies").GetString());
         Assert.False(probeImports[1].TryGetProperty("storage_state", out _));
         Assert.False(probeImports[1].TryGetProperty("auth_user", out _));
 
-        // A rejected import keeps the panel open with the error.
+        // Re-importing an account verifies it against its index and email.
+        var row = new AccountRowViewModel(
+            accounts,
+            new AccountDto { Id = "demo-07", Email = "seven@example.com", AuthUser = "2" },
+            isPreferred: false,
+            isActiveGeneration: false,
+            Now);
+        dialogs.ShowHandler = static _ => DialogResult.None;
+        accounts.OpenReimportCommand.Execute(row);
+        Assert.Equal("重新导入 Cookie", dialogs.Requests[^1].Title);
+        Assert.True(import.IsVerify);
+        Assert.Equal("2", import.AuthUser);
+        Assert.Equal("seven@example.com", import.Email);
+
+        // A rejected import keeps the dialog open with the error.
         accounts.OpenImportCommand.Execute(null);
-        accounts.ImportCookieText = "SID=bad";
+        import.CookieText = "SID=bad";
         failNextImport = true;
-        await accounts.SubmitImportAsync();
-        Assert.True(accounts.IsImportOpen);
-        Assert.True(accounts.HasImportError);
-        Assert.False(accounts.IsImporting);
+        Assert.False(await import.SubmitAsync());
+        Assert.True(import.HasError);
+        Assert.False(import.IsImporting);
+        Assert.True(import.CanClose);
     }
 
     [Fact]

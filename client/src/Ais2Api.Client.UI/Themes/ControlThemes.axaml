@@ -50,6 +50,26 @@
       <Setter Property="Background" Value="{DynamicResource Ais.CriticalBackgroundBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource Ais.CriticalBrush}" />
     </Style>
+
+    <!-- Subtle: an icon and a text without fill, as in the Windows 11 Settings lists; the tone colors the icon. -->
+    <Style Selector="^:subtle">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Height" Value="NaN" />
+    </Style>
+    <Style Selector="^:subtle /template/ TextBlock#PART_Text">
+      <Setter Property="LineHeight" Value="16" />
+    </Style>
+    <Style Selector="^:subtle:success /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.SuccessBrush}" />
+    </Style>
+    <Style Selector="^:subtle:caution /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBrush}" />
+    </Style>
+    <Style Selector="^:subtle:critical /template/ c|FluentIcon#PART_Icon">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CriticalBrush}" />
+    </Style>
   </ControlTheme>
 
   <!-- HealthPill: title bar service status (WebUI AppShell .health). -->
@@ -507,7 +527,16 @@
                           VerticalAlignment="Center"
                           Icon="{TemplateBinding Icon}"
                           IsVisible="{TemplateBinding Icon, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-            <StackPanel Name="PART_Text" Grid.Column="1" VerticalAlignment="Center">
+            <ContentPresenter Name="PART_HeaderPresenter"
+                              Grid.Column="1"
+                              Grid.RowSpan="2"
+                              VerticalAlignment="Center"
+                              Content="{TemplateBinding HeaderContent}"
+                              IsVisible="{TemplateBinding HeaderContent, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <StackPanel Name="PART_Text"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        IsVisible="{TemplateBinding HeaderContent, Converter={x:Static ObjectConverters.IsNull}}">
               <TextBlock Name="PART_Header"
                          Text="{TemplateBinding Header}"
                          LineHeight="20"
@@ -521,16 +550,24 @@
                          TextWrapping="Wrap"
                          IsVisible="{TemplateBinding Description, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
-            <ContentPresenter Name="PART_ContentPresenter"
-                              Grid.Column="2"
-                              MinWidth="120"
-                              Margin="24,0,0,0"
-                              VerticalAlignment="Center"
-                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
-                              Content="{TemplateBinding Content}"
-                              ContentTemplate="{TemplateBinding ContentTemplate}"
-                              IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <!--
+              The minimum width sits on a host: a ContentPresenter sizes its child from its own desired
+              size, so a minimum width on the presenter would leave short values at its left edge.
+            -->
+            <Panel Name="PART_ContentHost"
+                   Grid.Column="2"
+                   MinWidth="120"
+                   Margin="24,0,0,0"
+                   VerticalAlignment="Center"
+                   IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <ContentPresenter Name="PART_ContentPresenter"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="Center"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}" />
+            </Panel>
             <c:FluentIcon Name="PART_ActionIcon"
                           Grid.Column="3"
                           Grid.RowSpan="2"
@@ -557,12 +594,18 @@
       <Setter Property="Grid.RowSpan" Value="1" />
       <Setter Property="VerticalAlignment" Value="Top" />
     </Style>
-    <Style Selector="^:stacked /template/ ContentPresenter#PART_ContentPresenter">
+    <Style Selector="^:stacked /template/ ContentPresenter#PART_HeaderPresenter">
+      <Setter Property="Grid.RowSpan" Value="1" />
+    </Style>
+    <Style Selector="^:stacked /template/ Panel#PART_ContentHost">
       <Setter Property="Grid.Row" Value="1" />
       <Setter Property="Grid.Column" Value="1" />
       <Setter Property="Grid.ColumnSpan" Value="2" />
       <Setter Property="Margin" Value="0,8,0,0" />
       <Setter Property="MinWidth" Value="0" />
+    </Style>
+    <Style Selector="^:stacked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     </Style>
     <Style Selector="^:no-icon /template/ c|FluentIcon#PART_Icon">
