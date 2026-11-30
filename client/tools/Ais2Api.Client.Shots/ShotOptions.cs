@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Globalization;
+using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
@@ -29,7 +30,8 @@ internal sealed class ShotOptions
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              workspace, workspace-add, dashboard, accounts, account-details,
                              account-import, account-transfer, models, keys, key-created, usage,
-                             logs, config, diagnostics, settings, password, more
+                             usage-custom, usage-request, logs, config, diagnostics, settings,
+                             password, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -79,6 +81,19 @@ internal sealed class ShotOptions
             _ = shell.Keys.CreateKeyAsync();
         }),
         new("usage", NavigationModule.Stats),
+        new("usage-custom", NavigationModule.Stats, static shell =>
+        {
+            // Custom dates with the end before the start show the dates card and its error.
+            shell.Stats.SelectedRange = UsageRange.Custom;
+            shell.Stats.CustomStartDate = "2026-11-20";
+            shell.Stats.CustomEndDate = "2026-11-10";
+        }),
+        new("usage-request", NavigationModule.Stats, static shell =>
+        {
+            // The failed request with three runs shows errors and why a run has no price.
+            StatsViewModel stats = shell.Stats;
+            _ = stats.InspectRequestAsync(stats.Requests.FirstOrDefault(static r => r.Id == "req-demo-7f36") ?? stats.Requests.FirstOrDefault());
+        }),
         new("logs", NavigationModule.Logs),
         new("config", NavigationModule.Config),
         new("diagnostics", NavigationModule.Diagnostics),

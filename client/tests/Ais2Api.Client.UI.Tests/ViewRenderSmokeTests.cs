@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Acp.Models;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
@@ -124,6 +125,18 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
                 shell.Keys,
                 new CreatedKeyViewModel(ctx, "Demo app", "sk-ais-demo-0123456789abcdef"),
                 shell.Stats,
+                new RequestDetailsViewModel(ctx, new RequestDetailDto
+                {
+                    Id = "req-demo-1",
+                    Endpoint = "messages",
+                    Model = "models/gemini-3.1-flash-lite",
+                    Status = "failed",
+                    Error = "rate limited by upstream",
+                    Attempts =
+                    [
+                        new RequestAttemptDto { Kind = "initial", Account = "demo-01", Error = "rate limited by upstream", Cost = new RequestCostDto { Reason = "missing_usage" } },
+                    ],
+                }),
                 shell.Logs,
                 shell.Config,
                 shell.Diagnostics,

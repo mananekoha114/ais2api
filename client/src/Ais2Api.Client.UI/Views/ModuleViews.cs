@@ -23,6 +23,11 @@ public partial class CreatedKeyView : UserControl
     public CreatedKeyView() => InitializeComponent();
 }
 
+public partial class RequestDetailsView : UserControl
+{
+    public RequestDetailsView() => InitializeComponent();
+}
+
 public partial class ChangePasswordView : UserControl
 {
     public ChangePasswordView() => InitializeComponent();

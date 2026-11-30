@@ -205,7 +205,7 @@ public sealed class RemainingModulesTests
         });
         await server.StartAsync();
 
-        var (ctx, _, files, _, _, _) = TestContextFactory.Create((_, _) => clientT);
+        var (ctx, dialogs, files, _, _, _) = TestContextFactory.Create((_, _) => clientT);
         await using var shell = new MainShellViewModel(ctx);
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
 
@@ -220,8 +220,9 @@ public sealed class RemainingModulesTests
         Assert.Equal(2, shell.Stats.AggregateRows.Count);
 
         await shell.Stats.InspectRequestAsync(shell.Stats.Requests[0]);
-        Assert.Equal(2, shell.Stats.SelectedRequestAttempts.Count);
-        Assert.Contains("自动续接", shell.Stats.SelectedRequestAttemptsSummary);
+        var details = Assert.IsType<RequestDetailsViewModel>(dialogs.Requests[^1].Content);
+        Assert.Equal(2, details.Attempts.Count);
+        Assert.Contains("自动续接", details.AttemptsSummary);
 
         await shell.Stats.ExportCsvAsync();
         Assert.NotNull(files.LastSavedBytes);

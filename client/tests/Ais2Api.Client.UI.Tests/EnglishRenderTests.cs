@@ -120,6 +120,19 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 await created;
                 Assert.Equal(string.Empty, shell.Keys.LastCreatedSecret);
 
+                // The usage page with custom dates, then a request's details.
+                await NavigateAsync(shell, NavigationModule.Stats);
+                shell.Stats.SelectedRange = Ais2Api.Client.Core.Formatting.UsageRange.Custom;
+                shell.Stats.CustomEndDate = "2000-01-01";
+                Collect(shell, width, "usage custom range", violations);
+                shell.Stats.SelectedRange = Ais2Api.Client.Core.Formatting.UsageRange.All;
+                await PumpUntilAsync(() => shell.Stats.HasRequests && !shell.Stats.IsBusy, "the requests loaded");
+                Task inspect = shell.Stats.InspectRequestAsync(shell.Stats.Requests.First(static r => r.Id == "req-demo-7f36"));
+                await PumpUntilAsync(() => shell.IsModalOpen, "the request details opened");
+                Collect(shell, width, "request details dialog", violations);
+                shell.CancelModal();
+                await inspect;
+
                 await shell.DisposeAsync();
             }
             finally

@@ -57,6 +57,19 @@
         <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
         <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#72000000" />
         <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#80F6F6F6" />
+        <!--
+          Categorical series for part-to-whole charts (usage share): five slots in this fixed order,
+          then "Other" in secondary ink. Validated with the dataviz palette checks against the card
+          surface (#FBFBFB light, #2B2B2B dark): adjacent pairs clear the CVD and normal-vision floors.
+          Aqua, yellow and magenta sit below 3:1 on the light card, so every chart that uses them
+          shows its values as text (legend percentages and the table rows).
+        -->
+        <SolidColorBrush x:Key="Ais.Series1Brush" Color="#FF2A78D6" />
+        <SolidColorBrush x:Key="Ais.Series2Brush" Color="#FFEB6834" />
+        <SolidColorBrush x:Key="Ais.Series3Brush" Color="#FF1BAF7A" />
+        <SolidColorBrush x:Key="Ais.Series4Brush" Color="#FFEDA100" />
+        <SolidColorBrush x:Key="Ais.Series5Brush" Color="#FFE87BA4" />
+        <SolidColorBrush x:Key="Ais.SeriesOtherBrush" Color="#FF52514E" />
 
         <!-- Dialog surfaces and elevation (WebUI FDialog; shadow-flyout and shadow-dialog tokens). -->
         <SolidColorBrush x:Key="Ais.DialogBodyBrush" Color="#FFFFFFFF" />
@@ -156,6 +169,13 @@
         <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
         <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#8BFFFFFF" />
         <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#08FFFFFF" />
+        <!-- The same five series stepped for the dark card, then "Other" in secondary ink. -->
+        <SolidColorBrush x:Key="Ais.Series1Brush" Color="#FF3987E5" />
+        <SolidColorBrush x:Key="Ais.Series2Brush" Color="#FFD95926" />
+        <SolidColorBrush x:Key="Ais.Series3Brush" Color="#FF199E70" />
+        <SolidColorBrush x:Key="Ais.Series4Brush" Color="#FFC98500" />
+        <SolidColorBrush x:Key="Ais.Series5Brush" Color="#FFD55181" />
+        <SolidColorBrush x:Key="Ais.SeriesOtherBrush" Color="#FFC3C2B7" />
 
         <!-- Dialog surfaces and elevation (WebUI FDialog; shadow-flyout and shadow-dialog tokens). -->
         <SolidColorBrush x:Key="Ais.DialogBodyBrush" Color="#FF2B2B2B" />

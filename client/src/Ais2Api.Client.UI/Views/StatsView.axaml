@@ -2,131 +2,333 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.StatsView"
              x:DataType="vm:StatsViewModel">
+  <!--
+    Usage: the time range, totals, the token share of the top groups (proportion bar, legend and an
+    aligned table) and the request history, whose rows open the request details dialog. Below 640px
+    the tables drop their secondary columns: the share table shows the success meter on a second
+    line, and each request puts its time, account, duration and cost on a second line. The headers
+    stay visible and hide the same cells: a hidden header grid would keep its old column widths in
+    the shared size groups.
+  -->
+  <UserControl.Styles>
+    <!-- Table rows inside a flush card, divided by lines. -->
+    <Style Selector="Border.row">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="16,10" />
+    </Style>
+    <Style Selector="Border.row-divider">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="Button.table-row">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="16,10" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="MinHeight" Value="52" />
+    </Style>
+    <!-- Cells after the first keep 16px from the previous one; hidden cells take no room. -->
+    <Style Selector="Grid.cells > :is(Control).cell">
+      <Setter Property="Margin" Value="16,0,0,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- On narrow pages the time column hides, so the model becomes the first cell. -->
+    <Style Selector=".narrow Grid.cells > :is(Control).cell.lead">
+      <Setter Property="Margin" Value="0" />
+    </Style>
+    <Style Selector="Grid.cells > TextBlock.cell.end">
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="TextAlignment" Value="Right" />
+    </Style>
+  </UserControl.Styles>
+
   <ScrollViewer>
-    <StackPanel Classes="page" Spacing="14">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-          <Button Content="{x:Static l:Tr.Refresh}" Command="{Binding RefreshCommand}" />
-          <Button Content="{x:Static l:Tr.RefreshPricing}" Command="{Binding RefreshPricingCommand}" />
-          <Button Content="{x:Static l:Tr.RefreshQuotas}" Command="{Binding RefreshQuotasCommand}" />
-          <Button Content="{x:Static l:Tr.ExportCsvBom}" Command="{Binding ExportCsvCommand}" />
-          <Button Content="{x:Static l:Tr.ResetStats}" Command="{Binding ResetStatsCommand}" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.UsageTitle}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Command="{Binding RefreshCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="arrow_clockwise" />
+              <TextBlock Text="{x:Static l:Tr.Refresh}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="icon" ToolTip.Tip="{x:Static l:Tr.MoreActions}" AutomationProperties.Name="{x:Static l:Tr.MoreActions}">
+            <c:FluentIcon Icon="more_horizontal" />
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                <MenuItem Header="{x:Static l:Tr.RefreshPricing}" Command="{Binding RefreshPricingCommand}">
+                  <MenuItem.Icon>
+                    <c:FluentIcon Icon="arrow_sync" />
+                  </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="{x:Static l:Tr.RefreshQuotas}" Command="{Binding RefreshQuotasCommand}">
+                  <MenuItem.Icon>
+                    <c:FluentIcon Icon="timer" />
+                  </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="{x:Static l:Tr.ExportCsv}" Command="{Binding ExportCsvCommand}">
+                  <MenuItem.Icon>
+                    <c:FluentIcon Icon="arrow_download" />
+                  </MenuItem.Icon>
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="{x:Static l:Tr.ResetStats}"
+                          Foreground="{DynamicResource Ais.CriticalBrush}"
+                          Command="{Binding ResetStatsCommand}">
+                  <MenuItem.Icon>
+                    <c:FluentIcon Icon="delete" />
+                  </MenuItem.Icon>
+                </MenuItem>
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
-        <TextBlock Text="{x:Static l:Tr.UsageHeading}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-      </DockPanel>
+      </c:PageHeader>
 
-      <TextBlock Text="{Binding QuotaSourceSummary}" FontSize="12" Opacity="0.8" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+      <c:InfoBar Severity="Error"
+                 Margin="0,0,0,12"
+                 Title="{x:Static l:Tr.UsageTitle}"
+                 Message="{Binding ErrorMessage}"
+                 IsClosable="False"
+                 IsVisible="{Binding HasError}" />
 
-      <WrapPanel Orientation="Horizontal">
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="170" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="history" Header="{x:Static l:Tr.RangeHeader}" Description="{x:Static l:Tr.RangeDescription}">
+          <ComboBox MinWidth="160"
+                    ItemsSource="{Binding RangeOptions}"
+                    SelectedIndex="{Binding SelectedRangeIndex}"
+                    AutomationProperties.Name="{x:Static l:Tr.RangeHeader}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:UsageRangeOption">
+                <TextBlock Text="{Binding Label}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="clock"
+                        Header="{x:Static l:Tr.CustomRangeHeader}"
+                        Description="{x:Static l:Tr.CustomRangeDescription}"
+                        IsVisible="{Binding IsCustomRange}">
           <StackPanel Spacing="4">
-            <TextBlock Text="{x:Static l:Tr.TotalRequests}" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding TotalRequestsText}" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="8" LineSpacing="8">
+              <CalendarDatePicker Width="150"
+                                  SelectedDate="{Binding CustomStartPick}"
+                                  SelectedDateFormat="Custom"
+                                  CustomDateFormatString="yyyy-MM-dd"
+                                  PlaceholderText="{x:Static l:Tr.StartDate}"
+                                  AutomationProperties.Name="{x:Static l:Tr.StartDate}" />
+              <CalendarDatePicker Width="150"
+                                  SelectedDate="{Binding CustomEndPick}"
+                                  SelectedDateFormat="Custom"
+                                  CustomDateFormatString="yyyy-MM-dd"
+                                  PlaceholderText="{x:Static l:Tr.EndDate}"
+                                  AutomationProperties.Name="{x:Static l:Tr.EndDate}" />
+            </WrapPanel>
+            <TextBlock Classes="caption critical" TextWrapping="Wrap" Text="{Binding CustomDateError}" IsVisible="{Binding HasCustomDateError}" />
           </StackPanel>
-        </Border>
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="{x:Static l:Tr.TotalTokens}" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding TotalTokensText}" FontWeight="SemiBold" />
-          </StackPanel>
-        </Border>
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="160" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="{x:Static l:Tr.EstimatedCostUsd}" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding TotalAmountText}" FontWeight="SemiBold" />
-          </StackPanel>
-        </Border>
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="240" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="{x:Static l:Tr.PricingCoverageLabel}" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding PricingCoverageText}" FontSize="12" />
-          </StackPanel>
-        </Border>
-      </WrapPanel>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Multi-dimensional aggregate table -->
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel>
-          <Grid ColumnDefinitions="*,70,110,120" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="{x:Static l:Tr.GroupColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="{x:Static l:Tr.SuccessColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="2" Text="Tokens" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="{x:Static l:Tr.CostColumn}" FontWeight="SemiBold" />
-          </Grid>
-          <ListBox ItemsSource="{Binding AggregateRows}" MinHeight="140">
+      <c:CardGrid Classes="kpis" Margin="0,16,0,0">
+        <c:StatTile Label="{x:Static l:Tr.RequestsKpi}"
+                    Icon="data_bar_vertical"
+                    Value="{Binding TotalRequestsText}"
+                    Caption="{Binding RequestsCaption}" />
+        <c:StatTile Label="{x:Static l:Tr.TokensKpi}"
+                    Icon="sparkle"
+                    Value="{Binding TotalTokensText}"
+                    Caption="{Binding TokensCaption}" />
+        <c:StatTile Label="{x:Static l:Tr.AmountKpi}"
+                    Icon="arrow_trending_lines"
+                    Value="{Binding TotalAmountText}"
+                    Caption="{x:Static l:Tr.AmountCaption}" />
+        <c:StatTile Label="{x:Static l:Tr.CoverageKpi}"
+                    Icon="checkmark_circle"
+                    Value="{Binding CoverageValueText}"
+                    Caption="{Binding PricingCoverageText}" />
+      </c:CardGrid>
+      <TextBlock Classes="caption secondary" Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding QuotaSourceSummary}" />
+
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ShareSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="filter" Header="{x:Static l:Tr.GroupByHeader}" Description="{x:Static l:Tr.GroupByDescription}">
+          <ListBox Classes="segmented"
+                   ItemsSource="{Binding DimensionOptions}"
+                   SelectedIndex="{Binding DimensionIndex}"
+                   AutomationProperties.Name="{x:Static l:Tr.GroupByHeader}">
             <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
-                <Grid ColumnDefinitions="*,70,110,120">
-                  <TextBlock Grid.Column="0" Text="{Binding GroupKey}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding Success}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="2" Text="{Binding TotalTokensText}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="3" Text="{Binding AmountText}" VerticalAlignment="Center" />
-                </Grid>
+              <!-- Text only: three labels with icons don't fit a phone-width card in English. -->
+              <DataTemplate x:DataType="vm:SegmentOption">
+                <TextBlock Text="{Binding Label}" />
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-        </StackPanel>
-      </Border>
+        </c:SettingsCard>
 
-      <!-- Cursor-paginated request history -->
-      <TextBlock Text="{x:Static l:Tr.RequestHistory}" FontWeight="SemiBold" />
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel>
-          <Grid ColumnDefinitions="160,130,*,120,80" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="{x:Static l:Tr.TimeColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="{x:Static l:Tr.EndpointColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="2" Text="{x:Static l:Tr.ModelColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="{x:Static l:Tr.StatusColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="4" Text="{x:Static l:Tr.DetailsColumn}" FontWeight="SemiBold" />
-          </Grid>
-          <ListBox ItemsSource="{Binding Requests}" MinHeight="160">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
-                <Grid ColumnDefinitions="160,130,*,120,80">
-                  <TextBlock Grid.Column="0" Text="{Binding TimeText}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding EndpointText}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="2" Text="{Binding Model}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="3" Text="{Binding StatusText}" VerticalAlignment="Center" />
-                  <Button Grid.Column="4" Content="{x:Static l:Tr.View}"
-                          Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).InspectRequestCommand}"
-                          CommandParameter="{Binding}" />
+        <Border Classes="card flush">
+          <StackPanel>
+            <!-- The bar and its legend; the table below is the readable view of the same numbers. -->
+            <StackPanel Margin="16,14,16,12" Spacing="10" IsVisible="{Binding HasProportion}">
+              <c:ProportionBar Segments="{Binding ProportionSegments}" AutomationProperties.Name="{Binding ProportionSummary}" />
+              <ItemsControl ItemsSource="{Binding ProportionSegments}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel ItemSpacing="16" LineSpacing="6" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="c:ProportionSegment">
+                    <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent" ToolTip.Tip="{Binding ValueText}">
+                      <c:ProportionSwatch Slot="{Binding Slot}" VerticalAlignment="Center" />
+                      <TextBlock Classes="caption" MaxWidth="220" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Label}" />
+                      <TextBlock Classes="caption secondary tabular" VerticalAlignment="Center" Text="{Binding ShareText}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+            <TextBlock Classes="secondary" Margin="16,14" Text="{x:Static l:Tr.NoUsageInRange}" IsVisible="{Binding !HasAggregates}" />
+
+            <StackPanel Grid.IsSharedSizeScope="True" c:Adaptive.NarrowWidth="640" IsVisible="{Binding HasAggregates}">
+              <Border Classes="row">
+                <Grid Classes="cells">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="AggRequests" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="AggSuccess" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="AggTokens" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="AggAmount" />
+                  </Grid.ColumnDefinitions>
+                  <Border Width="10" />
+                  <TextBlock Grid.Column="1" Classes="caption secondary cell" Text="{Binding GroupColumnText}" />
+                  <TextBlock Grid.Column="2" Classes="caption secondary cell end wide-only" Text="{x:Static l:Tr.RequestsColumn}" />
+                  <TextBlock Grid.Column="3" Classes="caption secondary cell wide-only" Width="140" Text="{x:Static l:Tr.SuccessRateColumn}" />
+                  <TextBlock Grid.Column="4" Classes="caption secondary cell end" Text="{x:Static l:Tr.TokensColumn}" />
+                  <TextBlock Grid.Column="5" Classes="caption secondary cell end" Text="{x:Static l:Tr.AmountColumn}" />
                 </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </StackPanel>
-      </Border>
+              </Border>
+              <ItemsControl ItemsSource="{Binding AggregateRows}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:UsageAggregateRowViewModel">
+                    <Border Classes="row">
+                      <StackPanel>
+                        <Grid Classes="cells">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="AggRequests" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="AggSuccess" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="AggTokens" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="AggAmount" />
+                          </Grid.ColumnDefinitions>
+                          <c:ProportionSwatch VerticalAlignment="Center" Slot="{Binding Slot}" />
+                          <TextBlock Grid.Column="1" Classes="truncate cell" Text="{Binding GroupKey}" ToolTip.Tip="{Binding GroupKey}" />
+                          <TextBlock Grid.Column="2" Classes="tabular cell end wide-only" Text="{Binding RequestsText}" />
+                          <c:SuccessMeter Grid.Column="3"
+                                          Classes="cell wide-only"
+                                          Width="140"
+                                          Success="{Binding Success}"
+                                          Failure="{Binding Failure}" />
+                          <TextBlock Grid.Column="4" Classes="tabular cell end" Text="{Binding TotalTokensText}" ToolTip.Tip="{Binding TotalTokensTitle}" />
+                          <TextBlock Grid.Column="5" Classes="tabular cell end" Text="{Binding AmountText}" ToolTip.Tip="{Binding CoverageText}" />
+                        </Grid>
+                        <!-- Outside the grid, so it cannot widen the Auto columns. -->
+                        <c:SuccessMeter Classes="narrow-only"
+                                        Margin="26,8,0,0"
+                                        Success="{Binding Success}"
+                                        Failure="{Binding Failure}" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
 
-      <Button Content="{x:Static l:Tr.LoadMoreHistory}" Command="{Binding LoadMoreRequestsCommand}" IsVisible="{Binding HasMoreRequests}" />
-
-      <!-- Selected request multi-attempt detail -->
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel Spacing="6">
-          <TextBlock Text="{Binding SelectedRequestHeader}" FontWeight="SemiBold" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding SelectedRequestAttemptsSummary}" FontSize="12" Opacity="0.8" />
-          <ItemsControl ItemsSource="{Binding SelectedRequestAttempts}">
+      <TextBlock Classes="section" Text="{x:Static l:Tr.RequestsSection}" />
+      <Border Classes="card flush">
+        <StackPanel Grid.IsSharedSizeScope="True" c:Adaptive.NarrowWidth="640">
+          <TextBlock Classes="secondary" Margin="16,14" Text="{x:Static l:Tr.NoRequestsInRange}" IsVisible="{Binding !HasRequests}" />
+          <Panel IsVisible="{Binding HasRequests}">
+            <Border Padding="16,10">
+              <Grid Classes="cells">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="ReqTime" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="ReqAccount" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="ReqStatus" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="ReqDuration" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="ReqCost" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Classes="caption secondary wide-only" VerticalAlignment="Center" Text="{x:Static l:Tr.TimeColumn}" />
+                <TextBlock Grid.Column="1" Classes="caption secondary cell lead" Text="{x:Static l:Tr.ModelColumn}" />
+                <TextBlock Grid.Column="2" Classes="caption secondary cell wide-only" Text="{x:Static l:Tr.AccountColumn}" />
+                <TextBlock Grid.Column="3" Classes="caption secondary cell" Text="{x:Static l:Tr.StatusColumn}" />
+                <TextBlock Grid.Column="4" Classes="caption secondary cell end wide-only" Text="{x:Static l:Tr.DurationColumn}" />
+                <TextBlock Grid.Column="5" Classes="caption secondary cell end wide-only" Text="{x:Static l:Tr.AmountColumn}" />
+                <Border Grid.Column="6" Classes="cell" Width="16" />
+              </Grid>
+            </Border>
+          </Panel>
+          <ItemsControl ItemsSource="{Binding Requests}">
             <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:AttemptDetailRowViewModel">
-                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,2">
-                  <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
-                  <TextBlock Text="{Binding Account}" />
-                  <TextBlock Text="{Binding FinishText}" />
-                  <TextBlock Text="{Binding TokensText}" />
-                  <TextBlock Text="{Binding CostText}" />
-                </StackPanel>
+              <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
+                <Border Classes="row-divider">
+                  <Button Classes="subtle table-row"
+                          Command="{Binding Owner.InspectRequestCommand}"
+                          CommandParameter="{Binding}"
+                          ToolTip.Tip="{Binding Id}"
+                          AutomationProperties.Name="{Binding Model}">
+                    <StackPanel>
+                      <Grid Classes="cells">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqTime" />
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqAccount" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqStatus" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqDuration" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqCost" />
+                          <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Classes="caption secondary tabular wide-only" VerticalAlignment="Center" Text="{Binding TimeText}" />
+                        <StackPanel Grid.Column="1" Classes="cell lead">
+                          <TextBlock Classes="mono truncate" Text="{Binding Model}" />
+                          <TextBlock Classes="caption secondary truncate" Text="{Binding EndpointText}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Classes="caption secondary truncate cell wide-only" MaxWidth="160" Text="{Binding AccountText}" />
+                        <c:StatusBadge Grid.Column="3"
+                                       Classes="cell"
+                                       HorizontalAlignment="Left"
+                                       Appearance="Subtle"
+                                       Tone="{Binding StatusTone}"
+                                       Icon="{Binding StatusIcon}"
+                                       Text="{Binding StatusText}" />
+                        <TextBlock Grid.Column="4" Classes="caption tabular cell end wide-only" Text="{Binding DurationText}" />
+                        <TextBlock Grid.Column="5" Classes="caption tabular cell end wide-only" Text="{Binding CostText}" />
+                        <c:FluentIcon Grid.Column="6" Classes="cell" Foreground="{DynamicResource Ais.TextSecondaryBrush}" Icon="chevron_right" />
+                      </Grid>
+                      <!-- Outside the grid, so its unwrapped width cannot widen the Auto columns. -->
+                      <TextBlock Classes="caption secondary narrow-only"
+                                 Margin="0,4,0,0"
+                                 TextWrapping="Wrap"
+                                 Text="{Binding CompactDetails}" />
+                    </StackPanel>
+                  </Button>
+                </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
         </StackPanel>
       </Border>
+      <Button Margin="0,8,0,0" Content="{x:Static l:Tr.LoadMore}" Command="{Binding LoadMoreRequestsCommand}" IsVisible="{Binding HasMoreRequests}" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>

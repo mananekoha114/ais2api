@@ -621,7 +621,20 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             Usage = r.Usage,
             Cost = r.Cost,
             Settings = JsonSerializer.Deserialize("""{"temperature":0.7,"top_p":0.95,"max_output_tokens":8192,"thinking":"medium"}""", Json.DictionaryStringJsonElement)!,
-            Attempts =
+            Attempts = Attempts(r),
+        };
+    }
+
+    /// <summary>
+    /// Runs of a request: one for most, a continuation after MAX_TOKENS for succeeded requests with two
+    /// runs, and retries that all failed (unpriced, usage missing) for failed requests with several.
+    /// </summary>
+    private static List<RequestAttemptDto> Attempts(RequestRecordDto r)
+    {
+        int count = Math.Max(1, r.AttemptCount);
+        if (count == 1)
+        {
+            return
             [
                 new RequestAttemptDto
                 {
@@ -633,10 +646,52 @@ internal sealed class SyntheticGateway : IAsyncDisposable
                     FinishReason = r.FinishReason,
                     Error = r.Error,
                     Usage = r.Usage,
-                    Cost = new RequestCostDto { Status = r.Cost.Status, AmountNano = r.Cost.AmountNano, Currency = "USD" },
+                    Cost = new RequestCostDto { Status = r.Cost.Status, Reason = r.Cost.Reason, AmountNano = r.Cost.AmountNano, Currency = "USD" },
                 },
-            ],
-        };
+            ];
+        }
+
+        long started = r.CreatedAt;
+        long step = Math.Max(1, (r.DurationMs ?? 1000) / count);
+        var attempts = new List<RequestAttemptDto>(count);
+        if (r.Status == "failed")
+        {
+            string[] errors = ["browser session expired", "page reload timed out"];
+            for (int i = 0; i < count; i++)
+            {
+                attempts.Add(new RequestAttemptDto
+                {
+                    Kind = i == 0 ? "initial" : "retry",
+                    Account = r.Account,
+                    StartedAt = started + (i * step),
+                    EndedAt = started + ((i + 1) * step),
+                    Completed = false,
+                    Error = i == count - 1 ? r.Error : errors[i % errors.Length],
+                    Cost = new RequestCostDto { Status = "unpriced", Reason = "missing_usage", Currency = "USD" },
+                });
+            }
+
+            return attempts;
+        }
+
+        long half = (r.Cost.AmountNano ?? 0) / 2;
+        for (int i = 0; i < count; i++)
+        {
+            bool last = i == count - 1;
+            attempts.Add(new RequestAttemptDto
+            {
+                Kind = i == 0 ? "initial" : "continuation",
+                Account = r.Account,
+                StartedAt = started + (i * step),
+                EndedAt = started + ((i + 1) * step),
+                Completed = last,
+                FinishReason = last ? r.FinishReason : "MAX_TOKENS",
+                Usage = r.Usage.ToDictionary(static kv => kv.Key, kv => kv.Value / count, StringComparer.Ordinal),
+                Cost = new RequestCostDto { Status = "priced", AmountNano = last ? (r.Cost.AmountNano ?? 0) - (half * (count - 1)) : half, Currency = "USD" },
+            });
+        }
+
+        return attempts;
     }
 
     private PriceStatusDto Pricing() => new()
