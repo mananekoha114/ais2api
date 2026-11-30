@@ -337,7 +337,8 @@ public sealed class RemainingModulesTests
         dialogs.ConfirmResult = true;
         await shell.Config.SaveAsync();
         Assert.Equal(true, observedConfirmLockout);
-        Assert.Contains(dialogs.ConfirmTitles, t => t.Contains("关闭远程网页"));
+        DialogRequest lockout = Assert.Single(dialogs.Requests, static r => r.Title.Contains("关闭远程网页"));
+        Assert.True(lockout.IsDanger);
         Assert.False(shell.Config.RestartRequired);
 
         // Diagnostics: dual-backend counters + browser.recycle.

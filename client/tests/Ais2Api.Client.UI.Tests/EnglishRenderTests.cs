@@ -138,6 +138,16 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.Logs.SelectedLine = shell.Logs.VisibleLines.Last(static line => line.IsCritical);
                 Collect(shell, width, "log line details", violations);
 
+                // The configuration page with a problem under a setting, and the forced password page.
+                await NavigateAsync(shell, NavigationModule.Config);
+                await PumpUntilAsync(() => shell.Config.ConfigFilePath.Length > 0, "the configuration loaded");
+                shell.Config.Port = 0;
+                Assert.NotNull(shell.Config.FieldErrors["port"]);
+                Collect(shell, width, "configuration problem", violations);
+                await NavigateAsync(shell, NavigationModule.ChangePassword);
+                shell.ChangePassword.Configure(forced: true);
+                Collect(shell, width, "forced password change", violations);
+
                 await shell.DisposeAsync();
             }
             finally

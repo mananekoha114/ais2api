@@ -1,0 +1,330 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Text.Json;
+using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
+using Ais2Api.Acp.Serialization;
+using Ais2Api.Acp.Transports;
+using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.Core.Validation;
+using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
+using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.ViewModels;
+using Xunit;
+
+namespace Ais2Api.Client.UI.Tests;
+
+/// <summary>The configuration page and the admin password page it opens.</summary>
+public sealed class ConfigTests
+{
+    [Fact]
+    public void Defaults_MatchTheGateway()
+    {
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        var config = new ConfigViewModel(ctx);
+
+        // include/ais2api/config.hpp
+        Assert.Equal(180, config.CookieImportTimeoutSeconds);
+        Assert.Equal(0, config.BrowserIdleSeconds);
+        Assert.False(config.IgnoreUnsupportedParameters);
+        Assert.True(config.SearchModelDropFunctions);
+        Assert.Equal(90, config.RequestRetentionDays);
+        Assert.Equal(32UL * 1024 * 1024, config.RequestBytes);
+        Assert.Equal(64UL * 1024 * 1024, config.ObjectBytes);
+        Assert.Equal(1024UL * 1024, config.RelayBytes);
+        Assert.Equal(8, config.QueueSize);
+        Assert.Equal(30, config.QueueSeconds);
+        Assert.Equal(120, config.ResponseHeaderSeconds);
+        Assert.Equal(240, config.GenerationSeconds);
+        Assert.Equal(240, config.StreamIdleSeconds);
+        Assert.Equal(3, config.MaxAttempts);
+        Assert.Equal(1, config.MaxContinuationRetries);
+
+        // A gateway leaving the fields out falls back to the same values.
+        config.ApplyConfigView(new ConfigViewDto { Config = new GatewayConfigDto { DataDir = "/srv/demo" } });
+        Assert.Equal(GatewayConfigDefaults.QueueSize, config.QueueSize);
+        Assert.Equal(GatewayConfigDefaults.RelayBytes, config.RelayBytes);
+        Assert.Equal(GatewayConfigDefaults.CookieImportTimeoutSeconds, config.CookieImportTimeoutSeconds);
+        Assert.False(config.HasValidationIssues);
+        Assert.Equal("= 1.00 MiB", config.RelayBytesText);
+    }
+
+    [Fact]
+    public async Task Saving_SendsTheNewlyShownLimits()
+    {
+        await using Harness h = await Harness.StartAsync();
+        ConfigViewModel config = h.Shell.Config;
+        await config.RefreshAsync();
+        Assert.Equal(64UL * 1024 * 1024, config.ObjectBytes);
+
+        config.ObjectBytes = 16UL * 1024 * 1024;
+        config.RelayBytes = 2UL * 1024 * 1024;
+        config.QueueSeconds = 45;
+        config.StreamIdleSeconds = 300;
+        await config.SaveAsync();
+
+        Assert.False(config.HasError, config.ErrorMessage);
+        GatewayConfigDto saved = Assert.Single(h.Patches);
+        Assert.Equal(16UL * 1024 * 1024, saved.Limits!.ObjectBytes);
+        Assert.Equal(2UL * 1024 * 1024, saved.Limits.RelayBytes);
+        Assert.Equal(45, saved.Limits.QueueSeconds);
+        Assert.Equal(300, saved.Limits.StreamIdleSeconds);
+    }
+
+    [Fact]
+    public async Task Problems_ShowUnderTheirSettings_AndBlockSaving()
+    {
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        var config = new ConfigViewModel(ctx);
+
+        // Nothing is checked before a configuration is loaded (the data folder is still empty).
+        config.Port = 0;
+        Assert.Equal(0, config.FieldErrors.Count);
+
+        config.ApplyConfigView(new ConfigViewDto { Config = new GatewayConfigDto { DataDir = "/srv/demo" } });
+        Assert.Null(config.FieldErrors["port"]);
+
+        config.RelayBytes = config.ObjectBytes + 1;
+        Assert.Equal("不能大于单个对象上限（limits.object_bytes）。", config.FieldErrors["limits_relay_bytes"]);
+        Assert.True(config.HasValidationIssues);
+        Assert.Equal(Tr.ConfigIssueCount(1), config.ValidationSummary);
+
+        config.Port = 0;
+        config.ModelAliasesJson = "{";
+        Assert.StartsWith("JSON", config.FieldErrors["model_aliases"]);
+        Assert.Null(config.FieldErrors["port"]); // The rest waits until every JSON setting parses.
+
+        config.ModelAliasesJson = "{}";
+        Assert.Equal("必须在 1–65535 之间。", config.FieldErrors["port"]);
+        Assert.NotNull(config.FieldErrors["limits_relay_bytes"]);
+
+        // Saving with problems sends nothing and says why.
+        await config.SaveAsync();
+        Assert.False(config.HasError);
+        Assert.Contains(ctx.Notifications.Active, static n => n.Severity == NotificationSeverity.Error);
+
+        config.Port = 18451;
+        config.RelayBytes = GatewayConfigDefaults.RelayBytes;
+        Assert.False(config.HasValidationIssues);
+        Assert.Null(config.FieldErrors["limits_relay_bytes"]);
+
+        // Messages follow the client language.
+        config.Port = 0;
+        using (Locale.Override(ClientLanguage.En))
+        {
+            config.NotifyLanguageChanged();
+            Assert.Equal("Must be 1–65535.", config.FieldErrors["port"]);
+        }
+
+        config.NotifyLanguageChanged();
+    }
+
+    [Fact]
+    public async Task PendingRestart_StaysUntilRestarted()
+    {
+        await using Harness h = await Harness.StartAsync(restartRequired: true);
+        ConfigViewModel config = h.Shell.Config;
+        await config.RefreshAsync();
+
+        // The gateway's flag is not overwritten by comparing the draft with the saved configuration.
+        Assert.True(config.RestartRequired);
+        config.QueueSize = 9;
+        Assert.True(config.RestartRequired);
+        Assert.True(config.IsLocalGateway);
+        Assert.True(config.CanLocalHotRestart);
+
+        await config.HotRestartLocalAsync();
+        Assert.Equal(1, h.Host.RestartCount);
+        Assert.False(config.RestartRequired);
+    }
+
+    [Fact]
+    public async Task ChangingThePassword_FromTheConfigPage_IsNotForced()
+    {
+        await using Harness h = await Harness.StartAsync();
+        MainShellViewModel shell = h.Shell;
+        await shell.NavigateToAsync(NavigationModule.Config);
+
+        shell.Config.RequestNavigationCommand.Execute(NavigationModule.ChangePassword);
+        await WaitForAsync(() => ReferenceEquals(shell.CurrentPage, shell.ChangePassword));
+        ChangePasswordViewModel password = shell.ChangePassword;
+        Assert.False(password.IsForced);
+        Assert.False(shell.IsPasswordChangeLocked);
+        Assert.Equal(Tr.ConfigTitle, password.ParentTitle);
+        Assert.True(shell.NavigationItems.Single(static i => i.Module == NavigationModule.Config).IsSelected);
+
+        // The current password of a local gateway is unknown, so that rule is left out.
+        Assert.False(password.KnowsCurrentPassword);
+        Assert.DoesNotContain(password.Rules, static r => r.Id == ChangePasswordViewModel.NotCurrentRuleId);
+        Assert.Equal(4, password.Rules.Count);
+        Assert.Equal("circle", password.Rules[0].Icon);
+
+        password.NewPassword = "StrongDemoKey!2026";
+        password.ConfirmPassword = "StrongDemoKey!2026";
+        Assert.All(password.Rules, static r => Assert.Equal("checkmark_circle", r.Icon));
+        await password.SubmitAsync();
+
+        Assert.Equal("StrongDemoKey!2026", h.ChangedPassword);
+        await WaitForAsync(() => ReferenceEquals(shell.CurrentPage, shell.Config));
+        Assert.Contains(shell.Context.Notifications.Active, static n => n.Title == Tr.AdminPasswordChanged);
+
+        // The breadcrumb leads back as well.
+        shell.Config.RequestNavigationCommand.Execute(NavigationModule.ChangePassword);
+        await WaitForAsync(() => ReferenceEquals(shell.CurrentPage, shell.ChangePassword));
+        Assert.Equal(string.Empty, password.NewPassword);
+        password.BackToConfigCommand.Execute(null);
+        await WaitForAsync(() => ReferenceEquals(shell.CurrentPage, shell.Config));
+    }
+
+    [Fact]
+    public async Task RememberedRemoteCredentials_AreTheCurrentPassword()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ws");
+        await using var server = new MockAcpServer(serverT, static (_, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}")), transportKind: "ws");
+        await server.StartAsync();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => clientT);
+        await ctx.CredentialVault.SaveSecretAsync("credential-demo-r1", "OldDemoKey!2026");
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "r1",
+            Name = "Remote",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://gw.example.com/api/acp/v1",
+            CredentialKey = "credential-demo-r1",
+        });
+        await ctx.Workspace.ConnectAsync("r1");
+        await using var shell = new MainShellViewModel(ctx);
+
+        await shell.NavigateToAsync(NavigationModule.ChangePassword);
+        ChangePasswordViewModel password = shell.ChangePassword;
+        await WaitForAsync(() => password.KnowsCurrentPassword);
+        Assert.Contains(password.Rules, static r => r.Id == ChangePasswordViewModel.NotCurrentRuleId);
+
+        password.NewPassword = "OldDemoKey!2026";
+        password.ConfirmPassword = "OldDemoKey!2026";
+        Assert.False(password.Rules.Single(static r => r.Id == ChangePasswordViewModel.NotCurrentRuleId).Satisfied);
+        Assert.False(password.CanSubmit);
+    }
+
+    [Fact]
+    public async Task ForcedChange_IsReleasedWhenTheGatewayDisconnects()
+    {
+        await using Harness h = await Harness.StartAsync(passwordChangeRequired: true);
+        MainShellViewModel shell = h.Shell;
+        ChangePasswordViewModel password = shell.ChangePassword;
+        Assert.True(shell.IsPasswordChangeLocked);
+        Assert.Same(password, shell.CurrentPage);
+        Assert.True(password.IsForced);
+        Assert.Null(password.ParentTitle);
+
+        // The rules follow the client language.
+        using (Locale.Override(ClientLanguage.En))
+        {
+            password.NotifyLanguageChanged();
+            Assert.Equal("8–4096 characters", password.Rules[0].Description);
+        }
+
+        password.NotifyLanguageChanged();
+        Assert.Equal("8–4096 个字符", password.Rules[0].Description);
+
+        await password.DisconnectAsync();
+        await WaitForAsync(() => !shell.IsPasswordChangeLocked);
+        await WaitForAsync(() => ReferenceEquals(shell.CurrentPage, shell.WorkspaceConnect));
+        Assert.False(password.IsForced);
+
+        await shell.NavigateToAsync(NavigationModule.Accounts);
+        Assert.Same(shell.Accounts, shell.CurrentPage);
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition())
+        {
+            await Task.Delay(10, timeout.Token);
+        }
+    }
+
+    /// <summary>A local gateway with a configuration, recording saved patches and password changes.</summary>
+    private sealed class Harness : IAsyncDisposable
+    {
+        private readonly List<GatewayConfigDto> _patches = [];
+        private MockAcpServer? _server;
+
+        public MainShellViewModel Shell { get; private set; } = null!;
+        public FakeGatewayProcessHost Host { get; private set; } = null!;
+        public string? ChangedPassword { get; private set; }
+
+        public List<GatewayConfigDto> Patches
+        {
+            get
+            {
+                lock (_patches)
+                {
+                    return [.. _patches];
+                }
+            }
+        }
+
+        public static async Task<Harness> StartAsync(bool restartRequired = false, bool passwordChangeRequired = false)
+        {
+            var harness = new Harness();
+            (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+            harness._server = new MockAcpServer(serverT, (method, p, _, _) =>
+            {
+                AcpRpcResponseEnvelope response = method switch
+                {
+                    AcpMethods.ConfigGet => MockAcpServer.Ok(new ConfigViewDto
+                    {
+                        Config = new GatewayConfigDto { DataDir = "/srv/demo", Limits = new LimitsDto { ObjectBytes = 64UL * 1024 * 1024 } },
+                        ConfigFile = "/srv/demo/config.json",
+                        RestartRequired = restartRequired,
+                    }, AcpJsonContext.Default.ConfigViewDto),
+                    AcpMethods.ConfigPatch => harness.RecordPatch(p),
+                    AcpMethods.AuthChangePassword => harness.RecordPassword(p),
+                    _ => MockAcpServer.OkJson("{}"),
+                };
+                return Task.FromResult<AcpRpcResponseEnvelope?>(response);
+            }, passwordChangeRequired: passwordChangeRequired);
+            await harness._server.StartAsync();
+
+            var (ctx, _, _, _, _, host) = TestContextFactory.Create((_, _) => clientT);
+            harness.Host = host;
+            harness.Shell = new MainShellViewModel(ctx);
+            await harness.Shell.WorkspaceConnect.AttachLocalIpcAsync();
+            return harness;
+        }
+
+        private AcpRpcResponseEnvelope RecordPatch(JsonElement? p)
+        {
+            GatewayConfigDto patch = p!.Value.GetProperty("patch").Deserialize(AcpJsonContext.Default.GatewayConfigDto)!;
+            lock (_patches)
+            {
+                _patches.Add(patch);
+            }
+
+            return MockAcpServer.Ok(new ConfigSavedDto { Saved = true, Applied = true }, AcpJsonContext.Default.ConfigSavedDto);
+        }
+
+        private AcpRpcResponseEnvelope RecordPassword(JsonElement? p)
+        {
+            ChangedPassword = p is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("password", out JsonElement v) ? v.GetString() : null;
+            return MockAcpServer.Ok(new ChangePasswordResponse { Changed = true }, AcpJsonContext.Default.ChangePasswordResponse);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Shell.DisposeAsync();
+            if (_server is not null)
+            {
+                await _server.DisposeAsync();
+            }
+        }
+    }
+}

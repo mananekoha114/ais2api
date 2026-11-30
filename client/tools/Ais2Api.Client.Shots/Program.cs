@@ -175,8 +175,10 @@ internal static class ShotRunner
         int written = 0;
         foreach (ShotPage page in options.Pages)
         {
-            // Page variants open an accounts sub page or the import dialog; start every page without them.
+            // Page variants open an accounts sub page or the import dialog, or lock the shell to the
+            // password page; start every page without them.
             shell.CancelModal();
+            shell.IsPasswordChangeLocked = false;
             if (shell.Accounts.CanGoBack)
             {
                 shell.Accounts.GoBack();

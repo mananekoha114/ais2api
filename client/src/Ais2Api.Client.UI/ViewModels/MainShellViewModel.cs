@@ -109,6 +109,9 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private TaskCompletionSource<ModalCompletion>? _activeModalTcs;
     private IDisposable? _activeEventSubscription;
     private AcpSessionClient? _boundSession;
+
+    // The session that requires a new password while the shell is locked to the password page.
+    private AcpSessionClient? _lockedSession;
     private bool _healthRefreshRunning;
     private bool _healthRefreshPending;
     private AcpSessionClient? _statusSession;
@@ -417,7 +420,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
 
         newValue.PropertyChanged += OnCurrentPagePropertyChanged;
-        UpdateSelection(newValue.Module);
+
+        // The password page opened from the configuration page keeps that page selected.
+        UpdateSelection(newValue.Module == NavigationModule.ChangePassword && !IsPasswordChangeLocked
+            ? NavigationModule.Config
+            : newValue.Module);
         OnPropertyChanged(nameof(CanGoBack));
     }
 
@@ -473,10 +480,22 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             return;
         }
 
+        if (module == NavigationModule.ChangePassword)
+        {
+            // Opened by choice (from the configuration page): the normal mode, starting empty.
+            _context.Dispatcher.Post(() => ChangePassword.Configure(forced: false));
+        }
+
         ModuleViewModelBase previous = CurrentPage;
         await previous.DeactivateAsync().ConfigureAwait(false);
         _context.Dispatcher.Post(() =>
         {
+            // A forced password change may have locked the shell meanwhile.
+            if (IsPasswordChangeLocked && module != NavigationModule.ChangePassword)
+            {
+                return;
+            }
+
             CurrentPage = next;
 
             // A page comes back at its top level.
@@ -722,6 +741,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     {
         RefreshGatewaySwitcher();
         UpdateHealth();
+        ReleasePasswordLockIfGatewayLeft();
         if (_context.ActiveGateway?.Session is { State: AcpConnectionState.Connected } session &&
             !ReferenceEquals(_statusSession, session))
         {
@@ -1096,6 +1116,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         {
             _context.Dispatcher.Post(() =>
             {
+                _lockedSession = session;
                 IsPasswordChangeLocked = true;
                 ChangePassword.Configure(forced: true);
                 CurrentPage = ChangePassword;
@@ -1106,11 +1127,36 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         _ = NavigateToAsync(NavigationModule.DashboardQueue);
     }
 
-    private void OnPasswordChanged()
+    private void OnPasswordChanged(bool wasForced)
     {
-        _context.Dispatcher.Post(() => IsPasswordChangeLocked = false);
         _ = RefreshHealthAsync();
-        _ = NavigateToAsync(NavigationModule.DashboardQueue);
+
+        // Unlock before navigating, on the UI thread, so the lock does not turn the navigation back.
+        _context.Dispatcher.Post(() =>
+        {
+            IsPasswordChangeLocked = false;
+            _lockedSession = null;
+            _ = NavigateToAsync(wasForced ? NavigationModule.DashboardQueue : NavigationModule.Config);
+        });
+    }
+
+    /// <summary>
+    /// Releases the forced password lock once its gateway is no longer the connected active one
+    /// (disconnected, removed or switched away from) and goes back to the workspace.
+    /// </summary>
+    private void ReleasePasswordLockIfGatewayLeft()
+    {
+        if (!IsPasswordChangeLocked ||
+            (_context.ActiveGateway?.Session is { State: AcpConnectionState.Connected } session &&
+             ReferenceEquals(session, _lockedSession)))
+        {
+            return;
+        }
+
+        IsPasswordChangeLocked = false;
+        _lockedSession = null;
+        ChangePassword.Configure(forced: false);
+        _ = NavigateToAsync(NavigationModule.WorkspaceConnect);
     }
 
     private void BindActiveSessionEvents(AcpSessionClient session)

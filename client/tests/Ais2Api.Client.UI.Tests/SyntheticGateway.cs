@@ -445,8 +445,8 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             Limits = new LimitsDto
             {
                 RequestBytes = 32UL * 1024 * 1024,
-                ObjectBytes = 8UL * 1024 * 1024,
-                RelayBytes = 64UL * 1024 * 1024,
+                ObjectBytes = 64UL * 1024 * 1024,
+                RelayBytes = 1UL * 1024 * 1024,
                 QueueSize = 32,
                 QueueSeconds = 300,
                 ResponseHeaderSeconds = 120,

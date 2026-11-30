@@ -59,6 +59,10 @@ public class SettingsCard : Button
     public static readonly StyledProperty<string?> ActionIconProperty =
         AvaloniaProperty.Register<SettingsCard, string?>(nameof(ActionIcon), "chevron_right");
 
+    /// <summary>A problem with the setting's value, shown in the critical color under the card's text and control.</summary>
+    public static readonly StyledProperty<string?> ErrorTextProperty =
+        AvaloniaProperty.Register<SettingsCard, string?>(nameof(ErrorText));
+
     private double _width = double.PositiveInfinity;
 
     static SettingsCard()
@@ -106,6 +110,12 @@ public class SettingsCard : Button
     {
         get => GetValue(ActionIconProperty);
         set => SetValue(ActionIconProperty, value);
+    }
+
+    public string? ErrorText
+    {
+        get => GetValue(ErrorTextProperty);
+        set => SetValue(ErrorTextProperty, value);
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

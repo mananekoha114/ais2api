@@ -15,16 +15,24 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
+/// <summary>One password rule: met ones show a check in the success color, the others an empty circle.</summary>
 public sealed record PasswordRuleDisplayItem(string Id, bool Satisfied, string Description)
 {
-    public string StatusPrefix => Satisfied ? "✓" : "○";
+    public string Icon => Satisfied ? "checkmark_circle" : "circle";
 }
 
 /// <summary>
-/// Module 1b: 5-rule management password change wizard (including forced default <c>admin</c> mode).
+/// Changing the management password. Forced while the gateway still uses the default <c>admin</c>
+/// password (the shell locks the other pages, and disconnecting is the way out); otherwise opened
+/// from the configuration page, with a breadcrumb back to it. <c>auth.change_password</c> does not ask
+/// for the current password, so the page only checks that the new one differs from it when the
+/// current password is known: the default in forced mode, or the remembered credential of a remote
+/// gateway.
 /// </summary>
 public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
 {
+    public const string NotCurrentRuleId = "not_current";
+
     public ChangePasswordViewModel(UiAppContext context)
         : base(context, NavigationModule.ChangePassword)
     {
@@ -34,10 +42,15 @@ public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
     public override string Title => Tr.ChangePasswordTitle;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ParentTitle))]
     private bool _isForced;
 
     [ObservableProperty]
     private string _currentPassword = PasswordValidator.DefaultAdminPassword;
+
+    /// <summary>Whether <see cref="CurrentPassword"/> is known, so the "different from the current password" rule applies.</summary>
+    [ObservableProperty]
+    private bool _knowsCurrentPassword = true;
 
     [ObservableProperty]
     private string _newPassword = string.Empty;
@@ -50,35 +63,91 @@ public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
 
     public ObservableCollection<PasswordRuleDisplayItem> Rules { get; } = [];
 
-    public event Action? PasswordChanged;
+    /// <summary>The breadcrumb's parent: the configuration page, except in forced mode.</summary>
+    public string? ParentTitle => IsForced ? null : Tr.ConfigTitle;
+
+    /// <summary>Raised after a successful change, with whether it was the forced change.</summary>
+    public event Action<bool>? PasswordChanged;
 
     partial void OnNewPasswordChanged(string value) => Revalidate();
     partial void OnConfirmPasswordChanged(string value) => Revalidate();
     partial void OnCurrentPasswordChanged(string value) => Revalidate();
+    partial void OnKnowsCurrentPasswordChanged(bool value) => Revalidate();
 
+    /// <summary>Starts over in forced mode (current password <c>admin</c>) or in the normal mode.</summary>
     public void Configure(bool forced, string? currentPassword = null)
     {
         IsForced = forced;
-        CurrentPassword = string.IsNullOrEmpty(currentPassword)
-            ? (forced ? PasswordValidator.DefaultAdminPassword : string.Empty)
-            : currentPassword;
+        CurrentPassword = forced && string.IsNullOrEmpty(currentPassword)
+            ? PasswordValidator.DefaultAdminPassword
+            : currentPassword ?? string.Empty;
+        KnowsCurrentPassword = !string.IsNullOrEmpty(CurrentPassword);
         NewPassword = string.Empty;
         ConfirmPassword = string.Empty;
         ErrorMessage = string.Empty;
         Revalidate();
     }
 
+    public override async Task ActivateAsync(CancellationToken cancellationToken = default)
+    {
+        if (IsForced || KnowsCurrentPassword)
+        {
+            return;
+        }
+
+        // A remote gateway with remembered credentials: its saved password is the current one.
+        GatewayWorkspaceEntry? active = Context.ActiveGateway;
+        if (active is { Profile.Kind: GatewayProfileKind.RemoteWss } && !string.IsNullOrWhiteSpace(active.Profile.CredentialKey))
+        {
+            string? saved = await Context.CredentialVault.LoadSecretAsync(active.Profile.CredentialKey, cancellationToken)
+                .ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(saved))
+            {
+                Context.Dispatcher.Post(() =>
+                {
+                    if (!IsForced)
+                    {
+                        CurrentPassword = saved;
+                        KnowsCurrentPassword = true;
+                    }
+                });
+            }
+        }
+    }
+
     private void Revalidate()
     {
-        PasswordValidationResult result = PasswordValidator.Validate(NewPassword, ConfirmPassword, CurrentPassword);
+        PasswordValidationResult result = PasswordValidator.Validate(
+            NewPassword,
+            ConfirmPassword,
+            KnowsCurrentPassword ? CurrentPassword : null);
         Rules.Clear();
         foreach (PasswordRuleResult r in result.Rules)
         {
-            Rules.Add(new PasswordRuleDisplayItem(r.Id, r.Satisfied, r.Description));
+            if (r.Id != NotCurrentRuleId || KnowsCurrentPassword)
+            {
+                Rules.Add(new PasswordRuleDisplayItem(r.Id, r.Satisfied, r.Description));
+            }
         }
 
         CanSubmit = result.IsValid;
     }
+
+    protected override void OnLanguageChanged() => Revalidate();
+
+    /// <summary>Back to the configuration page, for the breadcrumb.</summary>
+    [RelayCommand]
+    private void BackToConfig() => RequestNavigationCommand.Execute(NavigationModule.Config);
+
+    /// <summary>Leaves a gateway that insists on a new password; the shell then unlocks and shows the workspace.</summary>
+    [RelayCommand]
+    public Task DisconnectAsync() => RunSafelyAsync(async () =>
+    {
+        if (Context.ActiveGateway is { } active)
+        {
+            await Context.Workspace.DisconnectAsync(active.Profile.Id).ConfigureAwait(false);
+        }
+    });
 
     [RelayCommand]
     public Task SubmitAsync() => RunSafelyAsync(async () =>
@@ -93,6 +162,7 @@ public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
             ?? throw new InvalidOperationException(Tr.NoConnectedSession);
 
         string nextPassword = NewPassword;
+        bool wasForced = IsForced;
         await session.ChangePasswordAsync(nextPassword).ConfigureAwait(false);
 
         GatewayWorkspaceEntry? active = Context.ActiveGateway;
@@ -102,10 +172,14 @@ public sealed partial class ChangePasswordViewModel : ModuleViewModelBase
                 .ConfigureAwait(false);
         }
 
-        IsForced = false;
-        CurrentPassword = nextPassword;
-        NewPassword = string.Empty;
-        ConfirmPassword = string.Empty;
-        PasswordChanged?.Invoke();
+        Context.Dispatcher.Post(() =>
+        {
+            IsForced = false;
+            CurrentPassword = nextPassword;
+            KnowsCurrentPassword = true;
+            NewPassword = string.Empty;
+            ConfirmPassword = string.Empty;
+        });
+        PasswordChanged?.Invoke(wasForced);
     }, Tr.AdminPasswordChanged, Tr.AdminPasswordChangedDetail);
 }

@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+namespace Ais2Api.Client.Core.Validation;
+
+/// <summary>
+/// The gateway's configuration defaults, mirrored from <c>include/ais2api/config.hpp</c> (and
+/// <c>docs/configuration.md</c>). The configuration page starts from them and falls back to them for
+/// fields a gateway leaves out.
+/// </summary>
+public static class GatewayConfigDefaults
+{
+    public const string Bind = "127.0.0.1";
+    public const int Port = 18451;
+    public const bool AdminHttpEnabled = true;
+    public const int CookieImportMaxAccounts = 8;
+    public const int CookieImportTimeoutSeconds = 180;
+    public const bool BrowserProxyRelay = false;
+    public const bool Headless = true;
+    public const bool IgnoreUnsupportedParameters = false;
+    public const bool SearchModelDropFunctions = true;
+    public const bool ContinuationRetryEnabled = true;
+    public const int BrowserIdleSeconds = 0;
+    public const int NonstreamKeepaliveSeconds = 0;
+    public const int RequestRetentionDays = 90;
+
+    // limits
+    public const ulong RequestBytes = 32UL * 1024 * 1024;
+    public const ulong ObjectBytes = 64UL * 1024 * 1024;
+    public const ulong RelayBytes = 1024UL * 1024;
+    public const int QueueSize = 8;
+    public const int QueueSeconds = 30;
+    public const int ResponseHeaderSeconds = 120;
+    public const int GenerationSeconds = 240;
+    public const int StreamIdleSeconds = 240;
+    public const int MaxAttempts = 3;
+    public const int MaxContinuationRetries = 1;
+}

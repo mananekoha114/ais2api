@@ -31,7 +31,7 @@ internal sealed class ShotOptions
                              workspace, workspace-add, dashboard, accounts, account-details,
                              account-import, account-transfer, models, keys, key-created, usage,
                              usage-custom, usage-request, logs, config, diagnostics, settings,
-                             password, more
+                             password, password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -104,7 +104,17 @@ internal sealed class ShotOptions
         new("config", NavigationModule.Config),
         new("diagnostics", NavigationModule.Diagnostics),
         new("settings", NavigationModule.Settings),
-        new("password", NavigationModule.ChangePassword),
+        new("password", NavigationModule.ChangePassword, static shell =>
+        {
+            // A new password that meets some rules but not the confirmation.
+            shell.ChangePassword.NewPassword = "demo-pass-2026";
+        }),
+        new("password-forced", NavigationModule.ChangePassword, static shell =>
+        {
+            // A gateway that still uses the default password locks the shell to this page.
+            shell.IsPasswordChangeLocked = true;
+            shell.ChangePassword.Configure(forced: true);
+        }),
         new("more", NavigationModule.More),
     ];
 

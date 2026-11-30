@@ -502,6 +502,7 @@
     4px corners, a 20px icon with a 2,0,20,0 margin, a caption description, content at least 120px
     wide, and a 13px action icon on clickable cards. :stacked moves the content under the text,
     :no-icon drops the icon, and .expander-item restyles the card as a row of a SettingsExpander.
+    ErrorText adds a line in the critical color under the text and the control.
   -->
   <ControlTheme x:Key="{x:Type c:SettingsCard}" TargetType="c:SettingsCard">
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
@@ -525,7 +526,7 @@
                 BorderThickness="{TemplateBinding BorderThickness}"
                 CornerRadius="{TemplateBinding CornerRadius}"
                 Padding="{TemplateBinding Padding}">
-          <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto" VerticalAlignment="Center">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto" VerticalAlignment="Center">
             <c:FluentIcon Name="PART_Icon"
                           Grid.RowSpan="2"
                           Width="20"
@@ -592,6 +593,17 @@
                 </Transitions>
               </c:FluentIcon.Transitions>
             </c:FluentIcon>
+            <TextBlock Name="PART_Error"
+                       Grid.Row="2"
+                       Grid.Column="1"
+                       Grid.ColumnSpan="3"
+                       Margin="0,8,0,0"
+                       Text="{TemplateBinding ErrorText}"
+                       Foreground="{DynamicResource Ais.CriticalBrush}"
+                       FontSize="{DynamicResource Ais.FontSizeCaption}"
+                       LineHeight="16"
+                       TextWrapping="Wrap"
+                       IsVisible="{TemplateBinding ErrorText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           </Grid>
         </Border>
       </ControlTemplate>

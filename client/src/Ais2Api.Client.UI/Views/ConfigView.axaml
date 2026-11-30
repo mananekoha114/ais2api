@@ -2,124 +2,330 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
-             xmlns:val="using:Ais2Api.Client.Core.Validation"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
              x:Class="Ais2Api.Client.UI.Views.ConfigView"
              x:DataType="vm:ConfigViewModel">
+  <!--
+    Configuration: one card per setting, grouped like docs/configuration.md. Numbers carry their
+    unit, byte limits also show the size, and a problem found by the local validation shows under
+    its card (FieldErrors, keyed by the field path with underscores). The JSON settings sit in
+    expanders. Saving sends the whole configuration.
+  -->
+  <UserControl.Styles>
+    <!-- Fixed-width controls start at the left when a narrow card stacks them under the text. -->
+    <Style Selector=":is(Control).field">
+      <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+    <Style Selector="NumericUpDown.number">
+      <Setter Property="Width" Value="132" />
+      <Setter Property="FormatString" Value="0" />
+      <Setter Property="Increment" Value="1" />
+    </Style>
+    <Style Selector="NumericUpDown.bytes">
+      <Setter Property="Width" Value="168" />
+    </Style>
+    <Style Selector="StackPanel.unit > TextBlock">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+    <Style Selector="TextBox.json">
+      <Setter Property="AcceptsReturn" Value="True" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="MinHeight" Value="120" />
+      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+  </UserControl.Styles>
+
   <ScrollViewer>
-    <StackPanel Classes="page" Spacing="14">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-          <Button Content="{x:Static l:Tr.OpenConfigFolder}" Command="{Binding OpenConfigDirectoryCommand}" />
-          <Button Content="{x:Static l:Tr.Validate}" Command="{Binding RunLocalValidationCommand}" />
-          <Button Content="{x:Static l:Tr.Reload}" Command="{Binding ReloadCommand}" />
-          <Button Content="{x:Static l:Tr.SaveConfig}" Command="{Binding SaveCommand}" />
-          <Button Content="{x:Static l:Tr.SaveAndHotRestart}"
-                  IsVisible="{Binding CanLocalHotRestart}"
-                  Command="{Binding SaveAndHotRestartCommand}" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.ConfigTitle}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Classes="accent" Command="{Binding SaveCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="save" />
+              <TextBlock Text="{x:Static l:Tr.SaveConfig}" />
+            </StackPanel>
+          </Button>
+          <Button Command="{Binding SaveAndHotRestartCommand}" IsVisible="{Binding IsLocalGateway}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="arrow_clockwise" />
+              <TextBlock Text="{x:Static l:Tr.SaveAndHotRestart}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="icon" ToolTip.Tip="{x:Static l:Tr.MoreActions}" AutomationProperties.Name="{x:Static l:Tr.MoreActions}">
+            <c:FluentIcon Icon="more_horizontal" />
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                <MenuItem Header="{x:Static l:Tr.Validate}" Command="{Binding RunLocalValidationCommand}">
+                  <MenuItem.Icon>
+                    <c:FluentIcon Icon="checkmark_circle" />
+                  </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="{x:Static l:Tr.ReloadFromFile}" Command="{Binding ReloadCommand}">
+                  <MenuItem.Icon>
+                    <c:FluentIcon Icon="arrow_sync" />
+                  </MenuItem.Icon>
+                </MenuItem>
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
-        <TextBlock Text="{x:Static l:Tr.ConfigHeading}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-      </DockPanel>
+      </c:PageHeader>
 
-      <TextBlock Text="{Binding ConfigFilePath}" FontSize="12" Opacity="0.75" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+      <StackPanel Spacing="8" Margin="0,0,0,4">
+        <c:InfoBar Severity="Error"
+                   Title="{x:Static l:Tr.ConfigTitle}"
+                   Message="{Binding ErrorMessage}"
+                   IsClosable="False"
+                   IsVisible="{Binding HasError}" />
+        <c:InfoBar Severity="Warning"
+                   Title="{x:Static l:Tr.RestartPendingTitle}"
+                   Message="{x:Static l:Tr.RestartPendingMessage}"
+                   IsClosable="False"
+                   IsVisible="{Binding RestartRequired}">
+          <Button Command="{Binding HotRestartLocalCommand}" IsVisible="{Binding CanLocalHotRestart}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="arrow_clockwise" />
+              <TextBlock Text="{x:Static l:Tr.HotRestartLocal}" />
+            </StackPanel>
+          </Button>
+        </c:InfoBar>
+        <c:InfoBar Severity="Error"
+                   Title="{x:Static l:Tr.ConfigIssuesTitle}"
+                   Message="{Binding ValidationSummary}"
+                   IsClosable="False"
+                   IsVisible="{Binding HasValidationIssues}" />
+        <c:SettingsCard Icon="document_text" Header="{x:Static l:Tr.ConfigFileHeader}" Description="{Binding ConfigFilePath}">
+          <Button Command="{Binding OpenConfigDirectoryCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="open" />
+              <TextBlock Text="{x:Static l:Tr.OpenConfigFolder}" />
+            </StackPanel>
+          </Button>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Validation issues list -->
-      <Border IsVisible="{Binding HasValidationIssues}" Padding="10" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <ItemsControl ItemsSource="{Binding ValidationIssues}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="val:ConfigValidationIssue">
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <TextBlock Text="{Binding Field}" FontWeight="SemiBold" />
-                <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
-              </StackPanel>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Border>
+      <!-- Network -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionNetwork}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="server" Header="{x:Static l:Tr.BindHeader}" Description="{x:Static l:Tr.BindDescription}" ErrorText="{Binding FieldErrors[bind]}">
+          <TextBox Classes="field" Width="200" Text="{Binding Bind}" AutomationProperties.Name="{x:Static l:Tr.BindHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="plug_connected" Header="{x:Static l:Tr.PortHeader}" Description="{x:Static l:Tr.PortDescription}" ErrorText="{Binding FieldErrors[port]}">
+          <NumericUpDown Classes="number field" Minimum="1" Maximum="65535" Value="{Binding Port}" AutomationProperties.Name="{x:Static l:Tr.PortHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="globe" Header="{x:Static l:Tr.ProxyHeader}" Description="{x:Static l:Tr.ProxyDescription}" ErrorText="{Binding FieldErrors[proxy]}">
+          <TextBox Classes="field" Width="280" Text="{Binding Proxy}" PlaceholderText="socks5://host:port" AutomationProperties.Name="{x:Static l:Tr.ProxyHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="branch" Header="{x:Static l:Tr.ProxyRelayHeader}" Description="{x:Static l:Tr.ProxyRelayDescription}">
+          <ToggleSwitch IsChecked="{Binding BrowserProxyRelay}" AutomationProperties.Name="{x:Static l:Tr.ProxyRelayHeader}" />
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Group 1: Network & Paths -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupNetwork}" IsExpanded="True">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox Width="200" PlaceholderText="{x:Static l:Tr.BindPlaceholder}" Text="{Binding Bind}" />
-            <NumericUpDown Width="150" Minimum="1" Maximum="65535" Value="{Binding Port}" />
+      <!-- Security and access -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionSecurity}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="shield" Header="{x:Static l:Tr.AdminHttpHeader}" Description="{x:Static l:Tr.AdminHttpDescription}">
+          <ToggleSwitch IsChecked="{Binding AdminHttpEnabled}" AutomationProperties.Name="{x:Static l:Tr.AdminHttpHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="key_multiple" Header="{x:Static l:Tr.ApiKeyHeader}" Description="{x:Static l:Tr.ApiKeyDescription}" ErrorText="{Binding FieldErrors[api_key]}">
+          <TextBox Classes="revealPasswordButton field"
+                   Width="240"
+                   PasswordChar="●"
+                   Text="{Binding ApiKey}"
+                   PlaceholderText="{x:Static l:Tr.KeepSecretPlaceholder}"
+                   AutomationProperties.Name="{x:Static l:Tr.ApiKeyHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="person_key" Header="{x:Static l:Tr.CookieImportKeyHeader}" Description="{x:Static l:Tr.CookieImportKeyDescription}" ErrorText="{Binding FieldErrors[cookie_import_key]}">
+          <TextBox Classes="revealPasswordButton field"
+                   Width="240"
+                   PasswordChar="●"
+                   Text="{Binding CookieImportKey}"
+                   PlaceholderText="{x:Static l:Tr.KeepSecretPlaceholder}"
+                   AutomationProperties.Name="{x:Static l:Tr.CookieImportKeyHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="link"
+                        Header="{x:Static l:Tr.AdminOriginsHeader}"
+                        Description="{x:Static l:Tr.AdminOriginsDescription}"
+                        IsStacked="True"
+                        ErrorText="{Binding FieldErrors[admin_origins]}">
+          <TextBox AcceptsReturn="True"
+                   MinHeight="64"
+                   Text="{Binding AdminOriginsText}"
+                   PlaceholderText="http://localhost:5173"
+                   AutomationProperties.Name="{x:Static l:Tr.AdminOriginsHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="lock_closed"
+                        Header="{x:Static l:Tr.ChangePasswordHeader}"
+                        Description="{x:Static l:Tr.ChangePasswordDescription}"
+                        IsClickEnabled="True"
+                        Command="{Binding RequestNavigationCommand}"
+                        CommandParameter="{x:Static svc:NavigationModule.ChangePassword}" />
+      </StackPanel>
+
+      <!-- Browser -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionBrowser}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="eye_off" Header="{x:Static l:Tr.HeadlessHeader}" Description="{x:Static l:Tr.HeadlessDescription}">
+          <ToggleSwitch IsChecked="{Binding Headless}" AutomationProperties.Name="{x:Static l:Tr.HeadlessHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="desktop" Header="{x:Static l:Tr.BrowserExecutableHeader}" Description="{x:Static l:Tr.BrowserExecutableDescription}" IsStacked="True">
+          <TextBox Text="{Binding BrowserExecutable}" PlaceholderText="{x:Static l:Tr.AutoDetectPlaceholder}" AutomationProperties.Name="{x:Static l:Tr.BrowserExecutableHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="database" Header="{x:Static l:Tr.DataDirHeader}" Description="{x:Static l:Tr.DataDirDescription}" IsStacked="True" ErrorText="{Binding FieldErrors[data_dir]}">
+          <TextBox Text="{Binding DataDir}" AutomationProperties.Name="{x:Static l:Tr.DataDirHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="power" Header="{x:Static l:Tr.BrowserIdleHeader}" Description="{x:Static l:Tr.BrowserIdleDescription}" ErrorText="{Binding FieldErrors[browser_idle_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding BrowserIdleSeconds}" AutomationProperties.Name="{x:Static l:Tr.BrowserIdleHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
           </StackPanel>
-          <TextBox PlaceholderText="data_dir" Text="{Binding DataDir}" />
-          <TextBox AcceptsReturn="True" Height="64" PlaceholderText="{x:Static l:Tr.AdminOriginsPlaceholder}" Text="{Binding AdminOriginsText}" />
-        </StackPanel>
-      </Expander>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Group 2: Security & Zero-HTTP Admin -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupSecurity}" IsExpanded="True">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <ToggleSwitch Content="{x:Static l:Tr.AdminHttpToggle}"
-                        IsChecked="{Binding AdminHttpEnabled}" />
-          <TextBox PasswordChar="●" PlaceholderText="{x:Static l:Tr.ApiKeyPlaceholder}" Text="{Binding ApiKey}" />
-          <TextBox PasswordChar="●" PlaceholderText="cookie_import_key" Text="{Binding CookieImportKey}" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <NumericUpDown Width="160" Minimum="1" Maximum="32" Value="{Binding CookieImportMaxAccounts}" />
-            <NumericUpDown Width="160" Minimum="1" Maximum="240" Value="{Binding CookieImportTimeoutSeconds}" />
+      <!-- Compatibility and continuation -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionCompat}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="filter" Header="{x:Static l:Tr.IgnoreUnsupportedHeader}" Description="{x:Static l:Tr.IgnoreUnsupportedDescription}">
+          <ToggleSwitch IsChecked="{Binding IgnoreUnsupportedParameters}" AutomationProperties.Name="{x:Static l:Tr.IgnoreUnsupportedHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="search" Header="{x:Static l:Tr.SearchDropFunctionsHeader}" Description="{x:Static l:Tr.SearchDropFunctionsDescription}">
+          <ToggleSwitch IsChecked="{Binding SearchModelDropFunctions}" AutomationProperties.Name="{x:Static l:Tr.SearchDropFunctionsHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_sync" Header="{x:Static l:Tr.ContinuationRetryHeader}" Description="{x:Static l:Tr.ContinuationRetryDescription}">
+          <ToggleSwitch IsChecked="{Binding ContinuationRetryEnabled}" AutomationProperties.Name="{x:Static l:Tr.ContinuationRetryHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_reset" Header="{x:Static l:Tr.MaxContinuationRetriesHeader}" Description="{x:Static l:Tr.MaxContinuationRetriesDescription}" ErrorText="{Binding FieldErrors[limits_max_continuation_retries]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="16" Value="{Binding MaxContinuationRetries}" AutomationProperties.Name="{x:Static l:Tr.MaxContinuationRetriesHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitTimes}" />
           </StackPanel>
-        </StackPanel>
-      </Expander>
-
-      <!-- Group 3: Browser & Proxy -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupBrowser}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <TextBox PlaceholderText="{x:Static l:Tr.BrowserExecutablePlaceholder}" Text="{Binding BrowserExecutable}" />
-          <TextBox PlaceholderText="{x:Static l:Tr.ProxyPlaceholder}" Text="{Binding Proxy}" />
-          <CheckBox Content="{x:Static l:Tr.BrowserProxyRelay}" IsChecked="{Binding BrowserProxyRelay}" />
-          <CheckBox Content="{x:Static l:Tr.HeadlessMode}" IsChecked="{Binding Headless}" />
-          <NumericUpDown Width="180" Minimum="0" Maximum="86400" Value="{Binding BrowserIdleSeconds}" />
-        </StackPanel>
-      </Expander>
-
-      <!-- Group 4: Compatibility & Reliability -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupCompat}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <CheckBox Content="{x:Static l:Tr.IgnoreUnsupportedParameters}" IsChecked="{Binding IgnoreUnsupportedParameters}" />
-          <CheckBox Content="{x:Static l:Tr.SearchModelDropFunctions}" IsChecked="{Binding SearchModelDropFunctions}" />
-          <CheckBox Content="{x:Static l:Tr.ContinuationRetry}" IsChecked="{Binding ContinuationRetryEnabled}" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <NumericUpDown Width="180" Minimum="0" Maximum="120" Value="{Binding NonstreamKeepaliveSeconds}" />
-            <NumericUpDown Width="180" Minimum="1" Maximum="3650" Value="{Binding RequestRetentionDays}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="pulse" Header="{x:Static l:Tr.KeepaliveHeader}" Description="{x:Static l:Tr.KeepaliveDescription}" ErrorText="{Binding FieldErrors[nonstream_keepalive_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="120" Value="{Binding NonstreamKeepaliveSeconds}" AutomationProperties.Name="{x:Static l:Tr.KeepaliveHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
           </StackPanel>
-        </StackPanel>
-      </Expander>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Group 5: Limits & Timeouts -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupLimits}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <NumericUpDown Width="180" Minimum="1" Maximum="67108864" Value="{Binding RequestBytes}" />
-            <NumericUpDown Width="180" Minimum="1" Maximum="4096" Value="{Binding QueueSize}" />
-            <NumericUpDown Width="180" Minimum="1" Maximum="3600" Value="{Binding ResponseHeaderSeconds}" />
+      <!-- Queue and timeouts -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionQueue}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="people" Header="{x:Static l:Tr.QueueSizeHeader}" Description="{x:Static l:Tr.QueueSizeDescription}" ErrorText="{Binding FieldErrors[limits_queue_size]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="4096" Value="{Binding QueueSize}" AutomationProperties.Name="{x:Static l:Tr.QueueSizeHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitRequests}" />
           </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <NumericUpDown Width="180" Minimum="1" Maximum="3600" Value="{Binding GenerationSeconds}" />
-            <NumericUpDown Width="180" Minimum="1" Maximum="16" Value="{Binding MaxAttempts}" />
-            <NumericUpDown Width="180" Minimum="1" Maximum="16" Value="{Binding MaxContinuationRetries}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="history" Header="{x:Static l:Tr.QueueSecondsHeader}" Description="{x:Static l:Tr.QueueSecondsDescription}" ErrorText="{Binding FieldErrors[limits_queue_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="86400" Value="{Binding QueueSeconds}" AutomationProperties.Name="{x:Static l:Tr.QueueSecondsHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
           </StackPanel>
-        </StackPanel>
-      </Expander>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="timer" Header="{x:Static l:Tr.ResponseHeaderHeader}" Description="{x:Static l:Tr.ResponseHeaderDescription}" ErrorText="{Binding FieldErrors[limits_response_header_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="86400" Value="{Binding ResponseHeaderSeconds}" AutomationProperties.Name="{x:Static l:Tr.ResponseHeaderHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="sparkle" Header="{x:Static l:Tr.GenerationSecondsHeader}" Description="{x:Static l:Tr.GenerationSecondsDescription}" ErrorText="{Binding FieldErrors[limits_generation_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="86400" Value="{Binding GenerationSeconds}" AutomationProperties.Name="{x:Static l:Tr.GenerationSecondsHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="live" Header="{x:Static l:Tr.StreamIdleHeader}" Description="{x:Static l:Tr.StreamIdleDescription}" ErrorText="{Binding FieldErrors[limits_stream_idle_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="86400" Value="{Binding StreamIdleSeconds}" AutomationProperties.Name="{x:Static l:Tr.StreamIdleHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_clockwise" Header="{x:Static l:Tr.MaxAttemptsHeader}" Description="{x:Static l:Tr.MaxAttemptsDescription}" ErrorText="{Binding FieldErrors[limits_max_attempts]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="16" Value="{Binding MaxAttempts}" AutomationProperties.Name="{x:Static l:Tr.MaxAttemptsHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitTimes}" />
+          </StackPanel>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Group 6: Model Aliases & Configured Models -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupModels}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <TextBlock Text="{x:Static l:Tr.ModelAliasesJson}" FontSize="12" />
-          <TextBox AcceptsReturn="True" Height="80" Text="{Binding ModelAliasesJson}" FontFamily="Consolas, monospace" />
-          <TextBlock Text="{x:Static l:Tr.ConfiguredModelsJson}" FontSize="12" />
-          <TextBox AcceptsReturn="True" Height="80" Text="{Binding ConfiguredModelsJson}" FontFamily="Consolas, monospace" />
-        </StackPanel>
-      </Expander>
+      <!-- Transfer limits -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionTransfer}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="arrow_upload" Header="{x:Static l:Tr.RequestBytesHeader}" Description="{x:Static l:Tr.RequestBytesDescription}" ErrorText="{Binding FieldErrors[limits_request_bytes]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number bytes" Minimum="1" Maximum="67108864" Increment="1048576" Value="{Binding RequestBytes}" AutomationProperties.Name="{x:Static l:Tr.RequestBytesHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitBytes}" />
+            <TextBlock Text="{Binding RequestBytesText}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="cube" Header="{x:Static l:Tr.ObjectBytesHeader}" Description="{x:Static l:Tr.ObjectBytesDescription}" ErrorText="{Binding FieldErrors[limits_object_bytes]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number bytes" Minimum="1" Maximum="4294967296" Increment="1048576" Value="{Binding ObjectBytes}" AutomationProperties.Name="{x:Static l:Tr.ObjectBytesHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitBytes}" />
+            <TextBlock Text="{Binding ObjectBytesText}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_download" Header="{x:Static l:Tr.RelayBytesHeader}" Description="{x:Static l:Tr.RelayBytesDescription}" ErrorText="{Binding FieldErrors[limits_relay_bytes]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number bytes" Minimum="1" Maximum="4294967296" Increment="65536" Value="{Binding RelayBytes}" AutomationProperties.Name="{x:Static l:Tr.RelayBytesHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitBytes}" />
+            <TextBlock Text="{Binding RelayBytesText}" />
+          </StackPanel>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <!-- Group 7: Tier Quotas -->
-      <Expander Header="{x:Static l:Tr.ConfigGroupTierQuotas}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <TextBox AcceptsReturn="True" Height="90" Text="{Binding TierQuotasJson}" FontFamily="Consolas, monospace" />
-        </StackPanel>
-      </Expander>
+      <!-- Cookie import and storage -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionCookies}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="person_available" Header="{x:Static l:Tr.CookieImportMaxAccountsHeader}" Description="{x:Static l:Tr.CookieImportMaxAccountsDescription}" ErrorText="{Binding FieldErrors[cookie_import_max_accounts]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="32" Value="{Binding CookieImportMaxAccounts}" AutomationProperties.Name="{x:Static l:Tr.CookieImportMaxAccountsHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitAccounts}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="clock" Header="{x:Static l:Tr.CookieImportTimeoutHeader}" Description="{x:Static l:Tr.CookieImportTimeoutDescription}" ErrorText="{Binding FieldErrors[cookie_import_timeout_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="240" Value="{Binding CookieImportTimeoutSeconds}" AutomationProperties.Name="{x:Static l:Tr.CookieImportTimeoutHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="document_arrow_down" Header="{x:Static l:Tr.RetentionHeader}" Description="{x:Static l:Tr.RetentionDescription}" ErrorText="{Binding FieldErrors[request_retention_days]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="1" Maximum="3650" Value="{Binding RequestRetentionDays}" AutomationProperties.Name="{x:Static l:Tr.RetentionHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitDays}" />
+          </StackPanel>
+        </c:SettingsCard>
+      </StackPanel>
+
+      <!-- Models and quotas -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionModels}" />
+      <StackPanel Spacing="4">
+        <c:SettingsExpander Icon="arrow_next" Header="{x:Static l:Tr.ModelAliasesHeader}" Description="{x:Static l:Tr.ModelAliasesDescription}">
+          <c:SettingsCard ErrorText="{Binding FieldErrors[model_aliases]}">
+            <c:SettingsCard.HeaderContent>
+              <TextBox Classes="json" Text="{Binding ModelAliasesJson}" AutomationProperties.Name="{x:Static l:Tr.ModelAliasesHeader}" />
+            </c:SettingsCard.HeaderContent>
+          </c:SettingsCard>
+        </c:SettingsExpander>
+        <c:SettingsExpander Icon="bot" Header="{x:Static l:Tr.ConfiguredModelsHeader}" Description="{x:Static l:Tr.ConfiguredModelsDescription}">
+          <c:SettingsCard ErrorText="{Binding FieldErrors[configured_models]}">
+            <c:SettingsCard.HeaderContent>
+              <TextBox Classes="json" Text="{Binding ConfiguredModelsJson}" AutomationProperties.Name="{x:Static l:Tr.ConfiguredModelsHeader}" />
+            </c:SettingsCard.HeaderContent>
+          </c:SettingsCard>
+        </c:SettingsExpander>
+        <c:SettingsExpander Icon="data_bar_vertical" Header="{x:Static l:Tr.TierQuotasHeader}" Description="{x:Static l:Tr.TierQuotasDescription}">
+          <c:SettingsCard ErrorText="{Binding FieldErrors[tier_quotas]}">
+            <c:SettingsCard.HeaderContent>
+              <TextBox Classes="json" Text="{Binding TierQuotasJson}" AutomationProperties.Name="{x:Static l:Tr.TierQuotasHeader}" />
+            </c:SettingsCard.HeaderContent>
+          </c:SettingsCard>
+        </c:SettingsExpander>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

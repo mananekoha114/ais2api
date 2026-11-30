@@ -59,6 +59,9 @@ public static partial class Tr
 
     // Password change
     public static string ChangePasswordTitle => T("修改管理密码", "Change admin password");
+    public static string DefaultPasswordTitle => T("仍在使用默认密码", "Still using the default password");
+    public static string NewPasswordSection => T("新密码", "New password");
+    public static string PasswordRulesSection => T("密码要求", "Requirements");
     public static string DefaultPasswordWarning => T("当前仍在使用公开的默认密码 admin，必须修改后才能继续管理此网关。", "This gateway still uses the public default password admin. Change it to keep managing the gateway.");
     public static string NewAdminPassword => T("新管理密码", "New admin password");
     public static string NewPasswordPlaceholder => T("输入新密码", "Enter a new password");
