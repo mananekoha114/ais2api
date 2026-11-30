@@ -78,11 +78,6 @@ public partial class StatsView : UserControl
     public StatsView() => InitializeComponent();
 }
 
-public partial class LogsView : UserControl
-{
-    public LogsView() => InitializeComponent();
-}
-
 public partial class ConfigView : UserControl
 {
     public ConfigView() => InitializeComponent();

@@ -133,6 +133,11 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.CancelModal();
                 await inspect;
 
+                // The logs page with the details of a line.
+                await NavigateAsync(shell, NavigationModule.Logs);
+                shell.Logs.SelectedLine = shell.Logs.VisibleLines.Last(static line => line.IsCritical);
+                Collect(shell, width, "log line details", violations);
+
                 await shell.DisposeAsync();
             }
             finally

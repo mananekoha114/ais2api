@@ -94,7 +94,13 @@ internal sealed class ShotOptions
             StatsViewModel stats = shell.Stats;
             _ = stats.InspectRequestAsync(stats.Requests.FirstOrDefault(static r => r.Id == "req-demo-7f36") ?? stats.Requests.FirstOrDefault());
         }),
-        new("logs", NavigationModule.Logs),
+        new("logs", NavigationModule.Logs, static shell =>
+        {
+            // The failed browser line shows the tone stripe and the details panel.
+            LogsViewModel logs = shell.Logs;
+            logs.SelectedLine = logs.VisibleLines.LastOrDefault(static line => line.Tone == SemanticTone.Critical)
+                ?? logs.VisibleLines.LastOrDefault();
+        }),
         new("config", NavigationModule.Config),
         new("diagnostics", NavigationModule.Diagnostics),
         new("settings", NavigationModule.Settings),
