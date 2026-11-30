@@ -116,6 +116,7 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
             [
                 shell,
                 shell.WorkspaceConnect,
+                shell.WorkspaceConnect.AddGateway,
                 shell.ChangePassword,
                 shell.DashboardQueue,
                 shell.Accounts,

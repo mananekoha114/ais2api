@@ -85,6 +85,12 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
+          <Button Classes="subtle menu-row" Command="{Binding WorkspaceConnect.OpenAddGatewayCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <c:FluentIcon Icon="add" />
+              <TextBlock Text="{x:Static l:Tr.AddGateway}" />
+            </StackPanel>
+          </Button>
           <Button Classes="subtle menu-row"
                   Command="{Binding NavigateToCommand}"
                   CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">

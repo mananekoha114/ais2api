@@ -53,6 +53,7 @@ internal sealed class ShotOptions
     public static IReadOnlyList<ShotPage> AllPages { get; } =
     [
         new("workspace", NavigationModule.WorkspaceConnect),
+        new("workspace-add", NavigationModule.WorkspaceConnect, static shell => shell.WorkspaceConnect.OpenAddGatewayCommand.Execute(null)),
         new("dashboard", NavigationModule.DashboardQueue),
         new("accounts", NavigationModule.Accounts),
         new("account-details", NavigationModule.Accounts, static shell =>

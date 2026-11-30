@@ -102,6 +102,14 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.CancelModal();
                 await PumpUntilAsync(() => !shell.IsModalOpen, "the dialog closed");
 
+                // The "add gateway" dialog, in both modes.
+                shell.WorkspaceConnect.OpenAddGatewayCommand.Execute(null);
+                Collect(shell, width, "add gateway dialog (local)", violations);
+                shell.WorkspaceConnect.AddGateway.KindIndex = 1;
+                Collect(shell, width, "add gateway dialog (remote)", violations);
+                shell.CancelModal();
+                await PumpUntilAsync(() => !shell.IsModalOpen, "the dialog closed");
+
                 await shell.DisposeAsync();
             }
             finally

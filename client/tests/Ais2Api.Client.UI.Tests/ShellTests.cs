@@ -265,8 +265,7 @@ public sealed class ShellTests
         Assert.Equal(SemanticTone.Neutral, shell.HealthTone);
         Assert.Equal("—", shell.GatewayVersionText);
 
-        shell.WorkspaceConnect.LocalDataDirInput = "/tmp/ais2api-ui-test/data";
-        await shell.WorkspaceConnect.AttachLocalIpcAsync();
+        await shell.WorkspaceConnect.AttachLocalIpcAsync("/tmp/ais2api-ui-test/data");
         Assert.False(shell.WorkspaceConnect.HasError, shell.WorkspaceConnect.ErrorMessage);
 
         // Connecting reads the status once, and the listener address from the config.

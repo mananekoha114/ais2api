@@ -43,7 +43,13 @@ internal static class ShotEnvironment
         var vault = new InMemoryCredentialVault();
         return new UiAppContext
         {
-            Workspace = new MultiGatewayWorkspace(vault, (_, _) => clientTransport, isMacOsOverride: false),
+            // Only the local profile reaches the synthetic gateway; the remote demo profiles fail to connect.
+            Workspace = new MultiGatewayWorkspace(
+                vault,
+                (profile, _) => profile.Kind == GatewayProfileKind.LocalIpc
+                    ? clientTransport
+                    : throw new IOException("Connection refused (demo)"),
+                isMacOsOverride: false),
             CredentialVault = vault,
             PlatformPaths = new ShotPlatformPaths(),
             SystemIntegration = new FakeSystemIntegration(),

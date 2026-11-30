@@ -75,9 +75,14 @@ public sealed class ShellAndCoreModulesTests
         Assert.Equal(24, shell.SafeAreaPadding.Top);
 
         // Connect remote WSS with forced password change -> shell locks to ChangePasswordViewModel.
-        shell.WorkspaceConnect.RemoteEndpointInput = "wss://gateway.example.com:18451/api/acp/v1";
-        shell.WorkspaceConnect.RemoteAdminKeyInput = "admin";
-        await shell.WorkspaceConnect.AddAndConnectRemoteAsync();
+        AddGatewayViewModel addGateway = shell.WorkspaceConnect.AddGateway;
+        Assert.False(addGateway.SupportsLocal);
+        Assert.True(addGateway.IsRemote);
+        addGateway.RemoteEndpoint = "wss://gateway.example.com:18451/api/acp/v1";
+        addGateway.RemoteAdminKey = "admin";
+        Assert.True(addGateway.CanSubmit);
+        Assert.True(await addGateway.SubmitAsync(), addGateway.Error);
+        Assert.Equal(string.Empty, addGateway.RemoteAdminKey);
 
         Assert.True(shell.IsPasswordChangeLocked);
         Assert.Same(shell.ChangePassword, shell.CurrentPage);

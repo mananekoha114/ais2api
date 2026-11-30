@@ -140,6 +140,24 @@ internal static class ShotRunner
             AutoConnect = false,
         });
 
+        // A third profile that failed to connect shows a card with its last error.
+        context.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "remote-demo-2",
+            Name = Locale.T("备用远程网关（演示）", "Standby remote gateway (demo)"),
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://standby.example.com/api/acp/v1",
+            AutoConnect = false,
+        });
+        try
+        {
+            await context.Workspace.ConnectAsync("remote-demo-2");
+        }
+        catch (Exception)
+        {
+            // Expected: the card keeps the error.
+        }
+
         await host.StartOrAttachAsync();
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
         if (shell.WorkspaceConnect.HasError)

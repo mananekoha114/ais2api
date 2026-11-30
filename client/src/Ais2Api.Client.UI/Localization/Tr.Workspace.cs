@@ -6,24 +6,42 @@
 
 namespace Ais2Api.Client.UI.Localization;
 
-/// <summary>The workspace page: local and remote gateway profiles and connections.</summary>
+/// <summary>The workspace page and the "add gateway" dialog: local and remote gateway profiles and connections.</summary>
 public static partial class Tr
 {
-    public static string WorkspaceTitle => T("工作区与连接", "Workspace and connections");
-    public static string WorkspaceHeading => T("工作区与多网关连接", "Workspace and gateway connections");
-    public static string LocalGatewaySection => T("本机托管网关（系统管道 / Unix 套接字免密直连）", "Local gateway (system pipe or Unix socket, no password)");
-    public static string GatewayNamePlaceholder => T("网关名称", "Gateway name");
-    public static string GatewayDataDirPlaceholder => T("网关数据目录（包含 acp.endpoint.json）", "Gateway data folder (contains acp.endpoint.json)");
-    public static string ConnectLocalGateway => T("一键免密连接本机网关", "Connect to the local gateway");
-    public static string RemoteGatewaySection => T("远程 WSS 网关（/api/acp/v1 HMAC 挑战应答）", "Remote WSS gateway (/api/acp/v1 HMAC challenge)");
-    public static string RemoteProfileNamePlaceholder => T("远程档案名称", "Remote profile name");
-    public static string AdminKeyPlaceholder => T("管理密钥（admin_key）", "Admin key (admin_key)");
+    public static string WorkspaceTitle => T("工作区", "Workspace");
+    public static string GatewaysSection => T("网关", "Gateways");
+    public static string GatewayList => T("网关列表", "Gateway list");
+    public static string AddGateway => T("添加网关", "Add gateway");
+    public static string AddAndConnect => T("添加并连接", "Add and connect");
+    public static string GatewayKind => T("网关类型", "Gateway type");
+    public static string GatewayKindLocal => T("本机", "Local");
+    public static string GatewayKindRemote => T("远程", "Remote");
+    public static string LocalGatewayHint => T(
+        "经系统管道或 Unix 套接字连接这台设备上的网关，不需要密码。",
+        "Connects to the gateway on this device over a system pipe or Unix socket, without a password.");
+    public static string RemoteGatewayHint => T(
+        "经 WSS 连接远程网关的 /api/acp/v1，用管理密钥应答它的挑战。",
+        "Connects to a remote gateway's /api/acp/v1 over WSS, answering its challenge with the admin key.");
+    public static string GatewayNameLabel => T("名称", "Name");
+    public static string GatewayDataDirLabel => T("数据目录", "Data folder");
+    public static string GatewayDataDirHint => T("包含 acp.endpoint.json 的目录。", "The folder that contains acp.endpoint.json.");
+    public static string GatewayAddressLabel => T("地址", "Address");
+    public static string AdminKeyLabel => T("管理密钥", "Admin key");
     public static string RememberAdminKey => T("在系统凭据库中记住管理密钥（取消则仅本次会话有效）", "Remember the admin key in the system credential store (otherwise only for this session)");
-    public static string AddAndConnectRemote => T("添加并连接远程网关", "Add and connect the remote gateway");
-    public static string ConfiguredGateways => T("已配置网关实例", "Configured gateways");
+    public static string ConnectingGateway => T("正在连接…", "Connecting…");
+    public static string CurrentGateway => T("当前", "Current");
     public static string Connect => T("连接", "Connect");
     public static string Disconnect => T("断开", "Disconnect");
     public static string Remove => T("移除", "Remove");
+    public static string RemoveGatewayTitle(string name) => T($"移除网关“{name}”？", $"Remove the gateway “{name}”?");
+    public static string RemoveGatewayMessage => T(
+        "只移除这个档案和记住的管理密钥，网关本身不受影响。",
+        "Only the profile and its remembered admin key are removed; the gateway itself is not affected.");
+    public static string NoGatewaysTitle => T("还没有网关", "No gateways yet");
+    public static string NoGatewaysMessage => T(
+        "添加本机或远程网关后，就可以管理它的账号、密钥和用量。",
+        "Add a local or remote gateway to manage its accounts, keys and usage.");
     public static string LocalIpcKind => T("本机 IPC（免密）", "Local IPC (no password)");
     public static string RemoteWssKind => T("远程 WSS", "Remote WSS");
     public static string DefaultLocalProfileName => T("本机托管网关", "Local gateway");

@@ -13,6 +13,11 @@ public partial class WorkspaceConnectView : UserControl
     public WorkspaceConnectView() => InitializeComponent();
 }
 
+public partial class AddGatewayView : UserControl
+{
+    public AddGatewayView() => InitializeComponent();
+}
+
 public partial class ChangePasswordView : UserControl
 {
     public ChangePasswordView() => InitializeComponent();

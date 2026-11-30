@@ -1,0 +1,92 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.AddGatewayView"
+             x:DataType="vm:AddGatewayViewModel">
+  <!-- Form of the "add gateway" dialog; the dialog's primary button adds the profile and connects. -->
+  <UserControl.Styles>
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel Spacing="12">
+    <ListBox Classes="segmented"
+             HorizontalAlignment="Left"
+             ItemsSource="{Binding Kinds}"
+             SelectedIndex="{Binding KindIndex}"
+             IsEnabled="{Binding CanEdit}"
+             IsVisible="{Binding SupportsLocal}"
+             AutomationProperties.Name="{x:Static l:Tr.GatewayKind}">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:SegmentOption">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <c:FluentIcon Width="16" Height="16" VerticalAlignment="Center" Icon="{Binding Icon}" />
+            <TextBlock VerticalAlignment="Center" Text="{Binding Label}" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Description}" />
+    <c:InfoBar Severity="Error"
+               Message="{Binding Error}"
+               IsClosable="False"
+               IsVisible="{Binding HasError}" />
+
+    <!-- Local gateway. -->
+    <StackPanel Spacing="12" IsVisible="{Binding IsLocal}">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.GatewayNameLabel}" />
+        <TextBox MaxLength="128"
+                 Text="{Binding LocalName}"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.GatewayNameLabel}" />
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.GatewayDataDirLabel}" />
+        <TextBox Text="{Binding LocalDataDir}"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.GatewayDataDirLabel}" />
+        <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="{x:Static l:Tr.GatewayDataDirHint}" />
+      </StackPanel>
+    </StackPanel>
+
+    <!-- Remote gateway. -->
+    <StackPanel Spacing="12" IsVisible="{Binding IsRemote}">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.GatewayNameLabel}" />
+        <TextBox MaxLength="128"
+                 Text="{Binding RemoteName}"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.GatewayNameLabel}" />
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.GatewayAddressLabel}" />
+        <TextBox Text="{Binding RemoteEndpoint}"
+                 PlaceholderText="wss://host:18451/api/acp/v1"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.GatewayAddressLabel}" />
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.AdminKeyLabel}" />
+        <TextBox Classes="revealPasswordButton"
+                 PasswordChar="●"
+                 Text="{Binding RemoteAdminKey}"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.AdminKeyLabel}" />
+      </StackPanel>
+      <CheckBox Content="{x:Static l:Tr.RememberAdminKey}"
+                IsChecked="{Binding RememberCredential}"
+                IsEnabled="{Binding CanEdit}" />
+    </StackPanel>
+
+    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsConnecting}">
+      <c:ProgressRing IsActive="{Binding IsConnecting}" />
+      <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.ConnectingGateway}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

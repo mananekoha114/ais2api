@@ -134,6 +134,9 @@ public partial class MainShellView : UserControl
                 break;
 
             case nameof(MainShellViewModel.IsModalOpen):
+                // A dialog opened from the gateway flyout ("add gateway") replaces it.
+                GatewaySwitcher.Flyout?.Hide();
+                GatewayCard.Flyout?.Hide();
                 Dispatcher.UIThread.Post(UpdateDialogFocus, DispatcherPriority.Loaded);
                 break;
         }

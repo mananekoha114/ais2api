@@ -74,20 +74,9 @@ public sealed partial class NavigationItemViewModel : ObservableObject
 
 public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpConnectionState State, bool IsActive)
 {
-    public SemanticTone Tone => State switch
-    {
-        AcpConnectionState.Connected => SemanticTone.Success,
-        AcpConnectionState.Reconnecting => SemanticTone.Caution,
-        _ => SemanticTone.Neutral,
-    };
+    public SemanticTone Tone => GatewayConnectionDisplay.Tone(State);
 
-    public string StateText => State switch
-    {
-        AcpConnectionState.Connected => Tr.GatewayConnected,
-        AcpConnectionState.Connecting or AcpConnectionState.Handshaking => Tr.GatewayConnecting,
-        AcpConnectionState.Reconnecting => Tr.GatewayReconnecting,
-        _ => Tr.NotConnected,
-    };
+    public string StateText => GatewayConnectionDisplay.Text(State);
 }
 
 /// <summary>
