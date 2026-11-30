@@ -110,6 +110,16 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.CancelModal();
                 await PumpUntilAsync(() => !shell.IsModalOpen, "the dialog closed");
 
+                // The one-time dialog of a new API key.
+                await NavigateAsync(shell, NavigationModule.Keys);
+                shell.Keys.NewKeyName = "Demo app";
+                Task created = shell.Keys.CreateKeyAsync();
+                await PumpUntilAsync(() => shell.IsModalOpen, "the new key dialog opened");
+                Collect(shell, width, "new key dialog", violations);
+                shell.CancelModal();
+                await created;
+                Assert.Equal(string.Empty, shell.Keys.LastCreatedSecret);
+
                 await shell.DisposeAsync();
             }
             finally

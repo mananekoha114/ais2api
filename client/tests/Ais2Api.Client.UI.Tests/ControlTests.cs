@@ -206,6 +206,35 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         });
 
     [Fact]
+    public Task InfoBarMovesTheActionsUnderTheMessageWhenNarrow() =>
+        RunInWindow("Light", 800, panel =>
+        {
+            var bar = new InfoBar
+            {
+                Title = "配置待重启生效",
+                Message = "网关配置有改动，重启网关后才会生效。",
+                IsClosable = false,
+                Content = new Button { Content = "热重启本机网关" },
+            };
+            panel.Children.Add(bar);
+            return () =>
+            {
+                ContentPresenter actions = Part<ContentPresenter>(bar, "PART_ContentPresenter");
+                Assert.DoesNotContain(":compact", bar.Classes);
+                Assert.Equal(0, Grid.GetRow(actions));
+                Assert.Equal(2, Grid.GetColumn(actions));
+
+                panel.Width = 400;
+                panel.UpdateLayout();
+
+                Assert.Contains(":compact", bar.Classes);
+                Assert.Equal(1, Grid.GetRow(actions));
+                Assert.Equal(1, Grid.GetColumn(actions));
+                Assert.True(actions.Bounds.Top >= Part<TextBlock>(bar, "PART_Message").Bounds.Bottom);
+            };
+        });
+
+    [Fact]
     public Task PageHeaderMovesCommandsBelowTheTitleWhenNarrow() =>
         RunInWindow("Light", 900, panel =>
         {

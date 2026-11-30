@@ -126,6 +126,7 @@ internal static class ShotRunner
     private static async Task<int> RenderPagesAsync(ShotOptions options)
     {
         await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
+        gateway.RestartRequired = true; // the keys and config pages show their restart banner
         var host = new ShotGatewayHost();
         UiAppContext context = ShotEnvironment.CreateContext(gateway.ClientTransport, host);
         await using var shell = new MainShellViewModel(context);

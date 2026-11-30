@@ -16,16 +16,21 @@ namespace Ais2Api.Client.UI.Controls;
 
 /// <summary>
 /// Inline message bar (WebUI FInfoBar): a severity icon, a bold title and a message that wrap onto
-/// the next line when they do not fit, optional actions (the content) and a close button.
+/// the next line when they do not fit, optional actions (the content) and a close button. Below
+/// <see cref="CompactWidth"/> the actions move under the message, as in WinUI.
 /// Closing runs <see cref="CloseCommand"/>, sets <see cref="IsOpen"/> to false and raises
 /// <see cref="Closed"/>; a closed bar is hidden.
 /// </summary>
 [TemplatePart(CloseButtonPartName, typeof(Button))]
-[PseudoClasses(InfoPseudoClass, SuccessPseudoClass, WarningPseudoClass, ErrorPseudoClass)]
+[PseudoClasses(InfoPseudoClass, SuccessPseudoClass, WarningPseudoClass, ErrorPseudoClass, CompactPseudoClass)]
 public class InfoBar : ContentControl
 {
     public const string CloseButtonPartName = "PART_CloseButton";
 
+    /// <summary>Width below which the actions move under the message.</summary>
+    public const double CompactWidth = 560;
+
+    private const string CompactPseudoClass = ":compact";
     private const string InfoPseudoClass = ":info";
     private const string SuccessPseudoClass = ":success";
     private const string WarningPseudoClass = ":warning";
@@ -136,6 +141,12 @@ public class InfoBar : ContentControl
         {
             UpdateSeverity();
         }
+    }
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        PseudoClasses.Set(CompactPseudoClass, e.NewSize.Width < CompactWidth);
     }
 
     private void OnCloseButtonClick(object? sender, RoutedEventArgs e) => Close();

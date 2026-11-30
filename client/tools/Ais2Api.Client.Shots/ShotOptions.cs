@@ -27,9 +27,9 @@ internal sealed class ShotOptions
 
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
-                             workspace, dashboard, accounts, account-details, account-import,
-                             account-transfer, models, keys, usage, logs, config, diagnostics,
-                             settings, password, more
+                             workspace, workspace-add, dashboard, accounts, account-details,
+                             account-import, account-transfer, models, keys, key-created, usage,
+                             logs, config, diagnostics, settings, password, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -72,6 +72,12 @@ internal sealed class ShotOptions
         new("account-transfer", NavigationModule.Accounts, static shell => shell.Accounts.OpenTransferCommand.Execute(null)),
         new("models", NavigationModule.Models),
         new("keys", NavigationModule.Keys),
+        new("key-created", NavigationModule.Keys, static shell =>
+        {
+            // Creating a key opens the one-time dialog once the synthetic gateway answers.
+            shell.Keys.NewKeyName = Locale.T("演示应用", "Demo app");
+            _ = shell.Keys.CreateKeyAsync();
+        }),
         new("usage", NavigationModule.Stats),
         new("logs", NavigationModule.Logs),
         new("config", NavigationModule.Config),

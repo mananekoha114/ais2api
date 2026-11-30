@@ -40,6 +40,8 @@ public static partial class Tr
     public static string Copy => T("复制", "Copy");
     public static string Paste => T("粘贴", "Paste");
     public static string CopyId => T("复制 ID", "Copy ID");
+    public static string Done => T("完成", "Done");
+    public static string GoToConfig => T("前往服务配置", "Open configuration");
 
     // Gateway facts
     public static string Version => T("版本", "Version");

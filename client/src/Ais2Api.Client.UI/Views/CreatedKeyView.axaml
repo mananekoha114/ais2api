@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.CreatedKeyView"
+             x:DataType="vm:CreatedKeyViewModel">
+  <!-- A new API key, shown once; the dialog's primary button copies it and closes. -->
+  <StackPanel Spacing="12">
+    <c:InfoBar Severity="Warning" Message="{x:Static l:Tr.NewKeyWarning}" IsClosable="False" />
+    <StackPanel Spacing="4">
+      <TextBlock Classes="caption secondary" Text="{Binding Name}" />
+      <Border Classes="card" Padding="12,10">
+        <SelectableTextBlock Classes="mono"
+                             TextWrapping="Wrap"
+                             Text="{Binding Secret}"
+                             AutomationProperties.Name="{x:Static l:Tr.NewKeyLabel}" />
+      </Border>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

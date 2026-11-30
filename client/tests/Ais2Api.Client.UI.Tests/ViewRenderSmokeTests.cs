@@ -122,6 +122,7 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
                 shell.Accounts,
                 shell.Models,
                 shell.Keys,
+                new CreatedKeyViewModel(ctx, "Demo app", "sk-ais-demo-0123456789abcdef"),
                 shell.Stats,
                 shell.Logs,
                 shell.Config,

@@ -308,7 +308,7 @@
                 BorderThickness="{TemplateBinding BorderThickness}"
                 CornerRadius="{TemplateBinding CornerRadius}"
                 Padding="{TemplateBinding Padding}">
-          <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto">
             <c:FluentIcon Name="PART_Icon"
                           Width="16"
                           Height="16"
@@ -353,6 +353,13 @@
     </Setter>
     <Style Selector="^[IsOpen=False]">
       <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <!-- Narrow bars put the actions under the message instead of squeezing it. -->
+    <Style Selector="^:compact /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Grid.Column" Value="1" />
+      <Setter Property="Margin" Value="0,2,0,6" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
     </Style>
     <Style Selector="^:success">
       <Setter Property="Background" Value="{DynamicResource Ais.SuccessBackgroundBrush}" />

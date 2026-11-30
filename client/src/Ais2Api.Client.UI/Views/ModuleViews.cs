@@ -18,6 +18,11 @@ public partial class AddGatewayView : UserControl
     public AddGatewayView() => InitializeComponent();
 }
 
+public partial class CreatedKeyView : UserControl
+{
+    public CreatedKeyView() => InitializeComponent();
+}
+
 public partial class ChangePasswordView : UserControl
 {
     public ChangePasswordView() => InitializeComponent();

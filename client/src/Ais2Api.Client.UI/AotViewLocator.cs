@@ -34,6 +34,7 @@ public sealed class AotViewLocator : IDataTemplate
         MoreViewModel => new MoreView(),
         AccountImportViewModel => new AccountImportView(),
         AddGatewayViewModel => new AddGatewayView(),
+        CreatedKeyViewModel => new CreatedKeyView(),
         _ => new TextBlock { Text = $"No view registered for {param?.GetType().Name ?? "null"}" },
     };
 

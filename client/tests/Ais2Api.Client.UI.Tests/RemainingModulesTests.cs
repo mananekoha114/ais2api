@@ -77,7 +77,7 @@ public sealed class RemainingModulesTests
         });
         await server.StartAsync();
 
-        var (ctx, _, _, _, sys, host) = TestContextFactory.Create((_, _) => clientT);
+        var (ctx, dialogs, _, _, sys, host) = TestContextFactory.Create((_, _) => clientT);
         await using var shell = new MainShellViewModel(ctx);
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
 
@@ -106,9 +106,32 @@ public sealed class RemainingModulesTests
         Assert.Contains(shell.Keys.Snippets, s => s.EndpointPath.EndsWith("/v1/messages", StringComparison.Ordinal));
         Assert.True(shell.Keys.CanLocalHotRestart);
 
+        Assert.Equal(["gemini-3.1-flash-lite"], shell.Keys.SampleModelOptions);
+        Assert.True(shell.Keys.RestartRequired);
+        Assert.Equal(KeysViewModel.DefaultSampleModel, shell.Keys.SnippetSampleModel);
+
+        // A new key is shown once in a dialog, and nothing keeps it after the dialog closes.
+        string? secretWhileOpen = null;
+        dialogs.ShowHandler = request =>
+        {
+            secretWhileOpen = shell.Keys.LastCreatedSecret;
+            return new DialogResult(DialogButton.Primary);
+        };
         shell.Keys.NewKeyName = "App Key";
         await shell.Keys.CreateKeyAsync();
-        Assert.Equal("sk-ais-secret-demo", shell.Keys.LastCreatedSecret);
+        var created = Assert.IsType<CreatedKeyViewModel>(dialogs.Requests[^1].Content);
+        Assert.Equal("sk-ais-secret-demo", created.Secret);
+        Assert.Equal("App Key", created.Name);
+        Assert.True(dialogs.Requests[^1].IsWide);
+        Assert.Equal("sk-ais-secret-demo", secretWhileOpen);
+        Assert.Equal(string.Empty, shell.Keys.LastCreatedSecret);
+        Assert.False(shell.Keys.HasCreatedSecret);
+        Assert.Equal(string.Empty, shell.Keys.NewKeyName);
+
+        // The dialog's primary button copies the key.
+        Assert.True(await created.SubmitAsync());
+        Assert.Equal("sk-ais-secret-demo", sys.LastCopiedText);
+        dialogs.ShowHandler = null;
 
         await shell.Keys.LocalHotRestartAsync();
         Assert.Equal(1, host.RestartCount);

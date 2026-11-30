@@ -17,11 +17,15 @@ using CommunityToolkit.Mvvm.Input;
 namespace Ais2Api.Client.UI.ViewModels;
 
 public sealed record ApiKeyRowViewModel(
+    KeysViewModel Owner,
     string Id,
     string Name,
     string SourceLabel,
     string CreatedText,
-    bool IsManaged);
+    bool IsManaged)
+{
+    public string Description => Tr.KeyDescription(SourceLabel, CreatedText);
+}
 
 public sealed record IntegrationSnippetViewModel(string Title, string EndpointPath, string Snippet);
 
@@ -31,6 +35,12 @@ public sealed record IntegrationSnippetViewModel(string Title, string EndpointPa
 /// </summary>
 public sealed partial class KeysViewModel : ModuleViewModelBase
 {
+    /// <summary>Model of the examples until the catalog offers others.</summary>
+    public const string DefaultSampleModel = "gemini-3.1-flash-lite";
+
+    private bool _rebuildingSampleModels;
+    private bool _configKeyConfigured;
+
     public KeysViewModel(UiAppContext context)
         : base(context, NavigationModule.Keys)
     {
@@ -39,8 +49,18 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
 
     public override string Title => Tr.KeysTitle;
 
+    protected override void OnLanguageChanged()
+    {
+        ConfigKeySummary = _configKeyConfigured ? Tr.ConfigKeyConfigured : Tr.ConfigKeyNotConfigured;
+    }
+
     public ObservableCollection<ApiKeyRowViewModel> Keys { get; } = [];
     public ObservableCollection<IntegrationSnippetViewModel> Snippets { get; } = [];
+
+    /// <summary>Models to pick for the examples, from the gateway's catalog.</summary>
+    public ObservableCollection<string> SampleModelOptions { get; } = [DefaultSampleModel];
+
+    public bool HasKeys => Keys.Count > 0;
 
     [ObservableProperty]
     private string _configKeySummary = "—";
@@ -55,11 +75,12 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     private string _gatewayBaseUrl = "http://127.0.0.1:18451";
 
     [ObservableProperty]
-    private string _snippetSampleModel = "gemini-3.1-flash-lite";
+    private string _snippetSampleModel = DefaultSampleModel;
 
     [ObservableProperty]
     private bool _restartRequired;
 
+    /// <summary>Whether a key created just now is still shown (only while its dialog is open).</summary>
     public bool HasCreatedSecret => !string.IsNullOrEmpty(LastCreatedSecret);
     public bool CanLocalHotRestart => RestartRequired && Context.LocalGatewayHost is { IsSupported: true };
 
@@ -70,7 +91,17 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     }
 
     partial void OnGatewayBaseUrlChanged(string value) => RebuildSnippets();
-    partial void OnSnippetSampleModelChanged(string value) => RebuildSnippets();
+    partial void OnSnippetSampleModelChanged(string? oldValue, string newValue)
+    {
+        // Rebuilding the options clears the combo box's selection; keep the model it had.
+        if (_rebuildingSampleModels && string.IsNullOrEmpty(newValue) && !string.IsNullOrEmpty(oldValue))
+        {
+            SnippetSampleModel = oldValue;
+            return;
+        }
+
+        RebuildSnippets();
+    }
     partial void OnRestartRequiredChanged(bool value) => OnPropertyChanged(nameof(CanLocalHotRestart));
 
     public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
@@ -95,11 +126,23 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             // Keep key list even if config fetch fails.
         }
 
+        ModelCatalogDto? catalog = null;
+        try
+        {
+            catalog = await session.GetModelCatalogAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // The examples keep the default model without a catalog.
+        }
+
         Context.Dispatcher.Post(() =>
         {
-            ConfigKeySummary = list.ConfigKeyConfigured == true
+            _configKeyConfigured = list.ConfigKeyConfigured == true;
+            ConfigKeySummary = _configKeyConfigured
                 ? Tr.ConfigKeyConfigured
                 : Tr.ConfigKeyNotConfigured;
+            ApplySampleModels(catalog);
             if (cfg is not null)
             {
                 RestartRequired = cfg.RestartRequired;
@@ -110,37 +153,100 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             }
 
             Keys.Clear();
-            foreach (KeyDto key in list.Keys)
+            foreach (KeyDto key in list.Keys ?? [])
             {
                 bool isManaged = !string.Equals(key.Source, "config", StringComparison.OrdinalIgnoreCase);
                 Keys.Add(new ApiKeyRowViewModel(
+                    this,
                     key.Id,
                     string.IsNullOrEmpty(key.Name) ? key.Id : key.Name,
                     isManaged ? Tr.ManagedKey : Tr.ConfigKey,
                     GatewayFormatters.FormatTimestamp(key.Created),
                     isManaged));
             }
+
+            OnPropertyChanged(nameof(HasKeys));
         });
     });
 
-    [RelayCommand]
-    public Task CreateKeyAsync() => RunSafelyAsync(async () =>
+    private void ApplySampleModels(ModelCatalogDto? catalog)
     {
-        string name = NewKeyName.Trim();
-        if (string.IsNullOrEmpty(name))
+        var ids = new List<string>();
+        foreach (ModelDto model in catalog?.Models ?? [])
         {
-            throw new InvalidOperationException(Tr.EnterKeyName);
+            string id = GatewayFormatters.ModelId(model.Name ?? string.Empty);
+            if (id.Length > 0 && !ids.Contains(id, StringComparer.Ordinal))
+            {
+                ids.Add(id);
+            }
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
-        KeyCreatedDto created = await session.CreateKeyAsync(name).ConfigureAwait(false);
-        Context.Dispatcher.Post(() =>
+        string current = string.IsNullOrWhiteSpace(SnippetSampleModel) ? DefaultSampleModel : SnippetSampleModel;
+        if (!ids.Contains(current, StringComparer.Ordinal))
         {
-            LastCreatedSecret = created.Secret;
-            NewKeyName = string.Empty;
-        });
-        await RefreshAsync().ConfigureAwait(false);
-    }, Tr.KeyCreated, Tr.KeyCreatedDetail);
+            ids.Insert(0, current);
+        }
+
+        _rebuildingSampleModels = true;
+        try
+        {
+            SampleModelOptions.Clear();
+            foreach (string id in ids)
+            {
+                SampleModelOptions.Add(id);
+            }
+        }
+        finally
+        {
+            _rebuildingSampleModels = false;
+        }
+
+        if (!string.Equals(SnippetSampleModel, current, StringComparison.Ordinal))
+        {
+            SnippetSampleModel = current;
+        }
+    }
+
+    /// <summary>Creates a managed key, then shows it once in a dialog; closing the dialog forgets it.</summary>
+    [RelayCommand]
+    public async Task CreateKeyAsync()
+    {
+        KeyCreatedDto? created = null;
+        await RunSafelyAsync(async () =>
+        {
+            string name = NewKeyName.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new InvalidOperationException(Tr.EnterKeyName);
+            }
+
+            AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
+            created = await session.CreateKeyAsync(name).ConfigureAwait(false);
+            Context.Dispatcher.Post(() => NewKeyName = string.Empty);
+            await RefreshAsync().ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        if (created is null || string.IsNullOrEmpty(created.Secret))
+        {
+            return;
+        }
+
+        LastCreatedSecret = created.Secret;
+        try
+        {
+            await Context.Dialogs.ShowAsync(new DialogRequest(Tr.KeyCreated, string.Empty)
+            {
+                Content = new CreatedKeyViewModel(Context, created.Name, created.Secret),
+                PrimaryText = Tr.CopyAndClose,
+                CloseText = Tr.Done,
+                IsWide = true,
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            LastCreatedSecret = string.Empty;
+        }
+    }
 
     [RelayCommand]
     public Task RenameKeyAsync(ApiKeyRowViewModel? item) => RunSafelyAsync(async () =>
@@ -210,7 +316,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     {
         string baseUrl = GatewayBaseUrl.TrimEnd('/');
         string key = string.IsNullOrEmpty(LastCreatedSecret) ? "YOUR_API_KEY" : LastCreatedSecret;
-        string model = string.IsNullOrWhiteSpace(SnippetSampleModel) ? "gemini-3.1-flash-lite" : SnippetSampleModel.Trim();
+        string model = string.IsNullOrWhiteSpace(SnippetSampleModel) ? DefaultSampleModel : SnippetSampleModel.Trim();
 
         Snippets.Clear();
         Snippets.Add(new IntegrationSnippetViewModel(

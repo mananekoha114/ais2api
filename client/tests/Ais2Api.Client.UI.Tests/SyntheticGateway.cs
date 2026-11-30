@@ -47,6 +47,9 @@ internal sealed class SyntheticGateway : IAsyncDisposable
     /// <summary>RPC methods the pages called that have no synthetic answer yet (answered with an empty object).</summary>
     public IReadOnlyCollection<string> UnhandledMethods => [.. _unhandled.Keys.Order(StringComparer.Ordinal)];
 
+    /// <summary>Whether the saved configuration waits for a restart (the keys and config pages show a banner).</summary>
+    public bool RestartRequired { get; set; }
+
     public static async Task<SyntheticGateway> StartAsync()
     {
         (DuplexPipeAcpTransport client, DuplexPipeAcpTransport server) = DuplexPipeAcpTransport.CreatePair("ipc");
@@ -101,6 +104,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         AcpMethods.AccountsFingerprint => MockAcpServer.Ok(Fingerprint(ReadString(parameters, "id")), Json.FingerprintViewDto),
         AcpMethods.ModelsCatalog => MockAcpServer.Ok(Catalog(), Json.ModelCatalogDto),
         AcpMethods.KeysList => MockAcpServer.Ok(Keys(), Json.KeyListDto),
+        AcpMethods.KeysCreate => MockAcpServer.Ok(CreatedKey(ReadString(parameters, "name")), Json.KeyCreatedDto),
         AcpMethods.ConfigGet => MockAcpServer.Ok(Config(), Json.ConfigViewDto),
         AcpMethods.UsageSummary => MockAcpServer.Ok(UsageSummary(), Json.UsageSummaryDto),
         AcpMethods.UsageRequests => MockAcpServer.Ok(RequestPage(), Json.RequestPageDto),
@@ -405,7 +409,15 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         ],
     };
 
-    private static ConfigViewDto Config()
+    private KeyCreatedDto CreatedKey(string? name) => new()
+    {
+        Id = "key-demo-04",
+        Name = string.IsNullOrWhiteSpace(name) ? "demo" : name,
+        Secret = "sk-ais-demo-7f3c9a1e5b2d4f6a8c0e1b3d5f7a9c2e",
+        Created = _nowS,
+    };
+
+    private ConfigViewDto Config()
     {
         var config = new GatewayConfigDto
         {
@@ -452,7 +464,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             Config = config,
             SavedConfig = config,
             ConfigFile = SyntheticConfigFile,
-            RestartRequired = false,
+            RestartRequired = RestartRequired,
         };
     }
 

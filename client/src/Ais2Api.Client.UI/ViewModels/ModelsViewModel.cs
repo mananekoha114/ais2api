@@ -23,7 +23,10 @@ public sealed record ModelRowViewModel(
     string Source,
     string InputLimitText,
     string OutputLimitText,
-    string MethodsText);
+    string MethodsText)
+{
+    public string LimitsText => Tr.ModelLimits(InputLimitText, OutputLimitText);
+}
 
 public sealed record ModelAliasRowViewModel(string Alias, string Target);
 
@@ -34,6 +37,7 @@ public sealed record ModelAliasRowViewModel(string Alias, string Target);
 public sealed partial class ModelsViewModel : ModuleViewModelBase
 {
     private readonly List<ModelRowViewModel> _allModels = [];
+    private ModelCatalogDto? _catalog;
 
     public ModelsViewModel(UiAppContext context)
         : base(context, NavigationModule.Models)
@@ -42,8 +46,32 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
 
     public override string Title => Tr.ModelsTitle;
 
+    protected override void OnLanguageChanged()
+    {
+        if (_catalog is not null)
+        {
+            CatalogSourceText = Tr.CatalogSource(_catalog.Source, _allModels.Count, GatewayFormatters.FormatTimestamp(_catalog.SavedAt));
+        }
+    }
+
     public ObservableCollection<ModelRowViewModel> Models { get; } = [];
     public ObservableCollection<ModelAliasRowViewModel> Aliases { get; } = [];
+
+    /// <summary>Whether the catalog has any model, before the search filter.</summary>
+    public bool HasModels => _allModels.Count > 0;
+
+    /// <summary>Whether the search hides every model.</summary>
+    public bool HasNoMatch => HasModels && Models.Count == 0;
+
+    public string ModelsSectionText => Tr.ModelsSection(Models.Count);
+
+    public bool HasAliases => Aliases.Count > 0;
+
+    public string AliasesDescription => Tr.AliasesDescription(Aliases.Count);
+
+    /// <summary>Severity of the discovery InfoBar: informational while running, then success or error.</summary>
+    [ObservableProperty]
+    private NotificationSeverity _discoverySeverity = NotificationSeverity.Info;
 
     [ObservableProperty]
     private string _searchQuery = string.Empty;
@@ -52,13 +80,23 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
     private string _catalogSourceText = "—";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDiscoveryClosable))]
     private bool _isDiscovering;
 
     [ObservableProperty]
     private string _activeDiscoveryOperationId = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDiscoveryStatus))]
     private string _discoveryStatusText = string.Empty;
+
+    public bool HasDiscoveryStatus => DiscoveryStatusText.Length > 0;
+
+    /// <summary>The finished discovery's InfoBar can be closed; the running one cannot.</summary>
+    public bool IsDiscoveryClosable => !IsDiscovering;
+
+    [RelayCommand]
+    private void DismissDiscoveryStatus() => DiscoveryStatusText = string.Empty;
 
     partial void OnSearchQueryChanged(string value) => ApplyFilter();
 
@@ -95,13 +133,17 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
                     Aliases.Add(new ModelAliasRowViewModel(alias, target));
                 }
             }
+
+            OnPropertyChanged(nameof(HasAliases));
+            OnPropertyChanged(nameof(AliasesDescription));
         });
     });
 
     private void ApplyCatalog(ModelCatalogDto catalog)
     {
+        _catalog = catalog;
         _allModels.Clear();
-        foreach (ModelDto m in catalog.Models)
+        foreach (ModelDto m in catalog.Models ?? [])
         {
             string rawName = m.Name ?? string.Empty;
             string id = GatewayFormatters.ModelId(rawName);
@@ -134,6 +176,10 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
 
             Models.Add(item);
         }
+
+        OnPropertyChanged(nameof(HasModels));
+        OnPropertyChanged(nameof(HasNoMatch));
+        OnPropertyChanged(nameof(ModelsSectionText));
     }
 
     [RelayCommand]
@@ -155,6 +201,7 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
         OperationDto op = await session.DiscoverModelsAsync().ConfigureAwait(false);
         ActiveDiscoveryOperationId = op.OperationId;
         IsDiscovering = op.Status == "queued";
+        DiscoverySeverity = op.Status == "failed" ? NotificationSeverity.Error : NotificationSeverity.Info;
         DiscoveryStatusText = op.Status == "queued"
             ? Tr.DiscoveryStarted(op.OperationId)
             : Tr.DiscoveryOperationStatus(op.Status);
@@ -196,6 +243,7 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
             if (status == "done")
             {
                 IsDiscovering = false;
+                DiscoverySeverity = NotificationSeverity.Success;
                 DiscoveryStatusText = Tr.DiscoveryDone;
                 ActiveDiscoveryOperationId = string.Empty;
                 _ = RefreshAsync();
@@ -203,6 +251,7 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
             else if (status == "failed")
             {
                 IsDiscovering = false;
+                DiscoverySeverity = NotificationSeverity.Error;
                 string err = data.TryGetProperty("error", out JsonElement errEl) ? errEl.GetRawText() : Tr.DiscoveryFailedFallback;
                 DiscoveryStatusText = Tr.DiscoveryFailed(err);
                 ActiveDiscoveryOperationId = string.Empty;
