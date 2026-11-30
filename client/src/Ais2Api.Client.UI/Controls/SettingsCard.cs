@@ -5,23 +5,32 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Avalonia;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
+using Avalonia.Input;
 
 namespace Ais2Api.Client.UI.Controls;
 
 /// <summary>
-/// One setting row (Fluent SettingsCard): an optional icon, a header and description, and the
-/// setting's control (the content) on the right. The card is <c>:stacked</c>, with the control under
-/// the text, when <see cref="IsStacked"/> is set or the card is narrower than <see cref="StackWidth"/>.
+/// One row of a Windows 11 settings list: an icon, a header with an optional description and a control
+/// on the right. Sizes follow the Windows Community Toolkit SettingsCard: below
+/// <see cref="StackWidth"/> the control moves under the text, and below <see cref="NoIconWidth"/> the
+/// icon goes too. With <see cref="IsClickEnabled"/> the whole card is a button that runs
+/// <see cref="Button.Command"/> and shows <see cref="ActionIcon"/> (a chevron by default).
 /// </summary>
-[PseudoClasses(StackedPseudoClass)]
-public class SettingsCard : ContentControl
+[PseudoClasses(StackedPseudoClass, NoIconPseudoClass, ClickablePseudoClass)]
+public class SettingsCard : Button
 {
     /// <summary>Width below which the control moves under the text.</summary>
-    public const double StackWidth = 520;
+    public const double StackWidth = 476;
+
+    /// <summary>Width below which a stacked card also drops its icon.</summary>
+    public const double NoIconWidth = 286;
 
     private const string StackedPseudoClass = ":stacked";
+    private const string NoIconPseudoClass = ":no-icon";
+    private const string ClickablePseudoClass = ":clickable";
 
     public static readonly StyledProperty<string?> HeaderProperty =
         AvaloniaProperty.Register<SettingsCard, string?>(nameof(Header));
@@ -37,7 +46,20 @@ public class SettingsCard : ContentControl
     public static readonly StyledProperty<bool> IsStackedProperty =
         AvaloniaProperty.Register<SettingsCard, bool>(nameof(IsStacked));
 
-    private bool _narrow;
+    /// <summary>Makes the whole card clickable, with hover and pressed states and the action icon.</summary>
+    public static readonly StyledProperty<bool> IsClickEnabledProperty =
+        AvaloniaProperty.Register<SettingsCard, bool>(nameof(IsClickEnabled));
+
+    /// <summary>Icon at the right edge of a clickable card.</summary>
+    public static readonly StyledProperty<string?> ActionIconProperty =
+        AvaloniaProperty.Register<SettingsCard, string?>(nameof(ActionIcon), "chevron_right");
+
+    private double _width = double.PositiveInfinity;
+
+    static SettingsCard()
+    {
+        FocusableProperty.OverrideDefaultValue<SettingsCard>(false);
+    }
 
     public string? Header
     {
@@ -63,21 +85,89 @@ public class SettingsCard : ContentControl
         set => SetValue(IsStackedProperty, value);
     }
 
+    public bool IsClickEnabled
+    {
+        get => GetValue(IsClickEnabledProperty);
+        set => SetValue(IsClickEnabledProperty, value);
+    }
+
+    public string? ActionIcon
+    {
+        get => GetValue(ActionIconProperty);
+        set => SetValue(ActionIconProperty, value);
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == IsStackedProperty)
         {
-            UpdateStacked();
+            UpdateLayoutClasses();
+        }
+        else if (change.Property == IsClickEnabledProperty)
+        {
+            bool clickable = change.GetNewValue<bool>();
+            PseudoClasses.Set(ClickablePseudoClass, clickable);
+            Focusable = clickable;
         }
     }
 
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
-        _narrow = e.NewSize.Width < StackWidth;
-        UpdateStacked();
+        _width = e.NewSize.Width;
+        UpdateLayoutClasses();
     }
 
-    private void UpdateStacked() => PseudoClasses.Set(StackedPseudoClass, IsStacked || _narrow);
+    // A card that is not clickable is a plain container: it neither takes the pointer nor the keyboard
+    // from the controls inside it.
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        if (IsClickEnabled)
+        {
+            base.OnPointerPressed(e);
+        }
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        if (IsClickEnabled)
+        {
+            base.OnPointerReleased(e);
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (IsClickEnabled)
+        {
+            base.OnKeyDown(e);
+        }
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (IsClickEnabled)
+        {
+            base.OnKeyUp(e);
+        }
+    }
+
+    protected override void OnClick()
+    {
+        if (IsClickEnabled)
+        {
+            base.OnClick();
+        }
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() =>
+        IsClickEnabled ? base.OnCreateAutomationPeer() : new ControlAutomationPeer(this);
+
+    private void UpdateLayoutClasses()
+    {
+        bool stacked = IsStacked || _width < StackWidth;
+        PseudoClasses.Set(StackedPseudoClass, stacked);
+        PseudoClasses.Set(NoIconPseudoClass, stacked && _width < NoIconWidth);
+    }
 }

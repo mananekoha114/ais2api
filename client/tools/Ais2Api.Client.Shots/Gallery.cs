@@ -185,6 +185,35 @@ internal static class Gallery
                     IsStacked = true,
                     Content = new TextBox { Text = "http://localhost:8080" },
                 },
+                new SettingsCard
+                {
+                    Header = "加密备份与同步",
+                    Description = "导出或导入加密的账号备份。",
+                    Icon = "lock_closed",
+                    IsClickEnabled = true,
+                },
+                new SettingsExpander
+                {
+                    Header = "本机初始化",
+                    Description = "Camoufox 已就绪 · Firefox 未安装",
+                    Icon = "arrow_download",
+                    IsExpanded = true,
+                    Items =
+                    {
+                        new SettingsCard
+                        {
+                            Header = "Firefox 后端",
+                            Description = "自动按当前配置准备所需组件。",
+                            Content = new ComboBox { ItemsSource = new[] { "自动", "Camoufox", "Firefox" }, SelectedIndex = 0, MinWidth = 160 },
+                        },
+                        new SettingsCard
+                        {
+                            Header = "准备运行环境",
+                            Content = new Button { Content = "准备", Classes = { "accent" } },
+                        },
+                        new SettingsCard { Header = "查看日志", IsClickEnabled = true },
+                    },
+                },
             },
         });
 

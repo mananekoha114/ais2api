@@ -121,9 +121,16 @@
     <Setter Property="IsVisible" Value="False" />
   </Style>
 
-  <!-- KPI rows pack two compact tiles per line on phones (WebUI .card-grid.kpis). -->
+  <!--
+    KPI tiles: at least 170px, spread evenly over the rows they need (five tiles: one row when wide,
+    3 + 2 at medium widths). On phones they sit closer, narrower and with smaller values.
+  -->
+  <Style Selector="c|CardGrid.kpis">
+    <Setter Property="MinItemWidth" Value="170" />
+    <Setter Property="BalanceRows" Value="True" />
+  </Style>
   <Style Selector=".page-host.minimal c|CardGrid.kpis">
-    <Setter Property="Columns" Value="2" />
+    <Setter Property="MinItemWidth" Value="140" />
     <Setter Property="ColumnSpacing" Value="8" />
     <Setter Property="RowSpacing" Value="8" />
   </Style>

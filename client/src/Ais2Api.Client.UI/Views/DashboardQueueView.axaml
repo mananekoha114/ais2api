@@ -6,9 +6,10 @@
              x:Class="Ais2Api.Client.UI.Views.DashboardQueueView"
              x:DataType="vm:DashboardQueueViewModel">
   <!--
-    Overview (webui/src/views/DashboardView.vue): KPIs, the live request with its tok/s trend and
-    the waiting queue, account routing beside the quick actions, account health and, for a local
-    gateway, the first-run setup.
+    Overview, laid out like the Windows 11 Settings home page: KPI tiles, then cards with a 20px icon
+    and a title (the live request with its tok/s trend and the waiting queue, account routing beside
+    the quick actions, account health) and, for a local gateway, the first-run setup as a settings
+    expander.
   -->
   <UserControl.Styles>
     <!--
@@ -49,6 +50,30 @@
       <Setter Property="FontFeatures" Value="+tnum" />
     </Style>
 
+    <!-- Card header: a 20px icon, the title and an optional command on the right. -->
+    <Style Selector="Grid.card-header">
+      <Setter Property="MinHeight" Value="32" />
+    </Style>
+    <Style Selector="Grid.card-header > c|FluentIcon">
+      <Setter Property="Width" Value="20" />
+      <Setter Property="Height" Value="20" />
+      <Setter Property="Margin" Value="0,0,12,0" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+    </Style>
+
+    <!-- Quick actions: clickable rows with an icon, a title, a description and a chevron. -->
+    <Style Selector="Button.action-row">
+      <Setter Property="Margin" Value="-8,0" />
+      <Setter Property="Padding" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.action-row c|FluentIcon.chevron">
+      <Setter Property="Width" Value="13" />
+      <Setter Property="Height" Value="13" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+
     <Style Selector="c|FluentIcon.star">
       <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBrush}" />
       <Setter Property="Width" Value="14" />
@@ -84,7 +109,7 @@
                    IsClosable="False"
                    IsVisible="{Binding IsLoggingBacklogged}" />
 
-        <c:CardGrid Classes="kpis" MinItemWidth="200">
+        <c:CardGrid Classes="kpis">
           <c:StatTile Label="服务状态"
                       Icon="pulse"
                       Value="{Binding ServiceStateText}"
@@ -113,12 +138,13 @@
         <!-- Live request: pushed by request.live; the trend is the speed between pushes. -->
         <Border Classes="card">
           <StackPanel Spacing="12">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Grid Classes="card-header" ColumnDefinitions="Auto,*,Auto">
+              <c:FluentIcon Icon="live" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="实时请求" />
-                <c:StatusBadge Tone="Success" Icon="live" Text="生成中" IsVisible="{Binding HasActiveRequest}" />
+                <c:StatusBadge Tone="Success" Text="生成中" IsVisible="{Binding HasActiveRequest}" />
               </StackPanel>
-              <Button Grid.Column="1"
+              <Button Grid.Column="2"
                       Classes="subtle"
                       Command="{Binding CancelActiveRequestCommand}"
                       IsVisible="{Binding HasActiveRequest}">
@@ -229,9 +255,10 @@
               c:Adaptive.NarrowWidth="720">
           <Border Classes="card routing">
             <StackPanel Spacing="12">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="账号调度" />
-                <Button Grid.Column="1"
+              <Grid Classes="card-header" ColumnDefinitions="Auto,*,Auto">
+                <c:FluentIcon Icon="people" />
+                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="账号调度" />
+                <Button Grid.Column="2"
                         Classes="link"
                         Content="管理账号"
                         Command="{Binding RequestNavigationCommand}"
@@ -264,44 +291,61 @@
           </Border>
 
           <Border Classes="card quick-actions">
-            <StackPanel Spacing="8">
-              <TextBlock Classes="body-strong" Text="快捷操作" />
-              <Button Classes="quick" Command="{Binding ProbeAllAccountsCommand}" IsEnabled="{Binding CanStartProbe}">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                  <Panel>
-                    <c:FluentIcon Icon="scan" IsVisible="{Binding !IsProbing}" />
+            <StackPanel Spacing="4">
+              <Grid Classes="card-header" Margin="0,0,0,4" ColumnDefinitions="Auto,*">
+                <c:FluentIcon Icon="options" />
+                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="快捷操作" />
+              </Grid>
+              <Button Classes="subtle action-row" Command="{Binding ProbeAllAccountsCommand}" IsEnabled="{Binding CanStartProbe}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="scan" IsVisible="{Binding !IsProbing}" />
                     <c:ProgressRing IsActive="{Binding IsProbing}" IsVisible="{Binding IsProbing}" />
                   </Panel>
-                  <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="探测全部账号" />
-                  <TextBlock Grid.Column="2" Classes="caption tertiary" VerticalAlignment="Center" Text="启动浏览器" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="探测全部账号" />
+                    <TextBlock Classes="caption secondary truncate" Text="启动浏览器检查每个账号的登录状态" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
               </Button>
-              <Button Classes="quick" Command="{Binding RotateNextCommand}" IsEnabled="{Binding CanStartRotate}">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                  <Panel>
-                    <c:FluentIcon Icon="arrow_next" IsVisible="{Binding !IsRotating}" />
+              <Button Classes="subtle action-row" Command="{Binding RotateNextCommand}" IsEnabled="{Binding CanStartRotate}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="arrow_next" IsVisible="{Binding !IsRotating}" />
                     <c:ProgressRing IsActive="{Binding IsRotating}" IsVisible="{Binding IsRotating}" />
                   </Panel>
-                  <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="切换到下一个账号" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="切换到下一个账号" />
+                    <TextBlock Classes="caption secondary truncate" Text="让下一个候选账号接手生成" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
               </Button>
-              <Button Classes="quick" Command="{Binding RefreshModelsCommand}" IsEnabled="{Binding CanStartAction}">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                  <Panel>
-                    <c:FluentIcon Icon="cube" IsVisible="{Binding !IsRefreshingModels}" />
+              <Button Classes="subtle action-row" Command="{Binding RefreshModelsCommand}" IsEnabled="{Binding CanStartAction}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="cube" IsVisible="{Binding !IsRefreshingModels}" />
                     <c:ProgressRing IsActive="{Binding IsRefreshingModels}" IsVisible="{Binding IsRefreshingModels}" />
                   </Panel>
-                  <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="刷新模型列表" />
-                  <TextBlock Grid.Column="2" Classes="caption tertiary" VerticalAlignment="Center" Text="{Binding ModelCountCaption}" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="刷新模型列表" />
+                    <TextBlock Classes="caption secondary truncate" Text="{Binding ModelCountCaption}" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
               </Button>
-              <Button Classes="quick" Command="{Binding ReloadConfigCommand}" IsEnabled="{Binding CanStartAction}">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                  <Panel>
-                    <c:FluentIcon Icon="arrow_sync" IsVisible="{Binding !IsReloading}" />
+              <Button Classes="subtle action-row" Command="{Binding ReloadConfigCommand}" IsEnabled="{Binding CanStartAction}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="arrow_sync" IsVisible="{Binding !IsReloading}" />
                     <c:ProgressRing IsActive="{Binding IsReloading}" IsVisible="{Binding IsReloading}" />
                   </Panel>
-                  <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="重新加载配置文件" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="重新加载配置文件" />
+                    <TextBlock Classes="caption secondary truncate" Text="重新读取配置，无需重启服务" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
                 </Grid>
               </Button>
             </StackPanel>
@@ -310,9 +354,10 @@
 
         <Border Classes="card flush">
           <StackPanel>
-            <Grid Margin="16,16,16,8" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-              <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="账号健康" />
-              <TextBlock Grid.Column="1" Classes="caption secondary" VerticalAlignment="Center" Text="成功率按全部模型合计" />
+            <Grid Classes="card-header" Margin="16,16,16,8" ColumnDefinitions="Auto,*,Auto">
+              <c:FluentIcon Icon="shield" />
+              <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="账号健康" />
+              <TextBlock Grid.Column="2" Classes="caption secondary" VerticalAlignment="Center" Text="成功率按全部模型合计" />
             </Grid>
             <StackPanel Margin="16,0,16,16" Spacing="8" IsVisible="{Binding !HasLoaded}">
               <Border Classes="skeleton" Height="40" />
@@ -385,40 +430,35 @@
           </StackPanel>
         </Border>
 
-        <Expander HorizontalAlignment="Stretch"
-                  IsVisible="{Binding HasLocalGatewayHost}"
-                  IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
-          <Expander.Header>
-            <StackPanel Spacing="2" Margin="0,8">
-              <TextBlock Classes="body-strong" Text="本机初始化" />
-              <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding RuntimeEnginesSummaryText}" />
-            </StackPanel>
-          </Expander.Header>
-          <StackPanel Spacing="12">
-            <TextBlock Classes="caption secondary"
-                       TextWrapping="Wrap"
-                       Text="为本机网关下载或更新浏览器运行环境（ais2api setup）。“自动”按当前配置准备所需组件。" />
-            <WrapPanel ItemSpacing="8" LineSpacing="8">
-              <ComboBox MinWidth="200"
-                        ItemsSource="{Binding SetupBackendChoices}"
-                        SelectedItem="{Binding SelectedSetupBackend}"
-                        AutomationProperties.Name="Firefox 后端">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:BackendChoice">
-                    <TextBlock Text="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <Button Classes="accent" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                  <c:ProgressRing IsActive="{Binding IsSetupRunning}" IsVisible="{Binding IsSetupRunning}" />
-                  <c:FluentIcon Icon="arrow_download" IsVisible="{Binding !IsSetupRunning}" />
-                  <TextBlock Text="准备运行环境" />
-                </StackPanel>
-              </Button>
-            </WrapPanel>
-            <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="{Binding SelectedSetupBackend.Hint}" />
-            <Border Classes="code-block" MaxHeight="220" IsVisible="{Binding HasSetupProgress}">
+        <c:SettingsExpander Icon="arrow_download"
+                            Header="本机初始化"
+                            Description="{Binding RuntimeEnginesSummaryText}"
+                            IsVisible="{Binding HasLocalGatewayHost}"
+                            IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
+          <c:SettingsCard Header="Firefox 后端" Description="{Binding SelectedSetupBackend.Hint}">
+            <ComboBox MinWidth="200"
+                      ItemsSource="{Binding SetupBackendChoices}"
+                      SelectedItem="{Binding SelectedSetupBackend}"
+                      AutomationProperties.Name="Firefox 后端">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:BackendChoice">
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </c:SettingsCard>
+          <c:SettingsCard Header="准备运行环境"
+                          Description="为本机网关下载或更新浏览器运行环境（ais2api setup）。“自动”按当前配置准备所需组件。">
+            <Button Classes="accent" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:ProgressRing IsActive="{Binding IsSetupRunning}" IsVisible="{Binding IsSetupRunning}" />
+                <c:FluentIcon Icon="arrow_download" IsVisible="{Binding !IsSetupRunning}" />
+                <TextBlock Text="准备" />
+              </StackPanel>
+            </Button>
+          </c:SettingsCard>
+          <c:SettingsCard Header="输出" IsStacked="True" IsVisible="{Binding HasSetupProgress}">
+            <Border Classes="code-block" MaxHeight="220">
               <ScrollViewer>
                 <ItemsControl ItemsSource="{Binding SetupProgressLines}">
                   <ItemsControl.ItemTemplate>
@@ -429,8 +469,8 @@
                 </ItemsControl>
               </ScrollViewer>
             </Border>
-          </StackPanel>
-        </Expander>
+          </c:SettingsCard>
+        </c:SettingsExpander>
 
         <TextBlock Classes="caption tertiary"
                    Margin="0,4,0,0"

@@ -12,8 +12,9 @@ namespace Ais2Api.Client.UI.Controls;
 /// <summary>
 /// Grid of equal-width cells (WebUI <c>.card-grid</c>, CSS <c>repeat(auto-fill, minmax(min, 1fr))</c>):
 /// as many columns as fit at <see cref="MinItemWidth"/>, or exactly <see cref="Columns"/> when set.
-/// Children fill the cells row by row; each row is as tall as its tallest child, which stretches the
-/// others so tiles in a row line up.
+/// With <see cref="BalanceRows"/> the children are spread evenly over the rows they need (5 tiles in 4
+/// columns become 3 + 2 instead of 4 + 1). Children fill the cells row by row; each row is as tall as
+/// its tallest child, which stretches the others so tiles in a row line up.
 /// </summary>
 public class CardGrid : Panel
 {
@@ -24,6 +25,10 @@ public class CardGrid : Panel
     public static readonly StyledProperty<int> ColumnsProperty =
         AvaloniaProperty.Register<CardGrid, int>(nameof(Columns), 0, coerce: static (_, value) => Math.Max(0, value));
 
+    /// <summary>Uses the fewest columns that keep the same number of rows, so rows hold even counts.</summary>
+    public static readonly StyledProperty<bool> BalanceRowsProperty =
+        AvaloniaProperty.Register<CardGrid, bool>(nameof(BalanceRows));
+
     public static readonly StyledProperty<double> ColumnSpacingProperty =
         AvaloniaProperty.Register<CardGrid, double>(nameof(ColumnSpacing), 12);
 
@@ -32,7 +37,7 @@ public class CardGrid : Panel
 
     static CardGrid()
     {
-        AffectsMeasure<CardGrid>(MinItemWidthProperty, ColumnsProperty, ColumnSpacingProperty, RowSpacingProperty);
+        AffectsMeasure<CardGrid>(MinItemWidthProperty, ColumnsProperty, BalanceRowsProperty, ColumnSpacingProperty, RowSpacingProperty);
     }
 
     public double MinItemWidth
@@ -47,6 +52,12 @@ public class CardGrid : Panel
         set => SetValue(ColumnsProperty, value);
     }
 
+    public bool BalanceRows
+    {
+        get => GetValue(BalanceRowsProperty);
+        set => SetValue(BalanceRowsProperty, value);
+    }
+
     public double ColumnSpacing
     {
         get => GetValue(ColumnSpacingProperty);
@@ -59,8 +70,10 @@ public class CardGrid : Panel
         set => SetValue(RowSpacingProperty, value);
     }
 
-    /// <summary>Column count for an available width.</summary>
-    public int ColumnCountFor(double width)
+    /// <summary>Column count for an available width and the visible children.</summary>
+    public int ColumnCountFor(double width) => ColumnCountFor(width, VisibleChildren().Count);
+
+    private int ColumnCountFor(double width, int count)
     {
         if (Columns > 0)
         {
@@ -69,11 +82,18 @@ public class CardGrid : Panel
 
         if (double.IsInfinity(width) || double.IsNaN(width))
         {
-            return Math.Max(1, Children.Count);
+            return Math.Max(1, count);
         }
 
         double min = Math.Max(1, MinItemWidth);
-        return Math.Max(1, (int)Math.Floor((width + ColumnSpacing) / (min + ColumnSpacing)));
+        int columns = Math.Max(1, (int)Math.Floor((width + ColumnSpacing) / (min + ColumnSpacing)));
+        if (BalanceRows && count > 0)
+        {
+            int rows = (count + columns - 1) / columns;
+            columns = (count + rows - 1) / rows;
+        }
+
+        return columns;
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -84,7 +104,7 @@ public class CardGrid : Panel
             return default;
         }
 
-        int columns = ColumnCountFor(availableSize.Width);
+        int columns = ColumnCountFor(availableSize.Width, visible.Count);
         double cellWidth = CellWidth(availableSize.Width, columns);
         double height = 0;
         double widest = 0;
@@ -111,7 +131,7 @@ public class CardGrid : Panel
     protected override Size ArrangeOverride(Size finalSize)
     {
         List<Control> visible = VisibleChildren();
-        int columns = ColumnCountFor(finalSize.Width);
+        int columns = ColumnCountFor(finalSize.Width, visible.Count);
         double cellWidth = CellWidth(finalSize.Width, columns);
         double y = 0;
         for (int start = 0; start < visible.Count; start += columns)

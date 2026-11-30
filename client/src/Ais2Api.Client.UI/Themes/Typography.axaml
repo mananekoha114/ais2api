@@ -36,6 +36,19 @@
     <Setter Property="LineHeight" Value="52" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+  <!--
+    Group heading of a settings list (Windows 11 Settings): body strong, 30px above and 6px below. Put
+    the cards of a group in a StackPanel with Spacing="4"; "first" drops the top gap.
+  -->
+  <Style Selector=":is(TextBlock).section">
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="LineHeight" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Margin" Value="1,30,0,6" />
+  </Style>
+  <Style Selector=":is(TextBlock).section.first">
+    <Setter Property="Margin" Value="1,0,0,6" />
+  </Style>
   <Style Selector=":is(TextBlock).mono">
     <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
     <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeMono}" />

@@ -5,100 +5,88 @@
              xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.MoreView"
              x:DataType="vm:MoreViewModel">
-  <!-- "More" tab of the narrow layout: the remaining pages, the active gateway and local service. -->
+  <!--
+    "More" tab of the narrow layout, as a Windows 11 settings list: the remaining pages as clickable
+    cards, then the active gateway with its details and the local service.
+  -->
   <ScrollViewer>
-    <StackPanel Classes="page" Spacing="24">
-      <c:PageHeader Margin="0" Title="更多" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="更多" />
 
-      <StackPanel Spacing="8">
-        <TextBlock Classes="body-strong" Text="页面" />
-        <ItemsControl ItemsSource="{Binding Shell.MoreItems}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <StackPanel Spacing="4" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:NavigationItemViewModel">
-              <Button Classes="list-row"
-                      Command="{Binding $parent[UserControl].((vm:MoreViewModel)DataContext).Shell.NavigateToCommand}"
-                      CommandParameter="{Binding Module}"
-                      AutomationProperties.Name="{Binding Label}">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
-                  <c:FluentIcon Width="20" Height="20" Icon="{Binding Icon}" />
-                  <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding Label}" />
-                  <c:FluentIcon Grid.Column="2"
-                                Icon="chevron_right"
-                                Foreground="{DynamicResource Ais.TextTertiaryBrush}" />
-                </Grid>
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </StackPanel>
+      <TextBlock Classes="section first" Text="页面" />
+      <ItemsControl ItemsSource="{Binding Shell.MoreItems}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="4" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:NavigationItemViewModel">
+            <c:SettingsCard IsClickEnabled="True"
+                            Icon="{Binding Icon}"
+                            Header="{Binding Label}"
+                            Command="{Binding $parent[UserControl].((vm:MoreViewModel)DataContext).Shell.NavigateToCommand}"
+                            CommandParameter="{Binding Module}"
+                            AutomationProperties.Name="{Binding Label}" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
 
-      <StackPanel Spacing="8">
-        <TextBlock Classes="body-strong" Text="网关" />
-        <Border Classes="card">
-          <StackPanel Spacing="12">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-              <StackPanel>
-                <TextBlock Classes="body-strong truncate" Text="{Binding Shell.ActiveGatewayName}" />
-                <TextBlock Classes="caption secondary"
-                           Text="{Binding Shell.ActiveGatewayKindText}"
-                           IsVisible="{Binding Shell.HasActiveGateway}" />
-              </StackPanel>
-              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
-                <c:StatusDot Tone="{Binding Shell.HealthTone}" />
-                <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding Shell.HealthText}" />
-              </StackPanel>
-            </Grid>
-            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
-              <TextBlock Classes="caption secondary" Text="版本" />
-              <TextBlock Grid.Column="1" Classes="caption tabular" Text="{Binding Shell.GatewayVersionText}" />
-              <TextBlock Grid.Row="1" Classes="caption secondary" Text="运行时长" />
-              <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption tabular" Text="{Binding Shell.GatewayUptimeText}" />
-              <TextBlock Grid.Row="2" Classes="caption secondary" Text="地址" />
-              <SelectableTextBlock Grid.Row="2" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding Shell.GatewayAddressText}" />
-            </Grid>
-            <TextBlock Classes="caption critical"
-                       TextWrapping="Wrap"
-                       Text="{Binding Shell.GatewayErrorText}"
-                       IsVisible="{Binding Shell.HasGatewayError}" />
-            <StackPanel Spacing="8" IsVisible="{Binding Shell.SupportsLocalGatewayHost}">
-              <Border Classes="divider" Margin="0" />
-              <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Shell.LocalServiceStatusText}" />
-              <WrapPanel ItemSpacing="8" LineSpacing="8">
-                <Button Command="{Binding Shell.StartLocalServiceCommand}">
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <c:FluentIcon Icon="play" />
-                    <TextBlock Text="启动" />
-                  </StackPanel>
-                </Button>
-                <Button Command="{Binding Shell.StopLocalServiceCommand}">
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <c:FluentIcon Icon="stop" />
-                    <TextBlock Text="停止" />
-                  </StackPanel>
-                </Button>
-                <Button Command="{Binding Shell.RestartLocalServiceCommand}">
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <c:FluentIcon Icon="arrow_clockwise" />
-                    <TextBlock Text="重启" />
-                  </StackPanel>
-                </Button>
-              </WrapPanel>
+      <TextBlock Classes="section" Text="网关" />
+      <StackPanel Spacing="4">
+        <c:InfoBar Severity="Error"
+                   Title="网关状态读取失败"
+                   Message="{Binding Shell.GatewayErrorText}"
+                   IsClosable="False"
+                   IsVisible="{Binding Shell.HasGatewayError}" />
+        <c:SettingsExpander Icon="server"
+                            Header="{Binding Shell.ActiveGatewayName}"
+                            Description="{Binding Shell.ActiveGatewayKindText}"
+                            IsExpanded="True">
+          <c:SettingsExpander.Content>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:StatusDot Tone="{Binding Shell.HealthTone}" />
+              <TextBlock VerticalAlignment="Center" Text="{Binding Shell.HealthText}" />
             </StackPanel>
-            <Button HorizontalAlignment="Left"
-                    Command="{Binding Shell.NavigateToCommand}"
-                    CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <c:FluentIcon Icon="server" />
-                <TextBlock Text="切换或添加网关" />
-              </StackPanel>
-            </Button>
-          </StackPanel>
-        </Border>
+          </c:SettingsExpander.Content>
+          <c:SettingsCard Header="版本">
+            <SelectableTextBlock Classes="tabular secondary" Text="{Binding Shell.GatewayVersionText}" />
+          </c:SettingsCard>
+          <c:SettingsCard Header="运行时长">
+            <TextBlock Classes="tabular secondary" Text="{Binding Shell.GatewayUptimeText}" />
+          </c:SettingsCard>
+          <c:SettingsCard Header="地址">
+            <SelectableTextBlock Classes="secondary" TextWrapping="Wrap" Text="{Binding Shell.GatewayAddressText}" />
+          </c:SettingsCard>
+          <c:SettingsCard Header="本机服务"
+                          Description="{Binding Shell.LocalServiceStatusText}"
+                          IsVisible="{Binding Shell.SupportsLocalGatewayHost}">
+            <WrapPanel ItemSpacing="8" LineSpacing="8">
+              <Button Command="{Binding Shell.StartLocalServiceCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="play" />
+                  <TextBlock Text="启动" />
+                </StackPanel>
+              </Button>
+              <Button Command="{Binding Shell.StopLocalServiceCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="stop" />
+                  <TextBlock Text="停止" />
+                </StackPanel>
+              </Button>
+              <Button Command="{Binding Shell.RestartLocalServiceCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="arrow_clockwise" />
+                  <TextBlock Text="重启" />
+                </StackPanel>
+              </Button>
+            </WrapPanel>
+          </c:SettingsCard>
+          <c:SettingsCard IsClickEnabled="True"
+                          Header="切换或添加网关"
+                          Command="{Binding Shell.NavigateToCommand}"
+                          CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}" />
+        </c:SettingsExpander>
       </StackPanel>
     </StackPanel>
   </ScrollViewer>

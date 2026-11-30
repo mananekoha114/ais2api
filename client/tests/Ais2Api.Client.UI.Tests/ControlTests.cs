@@ -14,6 +14,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Shapes;
+using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Logging;
 using Avalonia.Media;
@@ -259,6 +261,115 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         });
 
     [Fact]
+    public Task SettingsCardFollowsTheToolkitMetrics() =>
+        RunInWindow("Light", 800, panel =>
+        {
+            var card = new SettingsCard { Header = "主题", Description = "跟随系统", Icon = "dark_theme", Content = new ToggleSwitch() };
+            panel.Children.Add(card);
+            return () =>
+            {
+                Assert.Equal(new Thickness(16), card.Padding);
+                Assert.Equal(new CornerRadius(4), card.CornerRadius);
+                Assert.True(card.Bounds.Height >= 68);
+                Assert.False(card.Focusable);
+                FluentIcon icon = Part<FluentIcon>(card, "PART_Icon");
+                Assert.Equal(20, icon.Width);
+                Assert.Equal(new Thickness(2, 0, 20, 0), icon.Margin);
+                ContentPresenter content = Part<ContentPresenter>(card, "PART_ContentPresenter");
+                Assert.Equal(120, content.MinWidth);
+                Assert.Equal(0, Grid.GetRow(content));
+                Assert.False(Part<FluentIcon>(card, "PART_ActionIcon").IsVisible);
+
+                // Below 476 the control moves under the text; below 286 the icon goes too.
+                panel.Width = 475;
+                panel.UpdateLayout();
+                Assert.Contains(":stacked", card.Classes);
+                Assert.DoesNotContain(":no-icon", card.Classes);
+                Assert.True(icon.IsVisible);
+                Assert.Equal(1, Grid.GetRow(content));
+
+                panel.Width = 285;
+                panel.UpdateLayout();
+                Assert.Contains(":no-icon", card.Classes);
+                Assert.False(icon.IsVisible);
+
+                panel.Width = 476;
+                panel.UpdateLayout();
+                Assert.DoesNotContain(":stacked", card.Classes);
+                Assert.DoesNotContain(":no-icon", card.Classes);
+                Assert.Equal(0, Grid.GetRow(content));
+            };
+        });
+
+    [Fact]
+    public Task ClickableSettingsCardRunsItsCommand() =>
+        RunInWindow("Dark", 600, panel =>
+        {
+            var command = new RecordingCommand();
+            var clickable = new SettingsCard { Header = "日志", Icon = "document_text", IsClickEnabled = true, Command = command, CommandParameter = "logs" };
+            var plain = new SettingsCard { Header = "版本", Command = command, CommandParameter = "plain" };
+            panel.Children.Add(clickable);
+            panel.Children.Add(plain);
+            return () =>
+            {
+                Assert.Contains(":clickable", clickable.Classes);
+                Assert.True(clickable.Focusable);
+                FluentIcon action = Part<FluentIcon>(clickable, "PART_ActionIcon");
+                Assert.True(action.IsVisible);
+                Assert.Equal(13, action.Width);
+                Assert.Equal(new Thickness(14, 0, 0, 0), action.Margin);
+
+                Window window = WindowOf(clickable);
+                window.MouseMove(CenterOf(clickable, window));
+                Dispatcher.UIThread.RunJobs();
+                Assert.Same(Resource("Ais.ControlSecondaryBrush"), Part<Border>(clickable, "PART_Root").Background);
+
+                Click(clickable);
+                Click(plain);
+                Assert.Equal(new object?[] { "logs" }, command.Parameters);
+                Assert.Same(Resource("Ais.CardDefaultBrush"), Part<Border>(plain, "PART_Root").Background);
+            };
+        });
+
+    [Fact]
+    public Task SettingsExpanderTogglesFromItsHeader() =>
+        RunInWindow("Light", 700, panel =>
+        {
+            var first = new SettingsCard { Header = "Firefox 后端", Content = new ComboBox() };
+            var link = new SettingsCard { Header = "切换或添加网关", IsClickEnabled = true };
+            var expander = new SettingsExpander { Header = "本机初始化", Description = "已就绪", Icon = "arrow_download", Items = { first, link } };
+            panel.Children.Add(expander);
+            return () =>
+            {
+                SettingsCard header = Part<SettingsCard>(expander, "PART_Header");
+                Border host = Part<Border>(expander, "PART_ItemsHost");
+                Assert.Contains(":clickable", header.Classes);
+                Assert.Equal("chevron_down", header.ActionIcon);
+                Assert.False(host.IsVisible);
+
+                Click(header);
+                panel.UpdateLayout();
+                Assert.True(expander.IsExpanded);
+                Assert.Contains(":expanded", expander.Classes);
+                Assert.True(host.IsVisible);
+                Assert.Equal(new CornerRadius(4, 4, 0, 0), header.CornerRadius);
+                Assert.Equal(new CornerRadius(0, 0, 4, 4), host.CornerRadius);
+
+                // Items become indented group rows divided by lines.
+                Assert.Contains(SettingsExpander.ItemClass, first.Classes);
+                Assert.Equal(new Thickness(58, 8, 44, 8), first.Padding);
+                Assert.Equal(new Thickness(0, 1, 0, 0), first.BorderThickness);
+                Assert.Equal(new Thickness(58, 8, 16, 8), link.Padding);
+                Assert.True(first.Bounds.Height >= 52);
+
+                Click(header);
+                panel.UpdateLayout();
+                Assert.False(expander.IsExpanded);
+                Assert.False(host.IsVisible);
+            };
+        });
+
+    [Fact]
     public Task StatTileShowsStatusAndCompactValue() =>
         RunInWindow("Light", 600, panel =>
         {
@@ -284,6 +395,12 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 Assert.Equal(28, Part<TextBlock>(tile, "PART_Value").FontSize);
                 Assert.Same(Resource("Ais.CardDefaultBrush"), tile.Background);
                 Assert.Equal(new CornerRadius(8), tile.CornerRadius);
+
+                // The icon leads the label on the first line.
+                FluentIcon icon = Part<FluentIcon>(tile, "PART_Icon");
+                TextBlock label = Part<TextBlock>(tile, "PART_Label");
+                Assert.True(icon.IsVisible);
+                Assert.True(icon.Bounds.Right <= label.Bounds.Left);
 
                 Assert.False(Part<StatusBadge>(bare, "PART_Status").IsVisible);
                 Assert.False(Part<FluentIcon>(bare, "PART_Icon").IsVisible);
@@ -411,6 +528,43 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         });
 
     [Fact]
+    public Task CardGridBalancesItsRows() =>
+        RunInWindow("Light", 1100, panel =>
+        {
+            var grid = new CardGrid { MinItemWidth = 170, BalanceRows = true };
+            for (int i = 0; i < 5; i++)
+            {
+                grid.Children.Add(new Border { Height = 40 });
+            }
+
+            panel.Children.Add(grid);
+            return () =>
+            {
+                // 1280 window: the 1000px page column holds all five tiles in one row.
+                Assert.Equal(5, grid.ColumnCountFor(1000));
+
+                // 900 window: 804px fits four columns; five tiles become 3 + 2 rather than 4 + 1.
+                Assert.Equal(3, grid.ColumnCountFor(804));
+
+                // 412 phone: 380px fits two columns, so 2 + 2 + 1.
+                Assert.Equal(2, grid.ColumnCountFor(380));
+                Assert.Equal(1, grid.ColumnCountFor(150));
+
+                panel.Width = 804;
+                panel.UpdateLayout();
+                Control fourth = grid.Children[3];
+                Assert.Equal(0, fourth.Bounds.Left, 3);
+                Assert.Equal(40 + 12, fourth.Bounds.Top, 3);
+                Assert.Equal((804 - 24) / 3.0, fourth.Bounds.Width, 3);
+
+                // Hidden tiles do not count.
+                grid.Children[4].IsVisible = false;
+                panel.UpdateLayout();
+                Assert.Equal(4, grid.ColumnCountFor(804));
+            };
+        });
+
+    [Fact]
     public Task AdaptiveAddsTheNarrowClassBelowItsWidth() =>
         RunInWindow("Light", 900, panel =>
         {
@@ -529,6 +683,21 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         Application app = Application.Current!;
         Assert.True(app.TryGetResource(key, app.ActualThemeVariant, out object? value), key);
         return value;
+    }
+
+    private static Window WindowOf(Control control) => (Window)TopLevel.GetTopLevel(control)!;
+
+    private static Point CenterOf(Control control, Visual relativeTo) =>
+        control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), relativeTo)!.Value;
+
+    /// <summary>Clicks the middle of <paramref name="control"/> with the headless mouse.</summary>
+    private static void Click(Control control)
+    {
+        Window window = WindowOf(control);
+        Point point = CenterOf(control, window);
+        window.MouseDown(point, MouseButton.Left);
+        window.MouseUp(point, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
     }
 
     /// <summary>The named part of <paramref name="owner"/>'s own template (not of nested templates).</summary>
