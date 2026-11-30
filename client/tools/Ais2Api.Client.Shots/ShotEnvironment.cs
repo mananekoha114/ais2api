@@ -80,6 +80,21 @@ internal sealed class ShotGatewayHost : IGatewayProcessHost
 {
     private static readonly JsonElement OkResult = JsonDocument.Parse("""{"ok":true}""").RootElement.Clone();
 
+    // What the doctor reports for the bundled runtime, without any paths.
+    private static readonly JsonElement DoctorResult = JsonDocument.Parse("""
+        {"browser_backend":"auto","browser_configured":true,"browser_exists":true,
+         "camoufox":{"source":"bundle","pinned":"158.0.1-beta.41","state":"installed","setup_needed":false},
+         "spidermonkey":{"available":true,"state":"ready","setup_needed":false}}
+        """).RootElement.Clone();
+
+    private static readonly string[] SetupLines =
+    [
+        "camoufox: using the bundled 158.0.1-beta.41",
+        "camoufox: verifying 412 files",
+        "camoufox: all files match",
+        "fpgen: embedded model-2/2026",
+    ];
+
     public bool IsSupported => true;
 
     public PlatformPaths Paths => ShotEnvironment.SyntheticPaths;
@@ -90,10 +105,17 @@ internal sealed class ShotGatewayHost : IGatewayProcessHost
 
     public Task<JsonElement> InitAsync(CancellationToken cancellationToken = default) => Task.FromResult(OkResult);
 
-    public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) => Task.FromResult(OkResult);
+    public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) => Task.FromResult(DoctorResult);
 
-    public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default) =>
-        Task.FromResult(OkResult);
+    public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default)
+    {
+        foreach (string line in SetupLines)
+        {
+            onProgressLine?.Invoke(line);
+        }
+
+        return Task.FromResult(OkResult);
+    }
 
     public Task<GatewayBootstrapResult> StartOrAttachAsync(CancellationToken cancellationToken = default)
     {

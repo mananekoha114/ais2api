@@ -6,41 +6,77 @@
 
 namespace Ais2Api.Client.UI.Localization;
 
-/// <summary>The diagnostics page: browser adapter, event counters, runtime sources and maintenance.</summary>
+/// <summary>The diagnostics page: runtime engines, browser adapter, event counters and local maintenance.</summary>
 public static partial class Tr
 {
-    public static string DiagnosticsTitle => T("诊断与维护", "Diagnostics and maintenance");
-    public static string DiagnosticsHeading => T("诊断与浏览器维护", "Diagnostics and browser maintenance");
+    public static string DiagnosticsTitle => T("诊断", "Diagnostics");
+    public static string ExportDiagnostics => T("导出诊断包", "Export diagnostics");
+    public static string ExportDiagnosticsTip => T("导出的诊断包已脱敏，不含 Cookie 和密钥。", "The export is redacted: no cookies or secret keys.");
     public static string ExportRedactedDiagnostics => T("导出脱敏诊断包", "Export redacted diagnostics");
-    public static string BrowserAdapterStatus => T("浏览器适配器状态", "Browser adapter status");
-    public static string ForceRecycle => T("强制回收（force）", "Force (force)");
-    public static string RecycleBrowser => T("一键安全回收浏览器内存（browser.recycle）", "Free browser memory safely (browser.recycle)");
+
+    // Sections
+    public static string RuntimeEnginesSection => T("运行时与引擎", "Runtime and engines");
+    public static string BrowserSection => T("浏览器", "Browser");
+    public static string BackendEventsSection => T("后端事件", "Backend events");
+    public static string LocalRuntimeSection => T("本机运行时", "Local runtime");
+
+    // Runtime engines
+    public static string SpiderMonkeyDescription => T("不启动浏览器、在进程内运行页面脚本的后端（实验性）", "Runs the page scripts in process, without a browser (experimental)");
+    public static string CamoufoxDescription => T("基于 Firefox 的浏览器后端", "The Firefox-based browser backend");
+    public static string FpgenName => T("fpgen 模型", "fpgen model");
+    public static string FpgenDescription => T("为每个账号生成 Firefox 身份", "Generates each account's Firefox identity");
+    public static string NoRuntimeReported => T("网关没有报告运行时信息。", "The gateway did not report its runtime.");
+    public static string EngineNotReported => T("未报告", "Not reported");
+    public static string SpiderMonkeyNotBuilt => T("此版本未包含", "Not in this build");
+    public static string SpiderMonkeyReady => T("内置就绪", "Built in, ready");
+    public static string SpiderMonkeyNeedsFpgen => T("需准备 fpgen", "Needs fpgen");
+    public static string RuntimeBundled => T("随包内置", "Bundled");
+    public static string RuntimeSetupNeedsUpdate => T("需要更新（setup）", "Needs an update (setup)");
+    public static string RuntimeSetupInstalled => T("由 setup 安装", "Installed by setup");
+    public static string RuntimeCustomPath => T("自定义路径", "Custom path");
+    public static string RuntimeCustomPathMissing => T("自定义路径（未找到）", "Custom path (not found)");
+    public static string RuntimeUnpinned => T("当前平台没有锁定版本", "No pinned version for this platform");
+    public static string RuntimeNotInstalledNeedsSetup => T("未安装（需 setup）", "Not installed (needs setup)");
+    public static string RuntimeNotInstalled => T("未安装", "Not installed");
+    public static string RuntimeEmbedded => T("内嵌", "Embedded");
+
+    // Browser
+    public static string BrowserAdapterHeader => T("适配器状态", "Adapter status");
+    public static string BrowserProxyHeader => T("浏览器代理", "Browser proxy");
+    public static string BrowserProxyDescription => T("浏览器访问 AI Studio 的方式（proxy、browser_proxy_relay）", "How the browser reaches AI Studio (proxy, browser_proxy_relay)");
+    public static string CookieRefreshHeader => T("Cookie 写回", "Cookie write-back");
+    public static string CookieRefreshDescription => T("会话中被 Google 轮换的 Cookie 会写回账号，延长凭据有效期", "Cookies Google rotates during a session are saved back to the account, keeping it signed in longer");
+    public static string ModelDiscoveryHeader => T("模型发现", "Model discovery");
+    public static string ModelDiscoveryDescription => T("从 AI Studio 读取可用模型列表的结果", "Reading the available models from AI Studio");
+    public static string RecycleBrowserHeader => T("回收浏览器", "Free browser memory");
+    public static string RecycleBrowserDescription => T("关闭空闲的浏览器和适配器以释放内存（browser.recycle）。正在生成时，勾选“强制”才会回收。", "Closes idle browsers and adapters to free memory (browser.recycle). While generating, only Force frees them.");
+    public static string ForceRecycle => T("强制", "Force");
+    public static string RecycleBrowser => T("回收", "Free memory");
+
+    // Backend events
+    public static string EventsSinceHeader => T("统计起点", "Counting since");
+    public static string EventsSinceDescription => T("下面的累计数从这时开始计算", "The totals below count from this time");
     public static string BackendColumn => T("后端", "Backend");
     public static string EventColumn => T("事件", "Event");
     public static string TotalColumn => T("累计", "Total");
-    public static string Last7DaysColumn => T("近 7 天", "Last 7 days");
+    public static string Last7DaysColumn => T("近 7 天", "7 days");
     public static string TodayColumn => T("今日", "Today");
-    public static string LocalRuntimeSection => T("本机运行时诊断与 Camoufox 维护", "Local runtime diagnostics and Camoufox maintenance");
-    public static string RunLocalDoctor => T("运行本机 doctor", "Run local doctor");
-    public static string MaintainCamoufox => T("维护 / 更新 Camoufox 运行时", "Maintain or update the Camoufox runtime");
-    public static string VerifyBundledCamoufox => T("校验随包内置 Camoufox（免下载）", "Verify the bundled Camoufox (no download)");
-    public static string BundledRuntimeNote => T("当前运行随客户端一并打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端安装包统一更新，无需联网下载。", "This client runs the pinned Camoufox and embedded fpgen model bundled with it. They update with the client, without downloads.");
-    public static string EventsSinceUnknown => T("统计起点：—", "Counting since: —");
+    public static string NoBackendEvents => T("还没有记录到后端事件。", "No backend events recorded yet.");
 
-    // Runtime sources
-    public static string SpiderMonkeyNotBuilt => T("未编入", "Not built in");
-    public static string SpiderMonkeyReady => T("内置就绪", "Built in, ready");
-    public static string SpiderMonkeyNeedsFpgen => T("需准备 fpgen", "Needs fpgen");
-    public static string RuntimeBundled => T("随包内置 (bundle)", "Bundled (bundle)");
-    public static string RuntimeSetupNeedsUpdate => T("setup（需更新）", "setup (needs update)");
-    public static string RuntimeSetupInstalled => T("setup 安装", "Installed by setup");
-    public static string RuntimeCustomPath => T("自定义路径", "Custom path");
-    public static string RuntimeCustomPathMissing => T("自定义路径（未找到）", "Custom path (not found)");
-    public static string RuntimeUnpinned => T("当前平台未固定", "Not pinned on this platform");
-    public static string RuntimeNotInstalledNeedsSetup => T("未安装（需 setup）", "Not installed (needs setup)");
-    public static string RuntimeNotInstalled => T("未安装", "Not installed");
-    public static string RuntimeEmbedded => T("二进制内嵌 (embedded)", "Embedded in the binary (embedded)");
-    public static string RuntimeSetupNotInstalled => T("setup（未安装）", "setup (not installed)");
+    // Local runtime
+    public static string LocalDoctorHeader => T("环境检查", "Environment check");
+    public static string LocalDoctorDescription => T("运行 ais2api doctor，检查本机网关的浏览器与运行环境", "Runs ais2api doctor to check the local gateway's browser and environment");
+    public static string RunLocalDoctor => T("运行检查", "Run check");
+    public static string NoDoctorResult => T("还没有运行过检查。", "No check has run yet.");
+    public static string CamoufoxRuntimeHeader => T("Camoufox 运行时", "Camoufox runtime");
+    public static string CamoufoxMaintenanceDescription => T("下载或更新锁定版本的 Camoufox，需要联网", "Downloads or updates the pinned Camoufox; needs internet access");
+    public static string MaintainCamoufox => T("检查并更新", "Check and update");
+    public static string VerifyBundledCamoufox => T("校验", "Verify");
+    public static string BundledRuntimeNote => T("当前运行随客户端打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端更新，无需联网下载。", "This client runs the pinned Camoufox and embedded fpgen model bundled with it. They update with the client, without downloads.");
+    public static string MaintenanceLogHeader => T("维护日志", "Maintenance log");
+    public static string MaintenanceLogDescription => T("最近一次 Camoufox 维护的输出", "Output of the last Camoufox maintenance");
+    public static string MaintenanceRunning => T("正在维护…", "Running…");
+    public static string NoMaintenanceLog => T("还没有维护记录。", "No maintenance has run yet.");
 
     // Messages
     public static string BrowserMemoryFreed => T("已回收浏览器内存", "Browser memory freed");
@@ -56,7 +92,9 @@ public static partial class Tr
     public static string CamoufoxMaintenanceUnsupported => T("当前平台不支持本机 Camoufox 运行时维护。", "This platform doesn't support Camoufox runtime maintenance.");
     public static string CamoufoxMaintenanceDone => T("Camoufox 运行时维护完成", "Camoufox runtime maintenance finished");
 
-    public static string ErrorSuffix(string error) => T($"（错误：{error}）", $" (error: {error})");
+    public static string BrowserPhaseLine(string phase) => T($"当前阶段：{phase}", $"Phase: {phase}");
 
-    public static string EventsSince(string timestamp) => T($"统计起点：{timestamp}", $"Counting since: {timestamp}");
+    public static string ProxyRelayError(string error) => T($"转发代理最近的错误：{error}", $"Last relay proxy error: {error}");
+
+    public static string EventLastAt(string timestamp) => T($"最近一次：{timestamp}", $"Last: {timestamp}");
 }

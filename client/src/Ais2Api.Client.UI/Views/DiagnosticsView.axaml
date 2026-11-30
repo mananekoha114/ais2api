@@ -2,79 +2,247 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.DiagnosticsView"
              x:DataType="vm:DiagnosticsViewModel">
+  <!--
+    Diagnostics: one card per runtime engine (status dot and text), the browser adapter cards with the
+    recycle action, the backend event counters as an aligned table, and on hosts that run a local
+    gateway the doctor check, Camoufox maintenance and its log. Below 560px the event table moves the
+    backend under the event name.
+  -->
+  <UserControl.Styles>
+    <Style Selector="StackPanel.state">
+      <Setter Property="Orientation" Value="Horizontal" />
+      <Setter Property="Spacing" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+    <Style Selector="StackPanel.state > c|StatusDot">
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.value">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- Table rows inside a flush card, divided by lines. -->
+    <Style Selector="Border.row">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="16,10" />
+    </Style>
+    <Style Selector="Border.row.head">
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Grid.cells > :is(Control).cell">
+      <Setter Property="Margin" Value="16,0,0,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Grid.cells > TextBlock.cell.end">
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="TextAlignment" Value="Right" />
+    </Style>
+    <!-- Monospaced output inside an expander. -->
+    <Style Selector="Border.output">
+      <Setter Property="Padding" Value="16,12" />
+    </Style>
+    <Style Selector="Border.output SelectableTextBlock">
+      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+  </UserControl.Styles>
+
   <ScrollViewer>
-    <StackPanel Classes="page" Spacing="14">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-          <Button Content="{x:Static l:Tr.Refresh}" Command="{Binding RefreshCommand}" />
-          <Button Content="{x:Static l:Tr.ExportRedactedDiagnostics}" Command="{Binding ExportDiagnosticsCommand}" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.DiagnosticsTitle}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Command="{Binding RefreshCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="arrow_clockwise" />
+              <TextBlock Text="{x:Static l:Tr.Refresh}" />
+            </StackPanel>
+          </Button>
+          <Button Command="{Binding ExportDiagnosticsCommand}" ToolTip.Tip="{x:Static l:Tr.ExportDiagnosticsTip}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="arrow_download" />
+              <TextBlock Text="{x:Static l:Tr.ExportDiagnostics}" />
+            </StackPanel>
+          </Button>
         </StackPanel>
-        <TextBlock Text="{x:Static l:Tr.DiagnosticsHeading}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-      </DockPanel>
+      </c:PageHeader>
 
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+      <c:InfoBar Severity="Error"
+                 Margin="0,0,0,4"
+                 Title="{x:Static l:Tr.DiagnosticsTitle}"
+                 Message="{Binding ErrorMessage}"
+                 IsClosable="False"
+                 IsVisible="{Binding HasError}" />
 
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel Spacing="6">
-          <TextBlock Text="{x:Static l:Tr.BrowserAdapterStatus}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding BrowserStatusText}" />
-          <TextBlock Text="{Binding BrowserPhaseText}" FontSize="12" />
-          <TextBlock Text="{Binding ProxyModeText}" FontSize="12" />
-          <TextBlock Text="{Binding CookieRefreshText}" FontSize="12" />
-          <TextBlock Text="{Binding ModelDiscoveryText}" FontSize="12" />
-          <TextBlock Text="{Binding RuntimeSourcesText}" FontSize="12" TextWrapping="Wrap" />
+      <!-- Runtime and engines -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.RuntimeEnginesSection}" />
+      <StackPanel Spacing="4">
+        <ItemsControl ItemsSource="{Binding RuntimeEngines}" IsVisible="{Binding HasRuntimeEngines}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Spacing="4" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:RuntimeEngineViewModel">
+              <c:SettingsCard Icon="{Binding Icon}" Header="{Binding Name}" Description="{Binding Description}">
+                <StackPanel Classes="state">
+                  <c:StatusDot Tone="{Binding Tone}" />
+                  <TextBlock Classes="value" Text="{Binding StatusText}" />
+                </StackPanel>
+              </c:SettingsCard>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <c:SettingsCard Icon="info" Header="{x:Static l:Tr.RuntimeEnginesSection}" Description="{x:Static l:Tr.NoRuntimeReported}"
+                        IsVisible="{Binding !HasRuntimeEngines}" />
+      </StackPanel>
 
-          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+      <!-- Browser -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.BrowserSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="status" Header="{x:Static l:Tr.BrowserAdapterHeader}" Description="{Binding BrowserPhaseText}">
+          <StackPanel Classes="state">
+            <c:StatusDot Tone="{Binding BrowserStatusTone}" />
+            <TextBlock Classes="value" Text="{Binding BrowserStatusText}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="link"
+                        Header="{x:Static l:Tr.BrowserProxyHeader}"
+                        Description="{x:Static l:Tr.BrowserProxyDescription}"
+                        ErrorText="{Binding ProxyErrorText}">
+          <TextBlock Classes="value" Text="{Binding ProxyModeText}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_sync" Header="{x:Static l:Tr.CookieRefreshHeader}" Description="{x:Static l:Tr.CookieRefreshDescription}">
+          <TextBlock Classes="value" Text="{Binding CookieRefreshText}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="search" Header="{x:Static l:Tr.ModelDiscoveryHeader}" Description="{x:Static l:Tr.ModelDiscoveryDescription}">
+          <TextBlock Classes="value" Text="{Binding ModelDiscoveryText}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="eraser" Header="{x:Static l:Tr.RecycleBrowserHeader}" Description="{x:Static l:Tr.RecycleBrowserDescription}">
+          <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Left">
             <CheckBox Content="{x:Static l:Tr.ForceRecycle}" IsChecked="{Binding ForceRecycle}" />
-            <Button Content="{x:Static l:Tr.RecycleBrowser}" Command="{Binding RecycleBrowserCommand}" />
+            <Button Command="{Binding RecycleBrowserCommand}" Content="{x:Static l:Tr.RecycleBrowser}" />
           </StackPanel>
-        </StackPanel>
-      </Border>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <TextBlock Text="{Binding EventsSinceText}" FontSize="12" Opacity="0.8" />
-
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel>
-          <Grid ColumnDefinitions="130,*,80,80,70" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="{x:Static l:Tr.BackendColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="{x:Static l:Tr.EventColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="2" Text="{x:Static l:Tr.TotalColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="{x:Static l:Tr.Last7DaysColumn}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="4" Text="{x:Static l:Tr.TodayColumn}" FontWeight="SemiBold" />
-          </Grid>
-          <ListBox ItemsSource="{Binding EventCounters}" MinHeight="180">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
-                <Grid ColumnDefinitions="130,*,80,80,70">
-                  <TextBlock Grid.Column="0" Text="{Binding BackendLabel}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding EventLabel}" ToolTip.Tip="{Binding EventHint}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="2" Text="{Binding Total}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="3" Text="{Binding Last7Days}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="4" Text="{Binding Today}" VerticalAlignment="Center" />
+      <!-- Backend events -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.BackendEventsSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="history" Header="{x:Static l:Tr.EventsSinceHeader}" Description="{x:Static l:Tr.EventsSinceDescription}">
+          <TextBlock Classes="value tabular" Text="{Binding EventsSinceText}" />
+        </c:SettingsCard>
+        <Border Classes="card flush">
+          <Panel>
+            <TextBlock Classes="secondary" Margin="16,14" Text="{x:Static l:Tr.NoBackendEvents}" IsVisible="{Binding !HasEventCounters}" />
+            <StackPanel Grid.IsSharedSizeScope="True" c:Adaptive.NarrowWidth="560" IsVisible="{Binding HasEventCounters}">
+              <Border Classes="row head">
+                <Grid Classes="cells">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="EvBackend" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="EvTotal" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="EvWeek" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="EvToday" />
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.EventColumn}" />
+                  <TextBlock Grid.Column="1" Classes="caption secondary cell wide-only" Text="{x:Static l:Tr.BackendColumn}" />
+                  <TextBlock Grid.Column="2" Classes="caption secondary cell end" Text="{x:Static l:Tr.TotalColumn}" />
+                  <TextBlock Grid.Column="3" Classes="caption secondary cell end" Text="{x:Static l:Tr.Last7DaysColumn}" />
+                  <TextBlock Grid.Column="4" Classes="caption secondary cell end" Text="{x:Static l:Tr.TodayColumn}" />
                 </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </StackPanel>
-      </Border>
+              </Border>
+              <ItemsControl ItemsSource="{Binding EventCounters}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:BackendEventCounterRowViewModel">
+                    <Border Classes="row" Background="Transparent" ToolTip.Tip="{Binding Tip}">
+                      <Grid Classes="cells">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="EvBackend" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="EvTotal" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="EvWeek" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="EvToday" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                          <TextBlock Classes="truncate" Text="{Binding EventLabel}" />
+                          <TextBlock Classes="caption secondary narrow-only" Text="{Binding BackendLabel}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Classes="secondary cell wide-only" Text="{Binding BackendLabel}" />
+                        <TextBlock Grid.Column="2" Classes="tabular cell end" Text="{Binding Total}" />
+                        <TextBlock Grid.Column="3" Classes="tabular cell end" Text="{Binding Last7Days}" />
+                        <TextBlock Grid.Column="4" Classes="tabular cell end" Text="{Binding Today}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Panel>
+        </Border>
+      </StackPanel>
 
-      <Expander Header="{x:Static l:Tr.LocalRuntimeSection}" IsVisible="{Binding HasLocalGatewayHost}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <TextBlock Text="{Binding BundledRuntimeNoteText}"
-                     IsVisible="{Binding IsCamoufoxBundled}"
-                     FontSize="12"
-                     Opacity="0.85"
-                     TextWrapping="Wrap" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="{x:Static l:Tr.RunLocalDoctor}" Command="{Binding RunLocalDoctorCommand}" />
-            <Button Content="{Binding MaintainCamoufoxButtonText}" Command="{Binding MaintainCamoufoxRuntimeCommand}" />
-          </StackPanel>
-          <TextBox IsReadOnly="True" AcceptsReturn="True" Height="80" Text="{Binding DoctorSummaryText}" FontFamily="Consolas, monospace" FontSize="12" />
+      <!-- Local runtime -->
+      <StackPanel IsVisible="{Binding HasLocalGatewayHost}">
+        <TextBlock Classes="section" Text="{x:Static l:Tr.LocalRuntimeSection}" />
+        <StackPanel Spacing="4">
+          <c:SettingsExpander Icon="stethoscope"
+                              Header="{x:Static l:Tr.LocalDoctorHeader}"
+                              Description="{x:Static l:Tr.LocalDoctorDescription}"
+                              IsExpanded="{Binding IsDoctorExpanded}">
+            <c:SettingsExpander.Content>
+              <Button Command="{Binding RunLocalDoctorCommand}" Content="{x:Static l:Tr.RunLocalDoctor}" />
+            </c:SettingsExpander.Content>
+            <Border Classes="output">
+              <Panel>
+                <TextBlock Classes="secondary" Text="{x:Static l:Tr.NoDoctorResult}" IsVisible="{Binding !HasDoctorResult}" />
+                <SelectableTextBlock Text="{Binding DoctorSummaryText}" IsVisible="{Binding HasDoctorResult}" />
+              </Panel>
+            </Border>
+          </c:SettingsExpander>
+          <c:SettingsCard Icon="arrow_download"
+                          Header="{x:Static l:Tr.CamoufoxRuntimeHeader}"
+                          Description="{Binding CamoufoxMaintenanceDescription}">
+            <Button Command="{Binding MaintainCamoufoxRuntimeCommand}" Content="{Binding MaintainCamoufoxButtonText}" />
+          </c:SettingsCard>
+          <c:SettingsExpander Icon="document_text"
+                              Header="{x:Static l:Tr.MaintenanceLogHeader}"
+                              Description="{x:Static l:Tr.MaintenanceLogDescription}"
+                              IsExpanded="{Binding IsMaintenanceLogExpanded}">
+            <c:SettingsExpander.Content>
+              <StackPanel Classes="state" IsVisible="{Binding IsMaintaining}">
+                <c:ProgressRing IsActive="{Binding IsMaintaining}" />
+                <TextBlock Classes="value" Text="{x:Static l:Tr.MaintenanceRunning}" />
+              </StackPanel>
+            </c:SettingsExpander.Content>
+            <Border Classes="output">
+              <Panel>
+                <TextBlock Classes="secondary" Text="{x:Static l:Tr.NoMaintenanceLog}" IsVisible="{Binding !HasMaintenanceLog}" />
+                <ScrollViewer Name="MaintenanceLogScroller" MaxHeight="280" IsVisible="{Binding HasMaintenanceLog}">
+                  <ItemsControl ItemsSource="{Binding MaintenanceLogLines}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <VirtualizingStackPanel />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="x:String">
+                        <SelectableTextBlock Text="{Binding}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Panel>
+            </Border>
+          </c:SettingsExpander>
         </StackPanel>
-      </Expander>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

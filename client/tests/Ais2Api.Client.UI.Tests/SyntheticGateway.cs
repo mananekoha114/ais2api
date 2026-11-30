@@ -182,15 +182,15 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         Status = Status(),
         Browser = new BrowserDiagnosticsDto
         {
-            Status = "ready",
+            Status = "gateway_ready",
             Phase = "idle",
             BridgeSource = "embedded",
             Running = true,
             IsolatedContext = true,
             TemplateCaptured = true,
-            ModelDiscovery = "done",
+            ModelDiscovery = "live_rpc",
             ChunkBytes = 32768,
-            CookieRefresh = "ok",
+            CookieRefresh = "saved",
             Fingerprint = new BrowserFingerprintDiagnosticsDto { Seed = 1001, Platform = "windows", Timezone = "America/Los_Angeles", Locale = "en-US" },
             Proxy = new BrowserProxyDiagnosticsDto { Mode = "none" },
         },

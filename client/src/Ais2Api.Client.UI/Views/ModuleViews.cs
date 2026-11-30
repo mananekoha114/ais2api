@@ -83,11 +83,6 @@ public partial class ConfigView : UserControl
     public ConfigView() => InitializeComponent();
 }
 
-public partial class DiagnosticsView : UserControl
-{
-    public DiagnosticsView() => InitializeComponent();
-}
-
 public partial class SettingsView : UserControl
 {
     public SettingsView() => InitializeComponent();

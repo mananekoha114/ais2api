@@ -30,8 +30,8 @@ internal sealed class ShotOptions
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              workspace, workspace-add, dashboard, accounts, account-details,
                              account-import, account-transfer, models, keys, key-created, usage,
-                             usage-custom, usage-request, logs, config, diagnostics, settings,
-                             password, password-forced, more
+                             usage-custom, usage-request, logs, config, diagnostics,
+                             diagnostics-maintenance, settings, password, password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -103,6 +103,12 @@ internal sealed class ShotOptions
         }),
         new("config", NavigationModule.Config),
         new("diagnostics", NavigationModule.Diagnostics),
+        new("diagnostics-maintenance", NavigationModule.Diagnostics, static shell =>
+        {
+            // The doctor result and the maintenance log open under the local runtime cards.
+            _ = shell.Diagnostics.RunLocalDoctorAsync();
+            _ = shell.Diagnostics.MaintainCamoufoxRuntimeAsync();
+        }),
         new("settings", NavigationModule.Settings),
         new("password", NavigationModule.ChangePassword, static shell =>
         {

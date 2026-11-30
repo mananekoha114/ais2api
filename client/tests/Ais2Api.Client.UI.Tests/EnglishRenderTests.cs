@@ -138,6 +138,13 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.Logs.SelectedLine = shell.Logs.VisibleLines.Last(static line => line.IsCritical);
                 Collect(shell, width, "log line details", violations);
 
+                // The diagnostics page with the doctor result and the maintenance log open.
+                await NavigateAsync(shell, NavigationModule.Diagnostics);
+                await shell.Diagnostics.RunLocalDoctorAsync();
+                await shell.Diagnostics.MaintainCamoufoxRuntimeAsync();
+                await PumpUntilAsync(() => shell.Diagnostics.HasMaintenanceLog && shell.Diagnostics.IsDoctorExpanded, "the maintenance ran");
+                Collect(shell, width, "diagnostics maintenance", violations);
+
                 // The configuration page with a problem under a setting, and the forced password page.
                 await NavigateAsync(shell, NavigationModule.Config);
                 await PumpUntilAsync(() => shell.Config.ConfigFilePath.Length > 0, "the configuration loaded");

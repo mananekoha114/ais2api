@@ -24,38 +24,81 @@ public sealed record BackendEventCounterRowViewModel(
     long Total,
     long Last7Days,
     long Today,
-    string LastAtText);
+    string LastAtText)
+{
+    /// <summary>The row's tooltip: what the event means and when it last happened.</summary>
+    public string Tip => string.IsNullOrEmpty(EventHint)
+        ? Tr.EventLastAt(LastAtText)
+        : EventHint + "\n" + Tr.EventLastAt(LastAtText);
+}
+
+/// <summary>One runtime engine of the gateway (SpiderMonkey, Camoufox, fpgen) with its state and tone.</summary>
+public sealed record RuntimeEngineViewModel(
+    string Id,
+    string Name,
+    string Description,
+    string Icon,
+    string StatusText,
+    SemanticTone Tone);
 
 /// <summary>
-/// Module 9: Dual-backend event counter table (Total / 7d / Today), browser adapter diagnostics,
-/// redacted diagnostics export, ACP-exclusive <c>browser.recycle</c>, and local runtime maintenance.
+/// Module 9: the runtime engines, browser adapter diagnostics with the ACP-exclusive
+/// <c>browser.recycle</c>, the dual-backend event counters (Total / 7d / Today), the redacted
+/// diagnostics export, and local runtime maintenance (doctor, Camoufox setup and its log).
 /// </summary>
 public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
 {
+    public const string SpiderMonkeyEngineId = "spidermonkey";
+    public const string CamoufoxEngineId = "camoufox";
+    public const string FpgenEngineId = "fpgen";
+
+    // The last summary, so a language switch can rebuild the texts.
+    private DiagnosticsSummaryDto? _summary;
+
     public DiagnosticsViewModel(UiAppContext context)
         : base(context, NavigationModule.Diagnostics)
     {
+        EventCounters.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasEventCounters));
+        RuntimeEngines.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasRuntimeEngines));
+        MaintenanceLogLines.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasMaintenanceLog));
     }
 
     public override string Title => Tr.DiagnosticsTitle;
 
     public bool HasLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
 
+    public ObservableCollection<RuntimeEngineViewModel> RuntimeEngines { get; } = [];
     public ObservableCollection<BackendEventCounterRowViewModel> EventCounters { get; } = [];
     public ObservableCollection<string> MaintenanceLogLines { get; } = [];
 
+    public bool HasRuntimeEngines => RuntimeEngines.Count > 0;
+    public bool HasEventCounters => EventCounters.Count > 0;
+    public bool HasMaintenanceLog => MaintenanceLogLines.Count > 0;
+    public bool HasDoctorResult => !string.IsNullOrEmpty(DoctorSummaryText);
+
     [ObservableProperty] private string _browserStatusText = "—";
+    [ObservableProperty] private SemanticTone _browserStatusTone = SemanticTone.Neutral;
     [ObservableProperty] private string _browserPhaseText = "—";
     [ObservableProperty] private string _proxyModeText = "—";
+
+    /// <summary>The relay proxy's last error, shown under the proxy card; empty when there is none.</summary>
+    [ObservableProperty] private string _proxyErrorText = string.Empty;
+
     [ObservableProperty] private string _cookieRefreshText = "—";
     [ObservableProperty] private string _modelDiscoveryText = "—";
     [ObservableProperty] private string _eventsSinceText = "—";
-    [ObservableProperty] private string _runtimeSourcesText = "—";
     [ObservableProperty] private bool _isCamoufoxBundled;
     [ObservableProperty] private string _maintainCamoufoxButtonText = Tr.MaintainCamoufox;
-    [ObservableProperty] private string _bundledRuntimeNoteText = string.Empty;
+    [ObservableProperty] private string _camoufoxMaintenanceDescription = Tr.CamoufoxMaintenanceDescription;
     [ObservableProperty] private bool _forceRecycle;
-    [ObservableProperty] private string _doctorSummaryText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDoctorResult))]
+    private string _doctorSummaryText = string.Empty;
+
+    [ObservableProperty] private bool _isDoctorExpanded;
+    [ObservableProperty] private bool _isMaintaining;
+    [ObservableProperty] private bool _isMaintenanceLogExpanded;
 
     public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
 
@@ -72,24 +115,39 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         Context.Dispatcher.Post(() => ApplyDiagnostics(summary));
     });
 
-    public void ApplyDiagnostics(DiagnosticsSummaryDto summary)
+    protected override void OnLanguageChanged()
     {
-        BrowserDiagnosticsDto? b = summary.Browser;
-        BrowserStatusText = GatewayFormatters.BrowserStatus(b?.Status).Text;
-        BrowserPhaseText = GatewayFormatters.BrowserPhase(b?.Phase);
-        ProxyModeText = GatewayFormatters.ProxyModeLabel(b?.Proxy?.Mode);
-        if (!string.IsNullOrEmpty(b?.Proxy?.RelayError))
+        if (_summary is not null)
         {
-            ProxyModeText += Tr.ErrorSuffix(b.Proxy.RelayError);
+            ApplyDiagnostics(_summary);
         }
 
+        if (!IsCamoufoxBundled)
+        {
+            MaintainCamoufoxButtonText = Tr.MaintainCamoufox;
+            CamoufoxMaintenanceDescription = Tr.CamoufoxMaintenanceDescription;
+        }
+    }
+
+    public void ApplyDiagnostics(DiagnosticsSummaryDto summary)
+    {
+        _summary = summary;
+        BrowserDiagnosticsDto? b = summary.Browser;
+        BrowserStatusDisplay status = GatewayFormatters.BrowserStatus(b?.Status);
+        BrowserStatusText = status.Text;
+        BrowserStatusTone = status.Tone;
+        BrowserPhaseText = Tr.BrowserPhaseLine(GatewayFormatters.BrowserPhase(b?.Phase));
+        ProxyModeText = GatewayFormatters.ProxyModeLabel(b?.Proxy?.Mode);
+        ProxyErrorText = string.IsNullOrEmpty(b?.Proxy?.RelayError)
+            ? string.Empty
+            : Tr.ProxyRelayError(b.Proxy.RelayError);
         CookieRefreshText = GatewayFormatters.CookieRefreshLabel(b?.CookieRefresh);
         ModelDiscoveryText = GatewayFormatters.ModelDiscoveryLabel(b?.ModelDiscovery);
         EventsSinceText = summary.Events?.Since is > 0
-            ? Tr.EventsSince(GatewayFormatters.FormatTimestamp(summary.Events.Since))
-            : Tr.EventsSinceUnknown;
+            ? GatewayFormatters.FormatTimestamp(summary.Events.Since)
+            : "—";
 
-        ApplyRuntimeSources(summary.Runtime);
+        ApplyRuntime(summary.Runtime);
 
         EventCounters.Clear();
         if (summary.Events?.Backends is not null)
@@ -112,113 +170,129 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         }
     }
 
-    private void ApplyRuntimeSources(RuntimeDiagnosticsDto? runtime)
+    private void ApplyRuntime(RuntimeDiagnosticsDto? runtime)
     {
-        if (runtime is null)
+        RuntimeEngines.Clear();
+        if (runtime is not null)
         {
-            RuntimeSourcesText = "—";
-            IsCamoufoxBundled = false;
-            MaintainCamoufoxButtonText = Tr.MaintainCamoufox;
-            BundledRuntimeNoteText = string.Empty;
-            return;
+            (string spiderMonkeyText, SemanticTone spiderMonkeyTone) = DescribeSpiderMonkey(runtime.Spidermonkey);
+            RuntimeEngines.Add(new RuntimeEngineViewModel(
+                SpiderMonkeyEngineId, "SpiderMonkey", Tr.SpiderMonkeyDescription, "code", spiderMonkeyText, spiderMonkeyTone));
+            (string camoufoxText, SemanticTone camoufoxTone) = DescribeCamoufox(runtime.Camoufox);
+            RuntimeEngines.Add(new RuntimeEngineViewModel(
+                CamoufoxEngineId, "Camoufox", Tr.CamoufoxDescription, "globe", camoufoxText, camoufoxTone));
+            (string fpgenText, SemanticTone fpgenTone) = DescribeFpgen(runtime.FpgenModel);
+            RuntimeEngines.Add(new RuntimeEngineViewModel(
+                FpgenEngineId, Tr.FpgenName, Tr.FpgenDescription, "scan", fpgenText, fpgenTone));
         }
 
-        List<string> parts = [];
-        if (runtime.Spidermonkey is RuntimeSpidermonkeyDto sm)
-        {
-            string smState;
-            if (!sm.Available)
-            {
-                smState = Tr.SpiderMonkeyNotBuilt;
-            }
-            else if (string.Equals(sm.State, "ready", StringComparison.OrdinalIgnoreCase) || !sm.SetupNeeded)
-            {
-                smState = Tr.SpiderMonkeyReady;
-            }
-            else
-            {
-                smState = sm.SetupNeeded ? Tr.SpiderMonkeyNeedsFpgen : sm.State;
-            }
-
-            parts.Add(Tr.WithDetail("SpiderMonkey", smState));
-        }
-
-        string camSource = runtime.Camoufox?.Source ?? string.Empty;
-        if (runtime.Camoufox is RuntimeCamoufoxDto cam)
-        {
-            string pinned = !string.IsNullOrWhiteSpace(cam.Pinned) ? $" ({cam.Pinned})" : string.Empty;
-            string camLabel;
-            if (string.Equals(camSource, "bundle", StringComparison.OrdinalIgnoreCase))
-            {
-                camLabel = Tr.RuntimeBundled + pinned;
-            }
-            else if (string.Equals(camSource, "setup", StringComparison.OrdinalIgnoreCase))
-            {
-                camLabel = cam.SetupNeeded ? Tr.RuntimeSetupNeedsUpdate : Tr.RuntimeSetupInstalled + pinned;
-            }
-            else if (string.Equals(camSource, "browser_executable", StringComparison.OrdinalIgnoreCase)
-                     || string.Equals(camSource, "custom", StringComparison.OrdinalIgnoreCase))
-            {
-                camLabel = string.Equals(cam.State, "installed", StringComparison.OrdinalIgnoreCase)
-                    ? Tr.RuntimeCustomPath + pinned
-                    : Tr.RuntimeCustomPathMissing;
-            }
-            else if (string.Equals(cam.State, "unpinned", StringComparison.OrdinalIgnoreCase))
-            {
-                camLabel = Tr.RuntimeUnpinned;
-            }
-            else if (string.IsNullOrWhiteSpace(camSource))
-            {
-                camLabel = cam.SetupNeeded ? Tr.RuntimeNotInstalledNeedsSetup : Tr.RuntimeNotInstalled;
-            }
-            else
-            {
-                camLabel = $"{camSource}{pinned}";
-            }
-
-            parts.Add(Tr.WithDetail("Camoufox", camLabel));
-        }
-
-        if (runtime.FpgenModel is RuntimeFpgenDto fpgen)
-        {
-            string tag = !string.IsNullOrWhiteSpace(fpgen.Tag) ? $" ({fpgen.Tag})" : string.Empty;
-            string fpgenLabel;
-            if (string.Equals(fpgen.Source, "embedded", StringComparison.OrdinalIgnoreCase))
-            {
-                fpgenLabel = Tr.RuntimeEmbedded + tag;
-            }
-            else if (string.Equals(fpgen.Source, "setup", StringComparison.OrdinalIgnoreCase))
-            {
-                fpgenLabel = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
-                    ? Tr.RuntimeSetupInstalled + tag
-                    : Tr.RuntimeSetupNotInstalled;
-            }
-            else
-            {
-                fpgenLabel = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase)
-                             && !string.IsNullOrWhiteSpace(fpgen.Source)
-                    ? $"{fpgen.Source}{tag}"
-                    : Tr.RuntimeNotInstalled;
-            }
-
-            parts.Add(Tr.WithDetail("fpgen", fpgenLabel));
-        }
-
-        RuntimeSourcesText = parts.Count > 0 ? string.Join(" · ", parts) : "—";
-
-        if (string.Equals(camSource, "bundle", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(runtime?.Camoufox?.Source, "bundle", StringComparison.OrdinalIgnoreCase))
         {
             IsCamoufoxBundled = true;
             MaintainCamoufoxButtonText = Tr.VerifyBundledCamoufox;
-            BundledRuntimeNoteText = Tr.BundledRuntimeNote;
+            CamoufoxMaintenanceDescription = Tr.BundledRuntimeNote;
         }
         else
         {
             IsCamoufoxBundled = false;
             MaintainCamoufoxButtonText = Tr.MaintainCamoufox;
-            BundledRuntimeNoteText = string.Empty;
+            CamoufoxMaintenanceDescription = Tr.CamoufoxMaintenanceDescription;
         }
     }
+
+    // The engine states follow the WebUI diagnostics page.
+    private static (string Text, SemanticTone Tone) DescribeSpiderMonkey(RuntimeSpidermonkeyDto? sm)
+    {
+        if (sm is null)
+        {
+            return (Tr.EngineNotReported, SemanticTone.Neutral);
+        }
+
+        if (!sm.Available)
+        {
+            return (Tr.SpiderMonkeyNotBuilt, SemanticTone.Neutral);
+        }
+
+        if (string.Equals(sm.State, "ready", StringComparison.OrdinalIgnoreCase))
+        {
+            return (Tr.SpiderMonkeyReady, SemanticTone.Success);
+        }
+
+        string text = sm.SetupNeeded ? Tr.SpiderMonkeyNeedsFpgen
+            : string.IsNullOrWhiteSpace(sm.State) ? Tr.EngineNotReported
+            : sm.State;
+        return (text, SemanticTone.Caution);
+    }
+
+    private static (string Text, SemanticTone Tone) DescribeCamoufox(RuntimeCamoufoxDto? cam)
+    {
+        if (cam is null)
+        {
+            return (Tr.EngineNotReported, SemanticTone.Neutral);
+        }
+
+        string source = cam.Source ?? string.Empty;
+        bool installed = string.Equals(cam.State, "installed", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(source, "bundle", StringComparison.OrdinalIgnoreCase))
+        {
+            return (WithVersion(Tr.RuntimeBundled, cam.Pinned), SemanticTone.Success);
+        }
+
+        if (string.Equals(source, "setup", StringComparison.OrdinalIgnoreCase))
+        {
+            return cam.SetupNeeded
+                ? (Tr.RuntimeSetupNeedsUpdate, SemanticTone.Caution)
+                : (WithVersion(Tr.RuntimeSetupInstalled, cam.Pinned), SemanticTone.Success);
+        }
+
+        if (string.Equals(source, "browser_executable", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(source, "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            return installed
+                ? (WithVersion(Tr.RuntimeCustomPath, cam.Pinned), SemanticTone.Success)
+                : (Tr.RuntimeCustomPathMissing, SemanticTone.Caution);
+        }
+
+        if (string.Equals(cam.State, "unpinned", StringComparison.OrdinalIgnoreCase))
+        {
+            return (Tr.RuntimeUnpinned, SemanticTone.Neutral);
+        }
+
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return (cam.SetupNeeded ? Tr.RuntimeNotInstalledNeedsSetup : Tr.RuntimeNotInstalled, SemanticTone.Caution);
+        }
+
+        return (WithVersion(source, cam.Pinned), installed ? SemanticTone.Success : SemanticTone.Neutral);
+    }
+
+    private static (string Text, SemanticTone Tone) DescribeFpgen(RuntimeFpgenDto? fpgen)
+    {
+        if (fpgen is null)
+        {
+            return (Tr.EngineNotReported, SemanticTone.Neutral);
+        }
+
+        bool installed = string.Equals(fpgen.State, "installed", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(fpgen.Source, "embedded", StringComparison.OrdinalIgnoreCase))
+        {
+            return (WithVersion(Tr.RuntimeEmbedded, fpgen.Tag), SemanticTone.Success);
+        }
+
+        if (string.Equals(fpgen.Source, "setup", StringComparison.OrdinalIgnoreCase))
+        {
+            return installed
+                ? (WithVersion(Tr.RuntimeSetupInstalled, fpgen.Tag), SemanticTone.Success)
+                : (Tr.RuntimeNotInstalledNeedsSetup, SemanticTone.Caution);
+        }
+
+        return installed && !string.IsNullOrWhiteSpace(fpgen.Source)
+            ? (WithVersion(fpgen.Source, fpgen.Tag), SemanticTone.Success)
+            : (Tr.RuntimeNotInstalled, SemanticTone.Caution);
+    }
+
+    private static string WithVersion(string label, string? version) =>
+        string.IsNullOrWhiteSpace(version) ? label : $"{label} · {version}";
 
     /// <summary>
     /// ACP-exclusive: Safely recycles idle (or forced) browser/engine resources to reclaim memory.
@@ -271,7 +345,12 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         }
 
         JsonElement result = await host.DoctorAsync().ConfigureAwait(false);
-        Context.Dispatcher.Post(() => DoctorSummaryText = result.GetRawText());
+        string text = LogsViewModel.IndentJson(result.GetRawText());
+        Context.Dispatcher.Post(() =>
+        {
+            DoctorSummaryText = text;
+            IsDoctorExpanded = true;
+        });
     }, Tr.DoctorDone);
 
     [RelayCommand]
@@ -282,10 +361,23 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
             throw new PlatformNotSupportedException(Tr.CamoufoxMaintenanceUnsupported);
         }
 
-        Context.Dispatcher.Post(() => MaintenanceLogLines.Clear());
-        await host.RunSetupAsync(
-            "camoufox",
-            line => Context.Dispatcher.Post(() => MaintenanceLogLines.Add(GatewayFormatters.StripAnsi(line))))
-            .ConfigureAwait(false);
+        // The log opens while the maintenance runs, so its progress is visible.
+        Context.Dispatcher.Post(() =>
+        {
+            MaintenanceLogLines.Clear();
+            IsMaintaining = true;
+            IsMaintenanceLogExpanded = true;
+        });
+        try
+        {
+            await host.RunSetupAsync(
+                "camoufox",
+                line => Context.Dispatcher.Post(() => MaintenanceLogLines.Add(GatewayFormatters.StripAnsi(line))))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Context.Dispatcher.Post(() => IsMaintaining = false);
+        }
     }, Tr.CamoufoxMaintenanceDone);
 }
