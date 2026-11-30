@@ -32,6 +32,9 @@ public sealed class UiAppContext
     public required IUiDispatcher Dispatcher { get; init; }
     public IGatewayProcessHost? LocalGatewayHost { get; init; }
 
+    /// <summary>Clock for polling and timeouts; tests substitute a manual one.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
+
     public AcpSessionClient? ActiveSession => Workspace.GetActiveGateway()?.Session;
     public GatewayWorkspaceEntry? ActiveGateway => Workspace.GetActiveGateway();
 }

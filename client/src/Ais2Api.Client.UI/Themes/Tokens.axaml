@@ -43,6 +43,8 @@
         <SolidColorBrush x:Key="Ais.SubtleTertiaryBrush" Color="#06000000" />
         <SolidColorBrush x:Key="Ais.AcrylicBrush" Color="#EBFCFCFC" />
         <SolidColorBrush x:Key="Ais.AcrylicBaseBrush" Color="#E6F3F3F3" />
+        <!-- Opaque acrylic tint for surfaces over page content: there is no in-app backdrop blur. -->
+        <SolidColorBrush x:Key="Ais.AcrylicFallbackBrush" Color="#FFFCFCFC" />
         <SolidColorBrush x:Key="Ais.SmokeBrush" Color="#4C000000" />
         <SolidColorBrush x:Key="Ais.SuccessBrush" Color="#FF0F7B0F" />
         <SolidColorBrush x:Key="Ais.SuccessBackgroundBrush" Color="#FFDFF6DD" />
@@ -54,6 +56,12 @@
         <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
         <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#72000000" />
         <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#80F6F6F6" />
+
+        <!-- Dialog surfaces and elevation (WebUI FDialog; shadow-flyout and shadow-dialog tokens). -->
+        <SolidColorBrush x:Key="Ais.DialogBodyBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.DialogFooterBrush" Color="#FFF3F3F3" />
+        <BoxShadows x:Key="Ais.ShadowFlyout">0 8 16 0 #24000000</BoxShadows>
+        <BoxShadows x:Key="Ais.ShadowDialog">0 32 64 0 #30000000, 0 2 21 0 #26000000</BoxShadows>
 
         <!-- Accent: SystemAccentColor and Ais.AccentTextColor are written per theme by AccentResources. -->
         <SolidColorBrush x:Key="Ais.AccentBrush" Color="{DynamicResource SystemAccentColor}" />
@@ -405,6 +413,10 @@
         <StaticResource x:Key="ToolTipBackground" ResourceKey="Ais.SolidTertiaryBrush" />
         <StaticResource x:Key="ToolTipBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
         <StaticResource x:Key="ToolTipForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <!-- Caption buttons drawn over the extended title bar (Windows): WinUI subtle fills. -->
+        <StaticResource x:Key="CaptionButtonBackground" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="CaptionButtonBorderBrush" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="CaptionButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
     </ResourceDictionary>
 
     <ResourceDictionary x:Key="Dark">
@@ -440,6 +452,8 @@
         <SolidColorBrush x:Key="Ais.SubtleTertiaryBrush" Color="#0BFFFFFF" />
         <SolidColorBrush x:Key="Ais.AcrylicBrush" Color="#F22C2C2C" />
         <SolidColorBrush x:Key="Ais.AcrylicBaseBrush" Color="#E6202020" />
+        <!-- Opaque acrylic tint for surfaces over page content: there is no in-app backdrop blur. -->
+        <SolidColorBrush x:Key="Ais.AcrylicFallbackBrush" Color="#FF2C2C2C" />
         <SolidColorBrush x:Key="Ais.SmokeBrush" Color="#4C000000" />
         <SolidColorBrush x:Key="Ais.SuccessBrush" Color="#FF6CCB5F" />
         <SolidColorBrush x:Key="Ais.SuccessBackgroundBrush" Color="#FF393D1B" />
@@ -451,6 +465,12 @@
         <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
         <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#8BFFFFFF" />
         <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#08FFFFFF" />
+
+        <!-- Dialog surfaces and elevation (WebUI FDialog; shadow-flyout and shadow-dialog tokens). -->
+        <SolidColorBrush x:Key="Ais.DialogBodyBrush" Color="#FF2B2B2B" />
+        <SolidColorBrush x:Key="Ais.DialogFooterBrush" Color="#FF202020" />
+        <BoxShadows x:Key="Ais.ShadowFlyout">0 8 16 0 #42000000</BoxShadows>
+        <BoxShadows x:Key="Ais.ShadowDialog">0 32 64 0 #5E000000, 0 2 21 0 #5E000000</BoxShadows>
 
         <!-- Accent: SystemAccentColor and Ais.AccentTextColor are written per theme by AccentResources. -->
         <SolidColorBrush x:Key="Ais.AccentBrush" Color="{DynamicResource SystemAccentColor}" />
@@ -802,6 +822,10 @@
         <StaticResource x:Key="ToolTipBackground" ResourceKey="Ais.SolidTertiaryBrush" />
         <StaticResource x:Key="ToolTipBorderBrush" ResourceKey="Ais.SurfaceStrokeBrush" />
         <StaticResource x:Key="ToolTipForeground" ResourceKey="Ais.TextPrimaryBrush" />
+        <!-- Caption buttons drawn over the extended title bar (Windows): WinUI subtle fills. -->
+        <StaticResource x:Key="CaptionButtonBackground" ResourceKey="Ais.SubtleSecondaryBrush" />
+        <StaticResource x:Key="CaptionButtonBorderBrush" ResourceKey="Ais.SubtleTertiaryBrush" />
+        <StaticResource x:Key="CaptionButtonForeground" ResourceKey="Ais.TextPrimaryBrush" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 

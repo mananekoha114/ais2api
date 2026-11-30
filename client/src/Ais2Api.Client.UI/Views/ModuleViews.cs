@@ -62,3 +62,8 @@ public partial class SettingsView : UserControl
 {
     public SettingsView() => InitializeComponent();
 }
+
+public partial class MoreView : UserControl
+{
+    public MoreView() => InitializeComponent();
+}

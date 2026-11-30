@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.Themes;
 using Ais2Api.Client.UI.ViewModels;
 using Ais2Api.Client.UI.Views;
@@ -26,6 +27,8 @@ public partial class Ais2ApiApp : Application
 
     public override void Initialize()
     {
+        // Styles animate RenderTransform (toasts, dialogs, the navigation indicator, page entrance).
+        TransformInterpolator.Register();
         AvaloniaXamlLoader.Load(this);
 
         // Accent colors are computed from a palette, so they are written here instead of in Tokens.axaml.
@@ -43,15 +46,7 @@ public partial class Ais2ApiApp : Application
                 case IClassicDesktopStyleApplicationLifetime desktop:
                 {
                     MainShellViewModel shellVm = factory();
-                    var window = new Window
-                    {
-                        Title = "ais2api",
-                        Width = 1180,
-                        Height = 760,
-                        MinWidth = 420,
-                        MinHeight = 520,
-                        Content = new MainShellView { DataContext = shellVm },
-                    };
+                    var window = new MainWindow(shellVm);
                     ConfigureDesktopWindow?.Invoke(window, shellVm);
                     desktop.MainWindow = window;
                     break;

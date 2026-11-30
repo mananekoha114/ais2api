@@ -8,7 +8,6 @@ using Ais2Api.Client.UI.Themes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
@@ -29,6 +28,9 @@ public enum NavigationModule
     Diagnostics,
     Settings,
     ChangePassword,
+
+    /// <summary>Narrow layout page listing the pages without a bottom tab.</summary>
+    More,
 }
 
 public enum NotificationSeverity
@@ -60,19 +62,36 @@ public enum ClientAccent
 public sealed record NotificationMessage(
     NotificationSeverity Severity,
     string Title,
-    string Detail);
+    string Detail)
+{
+    /// <summary>Identifies the message among equal ones; assigned by the notification service.</summary>
+    public long Id { get; init; }
+
+    /// <summary>Info and success messages close by themselves; warnings and errors wait for the user.</summary>
+    public bool AutoDismiss => Severity is NotificationSeverity.Info or NotificationSeverity.Success;
+}
 
 public interface IUiDispatcher
 {
     void Post(Action action);
 }
 
+/// <summary>
+/// In-app notifications shown as a stack of InfoBars. Several can be open at once; the shell
+/// mirrors <see cref="Active"/> whenever <see cref="Changed"/> fires, which may be on any thread.
+/// </summary>
 public interface INotificationService
 {
-    NotificationMessage? Current { get; }
-    event Action<NotificationMessage?>? Changed;
-    void Notify(NotificationSeverity severity, string title, string detail = "");
-    void Dismiss();
+    /// <summary>Open messages, oldest first.</summary>
+    IReadOnlyList<NotificationMessage> Active { get; }
+
+    event Action? Changed;
+
+    NotificationMessage Notify(NotificationSeverity severity, string title, string detail = "");
+
+    void Dismiss(NotificationMessage message);
+
+    void DismissAll();
 }
 
 public interface IThemeService
@@ -94,8 +113,44 @@ public interface IThemeService
     void ApplyBackdrop(bool enabled);
 }
 
+/// <summary>The button that closed a dialog. <see cref="None"/> covers the close button and Esc.</summary>
+public enum DialogButton
+{
+    None,
+    Primary,
+    Secondary,
+}
+
+/// <summary>A text field shown under the dialog message.</summary>
+public sealed record DialogPrompt(string Placeholder = "", bool IsSecret = false, string InitialText = "");
+
+/// <summary>
+/// A ContentDialog request: title, message and up to three buttons. The close button (Esc) is
+/// omitted when <see cref="CloseText"/> is null, as for information dialogs.
+/// </summary>
+public sealed record DialogRequest(string Title, string Message)
+{
+    public string PrimaryText { get; init; } = "确定";
+
+    public string? SecondaryText { get; init; }
+
+    public string? CloseText { get; init; } = "取消";
+
+    /// <summary>Styles the primary button as destructive (WebUI .btn.danger).</summary>
+    public bool IsDanger { get; init; }
+
+    public DialogPrompt? Prompt { get; init; }
+}
+
+public sealed record DialogResult(DialogButton Button, string? InputText = null)
+{
+    public static DialogResult None { get; } = new(DialogButton.None);
+}
+
 public interface IDialogService
 {
+    Task<DialogResult> ShowAsync(DialogRequest request);
+
     Task<bool> ConfirmAsync(
         string title,
         string message,
@@ -112,26 +167,10 @@ public interface IDialogService
     Task ShowInfoAsync(string title, string message);
 }
 
-/// <summary>
-/// Reflection-free in-shell modal dialog host used when no desktop <see cref="Window"/>
-/// is available (such as Android <see cref="ISingleViewApplicationLifetime"/>).
-/// </summary>
+/// <summary>Shows dialogs as an overlay inside the shell, on every platform.</summary>
 public interface IShellModalHost
 {
-    Task<bool> ConfirmAsync(
-        string title,
-        string message,
-        string confirmText = "确认",
-        string cancelText = "取消");
-
-    Task<string?> PromptAsync(
-        string title,
-        string message,
-        string placeholder = "",
-        bool isSecret = false,
-        string confirmText = "确定");
-
-    Task ShowInfoAsync(string title, string message);
+    Task<DialogResult> ShowDialogAsync(DialogRequest request);
 }
 
 public interface IFileTransferService
@@ -154,21 +193,128 @@ public interface IFileTransferService
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Keeps up to <see cref="MaxActive"/> messages (the WebUI toast stack). Info and success messages
+/// close after <see cref="AutoDismissDelay"/>; repeating an open message moves it to the end and
+/// restarts its timer instead of stacking a copy.
+/// </summary>
 public sealed class InlineNotificationService : INotificationService
 {
-    public NotificationMessage? Current { get; private set; }
-    public event Action<NotificationMessage?>? Changed;
+    public const int MaxActive = 4;
 
-    public void Notify(NotificationSeverity severity, string title, string detail = "")
+    public static readonly TimeSpan AutoDismissDelay = TimeSpan.FromSeconds(5);
+
+    private readonly TimeProvider _time;
+    private readonly Lock _gate = new();
+    private readonly List<Entry> _entries = [];
+    private long _nextId;
+
+    public InlineNotificationService(TimeProvider? timeProvider = null) => _time = timeProvider ?? TimeProvider.System;
+
+    public IReadOnlyList<NotificationMessage> Active
     {
-        Current = new NotificationMessage(severity, title, detail);
-        Changed?.Invoke(Current);
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _entries.Select(static e => e.Message)];
+            }
+        }
     }
 
-    public void Dismiss()
+    public event Action? Changed;
+
+    public NotificationMessage Notify(NotificationSeverity severity, string title, string detail = "")
     {
-        Current = null;
-        Changed?.Invoke(null);
+        var message = new NotificationMessage(severity, title, detail ?? string.Empty) { Id = Interlocked.Increment(ref _nextId) };
+        var entry = new Entry(message);
+        List<Entry> removed = [];
+        lock (_gate)
+        {
+            int duplicate = _entries.FindIndex(e => e.Message with { Id = message.Id } == message);
+            if (duplicate >= 0)
+            {
+                removed.Add(_entries[duplicate]);
+                _entries.RemoveAt(duplicate);
+            }
+
+            _entries.Add(entry);
+            while (_entries.Count > MaxActive)
+            {
+                removed.Add(_entries[0]);
+                _entries.RemoveAt(0);
+            }
+
+            if (message.AutoDismiss)
+            {
+                entry.Timer = _time.CreateTimer(
+                    static state => ((DismissState)state!).Run(),
+                    new DismissState(this, message),
+                    AutoDismissDelay,
+                    Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        foreach (Entry old in removed)
+        {
+            old.Timer?.Dispose();
+        }
+
+        Changed?.Invoke();
+        return message;
+    }
+
+    public void Dismiss(NotificationMessage message)
+    {
+        Entry? removed;
+        lock (_gate)
+        {
+            int index = _entries.FindIndex(e => e.Message.Id == message.Id);
+            if (index < 0)
+            {
+                return;
+            }
+
+            removed = _entries[index];
+            _entries.RemoveAt(index);
+        }
+
+        removed.Timer?.Dispose();
+        Changed?.Invoke();
+    }
+
+    public void DismissAll()
+    {
+        Entry[] removed;
+        lock (_gate)
+        {
+            if (_entries.Count == 0)
+            {
+                return;
+            }
+
+            removed = [.. _entries];
+            _entries.Clear();
+        }
+
+        foreach (Entry entry in removed)
+        {
+            entry.Timer?.Dispose();
+        }
+
+        Changed?.Invoke();
+    }
+
+    private sealed class Entry(NotificationMessage message)
+    {
+        public NotificationMessage Message { get; } = message;
+
+        public ITimer? Timer { get; set; }
+    }
+
+    private sealed record DismissState(InlineNotificationService Owner, NotificationMessage Message)
+    {
+        public void Run() => Owner.Dismiss(Message);
     }
 }
 
@@ -310,21 +456,25 @@ public sealed class InMemoryThemeService : IThemeService
     }
 }
 
+/// <summary>
+/// Routes every dialog to the shell overlay (<see cref="IShellModalHost"/>), on desktop and mobile
+/// alike. Without a shell, dialogs resolve as dismissed.
+/// </summary>
 public sealed class AvaloniaDialogService : IDialogService
 {
-    private readonly Func<Window?> _ownerWindowProvider;
     private readonly Func<IShellModalHost?>? _modalHostProvider;
     private IShellModalHost? _attachedModalHost;
 
-    public AvaloniaDialogService(
-        Func<Window?>? ownerWindowProvider = null,
-        Func<IShellModalHost?>? modalHostProvider = null)
-    {
-        _ownerWindowProvider = ownerWindowProvider ?? ResolveMainWindow;
+    public AvaloniaDialogService(Func<IShellModalHost?>? modalHostProvider = null) =>
         _modalHostProvider = modalHostProvider;
-    }
 
     public void AttachModalHost(IShellModalHost? modalHost) => _attachedModalHost = modalHost;
+
+    public Task<DialogResult> ShowAsync(DialogRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return ResolveModalHost()?.ShowDialogAsync(request) ?? Task.FromResult(DialogResult.None);
+    }
 
     public async Task<bool> ConfirmAsync(
         string title,
@@ -332,24 +482,12 @@ public sealed class AvaloniaDialogService : IDialogService
         string confirmText = "确认",
         string cancelText = "取消")
     {
-        Window? owner = _ownerWindowProvider();
-        if (owner is null)
+        DialogResult result = await ShowAsync(new DialogRequest(title, message)
         {
-            IShellModalHost? modalHost = ResolveModalHost();
-            return modalHost is not null
-                && await modalHost.ConfirmAsync(title, message, confirmText, cancelText).ConfigureAwait(false);
-        }
-
-        bool confirmed = false;
-        var confirmBtn = new Button { Content = confirmText, MinWidth = 88 };
-        var cancelBtn = new Button { Content = cancelText, MinWidth = 88 };
-        var dialog = BuildStandardDialog(title, message, null, confirmBtn, cancelBtn);
-
-        confirmBtn.Click += (_, _) => { confirmed = true; dialog.Close(); };
-        cancelBtn.Click += (_, _) => { confirmed = false; dialog.Close(); };
-
-        await dialog.ShowDialog(owner).ConfigureAwait(true);
-        return confirmed;
+            PrimaryText = confirmText,
+            CloseText = cancelText,
+        }).ConfigureAwait(false);
+        return result.Button == DialogButton.Primary;
     }
 
     public async Task<string?> PromptAsync(
@@ -359,51 +497,16 @@ public sealed class AvaloniaDialogService : IDialogService
         bool isSecret = false,
         string confirmText = "确定")
     {
-        Window? owner = _ownerWindowProvider();
-        if (owner is null)
+        DialogResult result = await ShowAsync(new DialogRequest(title, message)
         {
-            IShellModalHost? modalHost = ResolveModalHost();
-            return modalHost is not null
-                ? await modalHost.PromptAsync(title, message, placeholder, isSecret, confirmText).ConfigureAwait(false)
-                : null;
-        }
-
-        string? result = null;
-        var input = new TextBox
-        {
-            PlaceholderText = placeholder,
-            PasswordChar = isSecret ? '●' : '\0',
-        };
-        var confirmBtn = new Button { Content = confirmText, MinWidth = 88 };
-        var cancelBtn = new Button { Content = "取消", MinWidth = 88 };
-        var dialog = BuildStandardDialog(title, message, input, confirmBtn, cancelBtn);
-
-        confirmBtn.Click += (_, _) => { result = input.Text ?? string.Empty; dialog.Close(); };
-        cancelBtn.Click += (_, _) => { result = null; dialog.Close(); };
-
-        await dialog.ShowDialog(owner).ConfigureAwait(true);
-        return result;
+            PrimaryText = confirmText,
+            Prompt = new DialogPrompt(placeholder, isSecret),
+        }).ConfigureAwait(false);
+        return result.Button == DialogButton.Primary ? result.InputText ?? string.Empty : null;
     }
 
-    public async Task ShowInfoAsync(string title, string message)
-    {
-        Window? owner = _ownerWindowProvider();
-        if (owner is null)
-        {
-            IShellModalHost? modalHost = ResolveModalHost();
-            if (modalHost is not null)
-            {
-                await modalHost.ShowInfoAsync(title, message).ConfigureAwait(false);
-            }
-
-            return;
-        }
-
-        var okBtn = new Button { Content = "关闭", MinWidth = 88 };
-        var dialog = BuildStandardDialog(title, message, null, okBtn, null);
-        okBtn.Click += (_, _) => dialog.Close();
-        await dialog.ShowDialog(owner).ConfigureAwait(true);
-    }
+    public Task ShowInfoAsync(string title, string message) =>
+        ShowAsync(new DialogRequest(title, message) { PrimaryText = "关闭", CloseText = null });
 
     private IShellModalHost? ResolveModalHost()
     {
@@ -417,59 +520,13 @@ public sealed class AvaloniaDialogService : IDialogService
             return _attachedModalHost;
         }
 
-        if (Application.Current?.ApplicationLifetime is ISingleViewApplicationLifetime singleView &&
-            singleView.MainView?.DataContext is IShellModalHost singleViewHost)
+        return Application.Current?.ApplicationLifetime switch
         {
-            return singleViewHost;
-        }
-
-        return null;
-    }
-
-    private static Window BuildStandardDialog(
-        string title,
-        string message,
-        Control? bodyInput,
-        Button primaryBtn,
-        Button? secondaryBtn)
-    {
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 8,
-        };
-        if (secondaryBtn is not null)
-        {
-            actions.Children.Add(secondaryBtn);
-        }
-
-        actions.Children.Add(primaryBtn);
-
-        var root = new StackPanel { Margin = new Thickness(20), Spacing = 12 };
-        root.Children.Add(new TextBlock { Text = message, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-        if (bodyInput is not null)
-        {
-            root.Children.Add(bodyInput);
-        }
-
-        root.Children.Add(actions);
-
-        return new Window
-        {
-            Title = title,
-            Width = 460,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false,
-            Content = root,
+            IClassicDesktopStyleApplicationLifetime { MainWindow.DataContext: IShellModalHost host } => host,
+            ISingleViewApplicationLifetime { MainView.DataContext: IShellModalHost host } => host,
+            _ => null,
         };
     }
-
-    private static Window? ResolveMainWindow() =>
-        Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
-            ? desktop.MainWindow
-            : null;
 }
 
 public sealed class AvaloniaFileTransferService : IFileTransferService

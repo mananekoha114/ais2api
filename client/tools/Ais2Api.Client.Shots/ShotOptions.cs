@@ -25,7 +25,7 @@ internal sealed class ShotOptions
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              workspace, dashboard, accounts, models, keys, usage, logs,
-                             config, diagnostics, settings, password
+                             config, diagnostics, settings, password, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -35,6 +35,9 @@ internal sealed class ShotOptions
           --icon-sheet       Render every icon resource to icons-<theme>.png instead of pages.
           --gallery          Render every custom control to gallery-<theme>-<size>.png instead
                              of pages (default sizes: 1100x1700,412x3000).
+          --overlays         Also capture each page with sample InfoBars open (<page>-toasts-...),
+                             with a sample dialog (<page>-dialog-...) and, at compact widths,
+                             with the navigation pane open (<page>-pane-...).
           -h, --help         Show this help.
 
         Files are named <page>-<theme>-<width>x<height>.png, with the accent added after the
@@ -55,6 +58,7 @@ internal sealed class ShotOptions
         new("diagnostics", NavigationModule.Diagnostics),
         new("settings", NavigationModule.Settings),
         new("password", NavigationModule.ChangePassword),
+        new("more", NavigationModule.More),
     ];
 
     public static IReadOnlyList<string> AllThemes { get; } = ["light", "dark"];
@@ -71,6 +75,7 @@ internal sealed class ShotOptions
     public ClientAccent Accent { get; private init; } = ClientAccent.Blue;
     public bool IconSheet { get; private init; }
     public bool Gallery { get; private init; }
+    public bool Overlays { get; private init; }
     public bool ShowHelp { get; private init; }
 
     /// <summary>Output file name for one capture.</summary>
@@ -90,6 +95,7 @@ internal sealed class ShotOptions
         ClientAccent accent = ClientAccent.Blue;
         bool iconSheet = false;
         bool gallery = false;
+        bool overlays = false;
 
         for (int i = 0; i < args.Count; i++)
         {
@@ -128,6 +134,9 @@ internal sealed class ShotOptions
                 case "--gallery":
                     gallery = true;
                     break;
+                case "--overlays":
+                    overlays = true;
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{arg}'.");
             }
@@ -148,6 +157,7 @@ internal sealed class ShotOptions
             Accent = accent,
             IconSheet = iconSheet,
             Gallery = gallery,
+            Overlays = overlays,
         };
     }
 

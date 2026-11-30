@@ -4,7 +4,7 @@
              x:Class="Ais2Api.Client.UI.Views.KeysView"
              x:DataType="vm:KeysViewModel">
   <ScrollViewer>
-    <StackPanel Spacing="14">
+    <StackPanel Classes="page" Spacing="14">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
           <Button Content="刷新" Command="{Binding RefreshCommand}" />

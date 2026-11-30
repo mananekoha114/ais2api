@@ -5,9 +5,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections.ObjectModel;
+using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
+using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
 using Avalonia;
@@ -16,30 +19,100 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
-public sealed record NavigationItemViewModel(NavigationModule Module, string Label, bool IsPrimaryMobileTab);
-
-public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpConnectionState State)
+/// <summary>
+/// The three adaptive layouts of the WinUI NavigationView, as in the WebUI AppShell.
+/// </summary>
+public enum ShellLayoutMode
 {
-    public string DisplayLabel => State == AcpConnectionState.Connected ? $"{Name} (已连接)" : Name;
+    /// <summary>At least 1008px: inline 280px pane that the user can collapse to the icon rail.</summary>
+    Expanded,
+
+    /// <summary>641–1007px: 48px icon rail that opens over the content.</summary>
+    Compact,
+
+    /// <summary>At most 640px: no pane; bottom tabs and a "More" page.</summary>
+    Minimal,
+}
+
+/// <summary>A page entry of the navigation pane, the bottom tabs or the More page.</summary>
+public sealed partial class NavigationItemViewModel : ObservableObject
+{
+    public NavigationItemViewModel(NavigationModule module, string label, string icon, string? shortLabel = null)
+    {
+        Module = module;
+        Label = label;
+        Icon = icon;
+        ShortLabel = shortLabel ?? label;
+    }
+
+    public NavigationModule Module { get; }
+
+    public string Label { get; }
+
+    /// <summary>Label for the narrow bottom tabs.</summary>
+    public string ShortLabel { get; }
+
+    /// <summary>Icon name from Icons.axaml; the filled style marks the selected page.</summary>
+    public string Icon { get; }
+
+    [ObservableProperty]
+    private bool _isSelected;
+}
+
+public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpConnectionState State, bool IsActive)
+{
+    public SemanticTone Tone => State switch
+    {
+        AcpConnectionState.Connected => SemanticTone.Success,
+        AcpConnectionState.Reconnecting => SemanticTone.Caution,
+        _ => SemanticTone.Neutral,
+    };
+
+    public string StateText => State switch
+    {
+        AcpConnectionState.Connected => "已连接",
+        AcpConnectionState.Connecting or AcpConnectionState.Handshaking => "连接中",
+        AcpConnectionState.Reconnecting => "正在重连",
+        _ => "未连接",
+    };
 }
 
 /// <summary>
-/// Root responsive shell ViewModel managing desktop (&gt;= 720px SplitView) vs narrow/mobile
-/// (&lt; 720px bottom navigation + SafeArea/InputPane avoidance), reflection-free in-shell modal dialogs,
-/// multi-gateway switching, forced password change interception, local service quick bar, notifications,
-/// and ACP push event fan-out.
+/// Root shell: adaptive navigation (<see cref="ShellLayoutMode"/>), the title bar gateway switcher
+/// and health pill, the InfoBar stack, the in-shell ContentDialog used on every platform, forced
+/// password change, local service control and ACP push event fan-out.
 /// </summary>
 public sealed partial class MainShellViewModel : ObservableObject, IShellModalHost, IAsyncDisposable
 {
-    public const double NarrowWidthBreakpoint = 720.0;
+    /// <summary>Narrowest viewport for <see cref="ShellLayoutMode.Expanded"/> (WebUI: min-width 1008px).</summary>
+    public const double ExpandedMinWidth = 1008.0;
 
-    private readonly record struct ModalCompletion(bool Confirmed, string InputText);
+    /// <summary>Widest viewport for <see cref="ShellLayoutMode.Minimal"/> (WebUI: max-width 640px).</summary>
+    public const double MinimalMaxWidth = 640.0;
+
+    public const double ExpandedPaneWidth = 280.0;
+
+    public const double CompactPaneWidth = 48.0;
+
+    /// <summary>Fallback status refresh; pushed events update the health pill in between.</summary>
+    public static readonly TimeSpan HealthPollInterval = TimeSpan.FromSeconds(15);
+
+    private readonly record struct ModalCompletion(DialogButton Button, string InputText);
 
     private readonly UiAppContext _context;
     private readonly SemaphoreSlim _modalGate = new(1, 1);
+    private readonly Lock _healthGate = new();
+    private readonly ITimer _healthTimer;
     private TaskCompletionSource<ModalCompletion>? _activeModalTcs;
     private IDisposable? _activeEventSubscription;
     private AcpSessionClient? _boundSession;
+    private bool _healthRefreshRunning;
+    private bool _healthRefreshPending;
+    private AcpSessionClient? _statusSession;
+    private StatusDto? _lastStatus;
+    private string? _lastStatusError;
+    private AcpSessionClient? _addressSession;
+    private string? _localAddress;
 
     public MainShellViewModel(UiAppContext context)
     {
@@ -56,33 +129,35 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         Config = new ConfigViewModel(context);
         Diagnostics = new DiagnosticsViewModel(context);
         Settings = new SettingsViewModel(context);
+        More = new MoreViewModel(context, this);
 
-        NavigationItems =
-        [
-            new(NavigationModule.WorkspaceConnect, "工作区", false),
-            new(NavigationModule.DashboardQueue, "概览", true),
-            new(NavigationModule.Accounts, "账号池", true),
-            new(NavigationModule.Models, "模型", false),
-            new(NavigationModule.Keys, "密钥", false),
-            new(NavigationModule.Stats, "用量", true),
-            new(NavigationModule.Logs, "日志", true),
-            new(NavigationModule.Config, "配置", false),
-            new(NavigationModule.Diagnostics, "诊断", false),
-            new(NavigationModule.Settings, "设置", true),
-        ];
+        var dashboard = new NavigationItemViewModel(NavigationModule.DashboardQueue, "概览", "home");
+        var accounts = new NavigationItemViewModel(NavigationModule.Accounts, "账号", "people");
+        var models = new NavigationItemViewModel(NavigationModule.Models, "模型", "cube");
+        var keys = new NavigationItemViewModel(NavigationModule.Keys, "API 密钥", "key_multiple", "密钥");
+        var stats = new NavigationItemViewModel(NavigationModule.Stats, "用量统计", "data_bar_vertical", "用量");
+        var logs = new NavigationItemViewModel(NavigationModule.Logs, "日志", "document_text");
+        var config = new NavigationItemViewModel(NavigationModule.Config, "服务配置", "options", "配置");
+        var diagnostics = new NavigationItemViewModel(NavigationModule.Diagnostics, "诊断", "stethoscope");
+        var workspace = new NavigationItemViewModel(NavigationModule.WorkspaceConnect, "工作区", "server");
+        var settings = new NavigationItemViewModel(NavigationModule.Settings, "设置", "settings");
+        MoreItem = new NavigationItemViewModel(NavigationModule.More, "更多", "more_horizontal");
 
-        MobilePrimaryItems = NavigationItems.Where(static n => n.IsPrimaryMobileTab).ToList();
+        PrimaryItems = [dashboard, accounts, models, keys, stats, logs, config, diagnostics];
+        FooterItems = [workspace, settings];
+        NavigationItems = [.. PrimaryItems, .. FooterItems];
+        BottomTabs = [dashboard, accounts, stats, logs, MoreItem];
+        MoreItems = [models, keys, config, diagnostics, settings, workspace];
 
-        SelectedNavItem = NavigationItems[0];
         CurrentPage = WorkspaceConnect;
 
         WorkspaceConnect.ConnectedAndReady += OnGatewayConnected;
         ChangePassword.PasswordChanged += OnPasswordChanged;
-        _context.Notifications.Changed += OnNotificationChanged;
-        _context.Workspace.GatewayAdded += _ => RefreshGatewaySwitcher();
-        _context.Workspace.GatewayRemoved += _ => RefreshGatewaySwitcher();
-        _context.Workspace.GatewayStateChanged += _ => RefreshGatewaySwitcher();
-        _context.Workspace.ActiveGatewayChanged += _ => RefreshGatewaySwitcher();
+        _context.Notifications.Changed += OnNotificationsChanged;
+        _context.Workspace.GatewayAdded += _ => OnWorkspaceChanged();
+        _context.Workspace.GatewayRemoved += _ => OnWorkspaceChanged();
+        _context.Workspace.GatewayStateChanged += _ => OnWorkspaceChanged();
+        _context.Workspace.ActiveGatewayChanged += _ => OnWorkspaceChanged();
 
         if (_context.LocalGatewayHost is not null)
         {
@@ -103,7 +178,14 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             avaloniaDialogs.AttachModalHost(this);
         }
 
-        RefreshGatewaySwitcher();
+        _healthTimer = _context.Time.CreateTimer(
+            static state => _ = ((MainShellViewModel)state!).RefreshHealthAsync(),
+            this,
+            HealthPollInterval,
+            HealthPollInterval);
+
+        OnWorkspaceChanged();
+        SyncNotifications();
     }
 
     public UiAppContext Context => _context;
@@ -119,12 +201,33 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     public ConfigViewModel Config { get; }
     public DiagnosticsViewModel Diagnostics { get; }
     public SettingsViewModel Settings { get; }
+    public MoreViewModel More { get; }
 
+    /// <summary>The eight pages at the top of the navigation pane.</summary>
+    public IReadOnlyList<NavigationItemViewModel> PrimaryItems { get; }
+
+    /// <summary>Workspace and settings, at the bottom of the navigation pane.</summary>
+    public IReadOnlyList<NavigationItemViewModel> FooterItems { get; }
+
+    /// <summary>Every page of the navigation pane: <see cref="PrimaryItems"/> then <see cref="FooterItems"/>.</summary>
     public IReadOnlyList<NavigationItemViewModel> NavigationItems { get; }
-    public IReadOnlyList<NavigationItemViewModel> MobilePrimaryItems { get; }
+
+    /// <summary>Overview, accounts, usage, logs and More, in the narrow layout.</summary>
+    public IReadOnlyList<NavigationItemViewModel> BottomTabs { get; }
+
+    /// <summary>Pages without a bottom tab, listed on the More page.</summary>
+    public IReadOnlyList<NavigationItemViewModel> MoreItems { get; }
+
+    public NavigationItemViewModel MoreItem { get; }
+
     public ObservableCollection<GatewaySwitcherItemViewModel> GatewayItems { get; } = [];
 
+    /// <summary>Open in-app notifications, oldest first, mirrored from <see cref="INotificationService.Active"/>.</summary>
+    public ObservableCollection<NotificationMessage> Notifications { get; } = [];
+
     public bool SupportsLocalGatewayHost => _context.LocalGatewayHost is { IsSupported: true } && _context.Workspace.SupportsLocalGateways;
+
+    // ---------- Layout ----------
 
     [ObservableProperty]
     private double _viewportWidth = 1200.0;
@@ -135,102 +238,103 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private double _inputPaneBottomInset;
 
+    /// <summary>In the expanded layout, the user folded the pane to the icon rail.</summary>
     [ObservableProperty]
-    private bool _isModalOpen;
+    private bool _isPaneCollapsed;
 
+    /// <summary>In the compact layout, the pane is open over the content.</summary>
     [ObservableProperty]
-    private string _modalTitle = string.Empty;
+    private bool _isPaneOverlayOpen;
 
-    [ObservableProperty]
-    private string _modalMessage = string.Empty;
+    public ShellLayoutMode LayoutMode => ResolveLayoutMode(ViewportWidth);
 
-    [ObservableProperty]
-    private bool _isModalPromptVisible;
+    public bool IsExpandedMode => LayoutMode == ShellLayoutMode.Expanded;
 
-    [ObservableProperty]
-    private string _modalPromptPlaceholder = string.Empty;
+    public bool IsCompactMode => LayoutMode == ShellLayoutMode.Compact;
 
-    [ObservableProperty]
-    private string _modalPromptText = string.Empty;
+    public bool IsMinimalMode => LayoutMode == ShellLayoutMode.Minimal;
 
-    [ObservableProperty]
-    private char _modalPasswordChar;
+    /// <summary>Whether the navigation pane (rail or full width) is shown at all.</summary>
+    public bool HasPane => !IsMinimalMode;
 
-    [ObservableProperty]
-    private string _modalConfirmText = "确定";
+    /// <summary>Whether the pane shows labels at its full width.</summary>
+    public bool IsPaneOpen => LayoutMode switch
+    {
+        ShellLayoutMode.Expanded => !IsPaneCollapsed,
+        ShellLayoutMode.Compact => IsPaneOverlayOpen,
+        _ => false,
+    };
 
-    [ObservableProperty]
-    private string _modalCancelText = "取消";
+    /// <summary>Drawn width of the pane, which overlaps the content while the compact overlay is open.</summary>
+    public double PaneWidth => IsMinimalMode ? 0.0 : IsPaneOpen ? ExpandedPaneWidth : CompactPaneWidth;
 
-    [ObservableProperty]
-    private bool _isModalCancelVisible = true;
+    /// <summary>Width the content leaves for the pane.</summary>
+    public double PaneReservedWidth => LayoutMode switch
+    {
+        ShellLayoutMode.Expanded => PaneWidth,
+        ShellLayoutMode.Compact => CompactPaneWidth,
+        _ => 0.0,
+    };
 
-    [ObservableProperty]
-    private ModuleViewModelBase _currentPage;
+    /// <summary>Bottom tabs show in the narrow layout, except while the soft keyboard is open.</summary>
+    public bool AreBottomTabsVisible => IsMinimalMode && InputPaneBottomInset <= 0.0;
 
-    [ObservableProperty]
-    private NavigationItemViewModel? _selectedNavItem;
-
-    [ObservableProperty]
-    private GatewaySwitcherItemViewModel? _selectedGateway;
-
-    [ObservableProperty]
-    private bool _isPasswordChangeLocked;
-
-    [ObservableProperty]
-    private bool _isLocalServiceRunning;
-
-    [ObservableProperty]
-    private string _localServiceStatusText = "本机服务：未启动";
-
-    [ObservableProperty]
-    private bool _hasNotification;
-
-    [ObservableProperty]
-    private string _notificationTitle = string.Empty;
-
-    [ObservableProperty]
-    private string _notificationDetail = string.Empty;
-
-    [ObservableProperty]
-    private NotificationSeverity _notificationSeverity = NotificationSeverity.Info;
-
-    public bool IsNarrowMode => ViewportWidth < NarrowWidthBreakpoint;
-    public bool IsDesktopMode => !IsNarrowMode;
     public Thickness EffectiveShellPadding => ComputeEffectiveShellPadding(SafeAreaPadding, InputPaneBottomInset);
 
-    partial void OnViewportWidthChanged(double value)
+    /// <summary>Shell padding; the bottom inset moves to the tab bar while it is shown.</summary>
+    public Thickness RootPadding
     {
-        OnPropertyChanged(nameof(IsNarrowMode));
-        OnPropertyChanged(nameof(IsDesktopMode));
-    }
-
-    partial void OnSafeAreaPaddingChanged(Thickness value) => OnPropertyChanged(nameof(EffectiveShellPadding));
-
-    partial void OnInputPaneBottomInsetChanged(double value) => OnPropertyChanged(nameof(EffectiveShellPadding));
-
-    partial void OnSelectedNavItemChanged(NavigationItemViewModel? value)
-    {
-        if (value is not null)
+        get
         {
-            _ = NavigateToAsync(value.Module);
+            Thickness effective = EffectiveShellPadding;
+            return new Thickness(effective.Left, effective.Top, effective.Right, AreBottomTabsVisible ? 0.0 : effective.Bottom);
         }
     }
 
-    partial void OnSelectedGatewayChanged(GatewaySwitcherItemViewModel? value)
-    {
-        if (value is null || string.Equals(value.Id, _context.Workspace.ActiveGatewayId, StringComparison.Ordinal))
-        {
-            return;
-        }
+    public Thickness BottomTabsPadding => new(0.0, 0.0, 0.0, ComputeEffectiveShellPadding(SafeAreaPadding, 0.0).Bottom);
 
-        _context.Workspace.SetActiveGateway(value.Id);
-        GatewayWorkspaceEntry? entry = _context.Workspace.GetGateway(value.Id);
-        if (entry?.Session is { State: AcpConnectionState.Connected } session)
+    public static ShellLayoutMode ResolveLayoutMode(double width) =>
+        width >= ExpandedMinWidth ? ShellLayoutMode.Expanded
+        : width > MinimalMaxWidth ? ShellLayoutMode.Compact
+        : ShellLayoutMode.Minimal;
+
+    partial void OnViewportWidthChanged(double oldValue, double newValue)
+    {
+        if (ResolveLayoutMode(oldValue) != ResolveLayoutMode(newValue))
         {
-            BindActiveSessionEvents(session);
-            _ = CurrentPage.ActivateAsync();
+            // An overlay opened in the compact layout must not survive a layout change.
+            IsPaneOverlayOpen = false;
+            OnPropertyChanged(nameof(LayoutMode));
+            OnPropertyChanged(nameof(IsExpandedMode));
+            OnPropertyChanged(nameof(IsCompactMode));
+            OnPropertyChanged(nameof(IsMinimalMode));
+            OnPropertyChanged(nameof(HasPane));
+            OnPaneLayoutChanged();
+            OnInsetsChanged();
         }
+    }
+
+    partial void OnIsPaneCollapsedChanged(bool value) => OnPaneLayoutChanged();
+
+    partial void OnIsPaneOverlayOpenChanged(bool value) => OnPaneLayoutChanged();
+
+    partial void OnSafeAreaPaddingChanged(Thickness value) => OnInsetsChanged();
+
+    partial void OnInputPaneBottomInsetChanged(double value) => OnInsetsChanged();
+
+    private void OnPaneLayoutChanged()
+    {
+        OnPropertyChanged(nameof(IsPaneOpen));
+        OnPropertyChanged(nameof(PaneWidth));
+        OnPropertyChanged(nameof(PaneReservedWidth));
+    }
+
+    private void OnInsetsChanged()
+    {
+        OnPropertyChanged(nameof(EffectiveShellPadding));
+        OnPropertyChanged(nameof(AreBottomTabsVisible));
+        OnPropertyChanged(nameof(RootPadding));
+        OnPropertyChanged(nameof(BottomTabsPadding));
     }
 
     public void UpdateViewportWidth(double width)
@@ -263,115 +367,38 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         return new Thickness(left, top, right, bottom);
     }
 
-    public async Task<bool> ConfirmAsync(
-        string title,
-        string message,
-        string confirmText = "确认",
-        string cancelText = "取消")
+    /// <summary>Title bar button: folds the expanded pane, or opens the compact overlay.</summary>
+    [RelayCommand]
+    public void TogglePane()
     {
-        ModalCompletion result = await ShowModalCoreAsync(
-            title,
-            message,
-            showPrompt: false,
-            placeholder: string.Empty,
-            isSecret: false,
-            confirmText: confirmText,
-            cancelText: cancelText,
-            showCancel: true).ConfigureAwait(false);
-        return result.Confirmed;
-    }
-
-    public async Task<string?> PromptAsync(
-        string title,
-        string message,
-        string placeholder = "",
-        bool isSecret = false,
-        string confirmText = "确定")
-    {
-        ModalCompletion result = await ShowModalCoreAsync(
-            title,
-            message,
-            showPrompt: true,
-            placeholder: placeholder,
-            isSecret: isSecret,
-            confirmText: confirmText,
-            cancelText: "取消",
-            showCancel: true).ConfigureAwait(false);
-        return result.Confirmed ? result.InputText : null;
-    }
-
-    public async Task ShowInfoAsync(string title, string message)
-    {
-        await ShowModalCoreAsync(
-            title,
-            message,
-            showPrompt: false,
-            placeholder: string.Empty,
-            isSecret: false,
-            confirmText: "关闭",
-            cancelText: string.Empty,
-            showCancel: false).ConfigureAwait(false);
+        switch (LayoutMode)
+        {
+            case ShellLayoutMode.Expanded:
+                IsPaneCollapsed = !IsPaneCollapsed;
+                break;
+            case ShellLayoutMode.Compact:
+                IsPaneOverlayOpen = !IsPaneOverlayOpen;
+                break;
+        }
     }
 
     [RelayCommand]
-    public void ConfirmModal()
-    {
-        _activeModalTcs?.TrySetResult(new ModalCompletion(true, ModalPromptText ?? string.Empty));
-    }
+    public void ClosePaneOverlay() => IsPaneOverlayOpen = false;
 
-    [RelayCommand]
-    public void CancelModal()
-    {
-        _activeModalTcs?.TrySetResult(new ModalCompletion(false, string.Empty));
-    }
+    // ---------- Navigation ----------
 
-    private async Task<ModalCompletion> ShowModalCoreAsync(
-        string title,
-        string message,
-        bool showPrompt,
-        string placeholder,
-        bool isSecret,
-        string confirmText,
-        string cancelText,
-        bool showCancel)
-    {
-        await _modalGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            var tcs = new TaskCompletionSource<ModalCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _activeModalTcs = tcs;
+    [ObservableProperty]
+    private ModuleViewModelBase _currentPage;
 
-            _context.Dispatcher.Post(() =>
-            {
-                ModalTitle = title;
-                ModalMessage = message;
-                IsModalPromptVisible = showPrompt;
-                ModalPromptPlaceholder = placeholder;
-                ModalPromptText = string.Empty;
-                ModalPasswordChar = isSecret ? '●' : '\0';
-                ModalConfirmText = confirmText;
-                ModalCancelText = cancelText;
-                IsModalCancelVisible = showCancel;
-                IsModalOpen = true;
-            });
+    [ObservableProperty]
+    private bool _isPasswordChangeLocked;
 
-            return await tcs.Task.ConfigureAwait(false);
-        }
-        finally
-        {
-            _activeModalTcs = null;
-            _context.Dispatcher.Post(() =>
-            {
-                IsModalOpen = false;
-                ModalPromptText = string.Empty;
-            });
-            _modalGate.Release();
-        }
-    }
+    partial void OnCurrentPageChanged(ModuleViewModelBase value) => UpdateSelection(value.Module);
 
     [RelayCommand]
     public async Task NavigateToAsync(NavigationModule module)
     {
+        _context.Dispatcher.Post(() => IsPaneOverlayOpen = false);
         if (IsPasswordChangeLocked && module != NavigationModule.ChangePassword)
         {
             CurrentPage = ChangePassword;
@@ -385,16 +412,420 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
 
         await CurrentPage.DeactivateAsync().ConfigureAwait(false);
-        _context.Dispatcher.Post(() =>
-        {
-            CurrentPage = next;
-            SelectedNavItem = NavigationItems.FirstOrDefault(n => n.Module == module);
-        });
+        _context.Dispatcher.Post(() => CurrentPage = next);
         await next.ActivateAsync().ConfigureAwait(false);
     }
 
+    private void UpdateSelection(NavigationModule module)
+    {
+        foreach (NavigationItemViewModel item in NavigationItems)
+        {
+            item.IsSelected = item.Module == module;
+        }
+
+        // The More tab stays selected on every page it lists.
+        MoreItem.IsSelected = module == NavigationModule.More || MoreItems.Any(item => item.Module == module);
+    }
+
+    private ModuleViewModelBase ResolveModuleViewModel(NavigationModule module) => module switch
+    {
+        NavigationModule.WorkspaceConnect => WorkspaceConnect,
+        NavigationModule.ChangePassword => ChangePassword,
+        NavigationModule.DashboardQueue => DashboardQueue,
+        NavigationModule.Accounts => Accounts,
+        NavigationModule.Models => Models,
+        NavigationModule.Keys => Keys,
+        NavigationModule.Stats => Stats,
+        NavigationModule.Logs => Logs,
+        NavigationModule.Config => Config,
+        NavigationModule.Diagnostics => Diagnostics,
+        NavigationModule.Settings => Settings,
+        NavigationModule.More => More,
+        _ => WorkspaceConnect,
+    };
+
+    // ---------- Gateway switcher and health ----------
+
+    [ObservableProperty]
+    private GatewaySwitcherItemViewModel? _selectedGateway;
+
+    [ObservableProperty]
+    private string _activeGatewayName = "未选择网关";
+
+    [ObservableProperty]
+    private string _activeGatewayKindText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasActiveGateway;
+
+    [ObservableProperty]
+    private string _healthText = "未连接";
+
+    [ObservableProperty]
+    private SemanticTone _healthTone = SemanticTone.Neutral;
+
+    /// <summary>Health pill tooltip: the last connection or status error, else the health text.</summary>
+    [ObservableProperty]
+    private string _healthTooltip = "未连接";
+
+    [ObservableProperty]
+    private string _gatewayVersionText = "—";
+
+    [ObservableProperty]
+    private string _gatewayUptimeText = "—";
+
+    [ObservableProperty]
+    private string _gatewayAddressText = "—";
+
+    [ObservableProperty]
+    private string _gatewayErrorText = string.Empty;
+
+    public bool HasGatewayError => GatewayErrorText.Length > 0;
+
+    partial void OnGatewayErrorTextChanged(string value) => OnPropertyChanged(nameof(HasGatewayError));
+
+    partial void OnSelectedGatewayChanged(GatewaySwitcherItemViewModel? value)
+    {
+        if (value is null || string.Equals(value.Id, _context.Workspace.ActiveGatewayId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _context.Workspace.SetActiveGateway(value.Id);
+        GatewayWorkspaceEntry? entry = _context.Workspace.GetGateway(value.Id);
+        if (entry?.Session is { State: AcpConnectionState.Connected } session)
+        {
+            BindActiveSessionEvents(session);
+            _ = CurrentPage.ActivateAsync();
+        }
+
+        _ = RefreshHealthAsync();
+    }
+
     [RelayCommand]
-    public void DismissNotification() => _context.Notifications.Dismiss();
+    public void SelectGateway(GatewaySwitcherItemViewModel? item)
+    {
+        if (item is not null)
+        {
+            SelectedGateway = item;
+        }
+    }
+
+    /// <summary>Reads <c>domain.status</c> of the active gateway and updates the health pill.</summary>
+    public async Task RefreshHealthAsync()
+    {
+        lock (_healthGate)
+        {
+            if (_healthRefreshRunning)
+            {
+                _healthRefreshPending = true;
+                return;
+            }
+
+            _healthRefreshRunning = true;
+        }
+
+        while (true)
+        {
+            await RefreshHealthCoreAsync().ConfigureAwait(false);
+            lock (_healthGate)
+            {
+                if (!_healthRefreshPending)
+                {
+                    _healthRefreshRunning = false;
+                    return;
+                }
+
+                _healthRefreshPending = false;
+            }
+        }
+    }
+
+    private async Task RefreshHealthCoreAsync()
+    {
+        GatewayWorkspaceEntry? entry = _context.ActiveGateway;
+        if (entry?.Session is { State: AcpConnectionState.Connected, PasswordChangeRequired: false } session)
+        {
+            StatusDto? status = null;
+            string? address = null;
+            string? error = null;
+            bool needsAddress = entry.Profile.Kind == GatewayProfileKind.LocalIpc && !ReferenceEquals(Volatile.Read(ref _addressSession), session);
+            try
+            {
+                status = await session.GetStatusAsync().ConfigureAwait(false);
+                if (needsAddress)
+                {
+                    // The IPC profile has no URL of its own; the HTTP listener comes from the config.
+                    ConfigViewDto view = await session.GetConfigAsync().ConfigureAwait(false);
+                    address = view.Config.Port is > 0 and <= 65535
+                        ? PathResolutionRules.BuildLocalBaseUrl(view.Config.Bind, (ushort)view.Config.Port.Value)
+                        : null;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                needsAddress = false;
+            }
+
+            _context.Dispatcher.Post(() =>
+            {
+                if (!ReferenceEquals(_statusSession, session))
+                {
+                    _statusSession = session;
+                    _lastStatus = null;
+                }
+
+                _lastStatus = status ?? _lastStatus;
+                _lastStatusError = error;
+                if (needsAddress)
+                {
+                    _localAddress = address;
+                    Volatile.Write(ref _addressSession, session);
+                }
+
+                UpdateHealth();
+            });
+            return;
+        }
+
+        _context.Dispatcher.Post(UpdateHealth);
+    }
+
+    /// <summary>Recomputes the health pill and flyout from the cached status; UI thread only.</summary>
+    private void UpdateHealth()
+    {
+        GatewayWorkspaceEntry? entry = _context.ActiveGateway;
+        AcpSessionClient? session = entry?.Session;
+        StatusDto? status = session is not null && ReferenceEquals(_statusSession, session) ? _lastStatus : null;
+        string? statusError = ReferenceEquals(_statusSession, session) ? _lastStatusError : null;
+        GatewayLinkState link = ResolveLinkState(entry);
+
+        HealthDisplay health = GatewayFormatters.DescribeHealth(link, status, session?.PasswordChangeRequired == true);
+        HealthText = health.Text;
+        HealthTone = health.Tone;
+
+        string? error = link == GatewayLinkState.Connected ? statusError : entry?.LastError;
+        GatewayErrorText = error ?? string.Empty;
+        HealthTooltip = string.IsNullOrEmpty(error) ? health.Text : $"{health.Text}：{error}";
+
+        HasActiveGateway = entry is not null;
+        ActiveGatewayName = entry?.Profile.Name ?? "未选择网关";
+        ActiveGatewayKindText = entry?.Profile.Kind switch
+        {
+            GatewayProfileKind.LocalIpc => "本机网关 · IPC",
+            GatewayProfileKind.RemoteWss => "远程网关 · WSS",
+            _ => string.Empty,
+        };
+
+        bool live = link == GatewayLinkState.Connected && status is not null;
+        GatewayVersionText = live && !string.IsNullOrEmpty(status!.Version) ? status.Version : "—";
+        GatewayUptimeText = live ? GatewayFormatters.FormatDuration(status!.UptimeSeconds) : "—";
+        GatewayAddressText = entry?.Profile.Kind switch
+        {
+            GatewayProfileKind.RemoteWss => entry.Profile.RemoteEndpoint ?? "—",
+            GatewayProfileKind.LocalIpc when ReferenceEquals(_addressSession, session) && _localAddress is not null => _localAddress,
+            _ => "—",
+        };
+    }
+
+    private static GatewayLinkState ResolveLinkState(GatewayWorkspaceEntry? entry) => entry switch
+    {
+        null => GatewayLinkState.NotConnected,
+        { ConnectionState: AcpConnectionState.Connected } => GatewayLinkState.Connected,
+        { ConnectionState: AcpConnectionState.Connecting or AcpConnectionState.Handshaking } => GatewayLinkState.Connecting,
+        { ConnectionState: AcpConnectionState.Reconnecting } => GatewayLinkState.Reconnecting,
+
+        // A failed attempt, or a session that dropped for good; an explicit disconnect clears the session.
+        { Session: not null } or { LastError: not null } => GatewayLinkState.Unreachable,
+        _ => GatewayLinkState.NotConnected,
+    };
+
+    private void OnWorkspaceChanged() => _context.Dispatcher.Post(() =>
+    {
+        RefreshGatewaySwitcher();
+        UpdateHealth();
+        if (_context.ActiveGateway?.Session is { State: AcpConnectionState.Connected } session &&
+            !ReferenceEquals(_statusSession, session))
+        {
+            _ = RefreshHealthAsync();
+        }
+    });
+
+    private void RefreshGatewaySwitcher()
+    {
+        string? activeId = _context.Workspace.ActiveGatewayId;
+        GatewayItems.Clear();
+        GatewaySwitcherItemViewModel? active = null;
+        foreach (GatewayWorkspaceEntry entry in _context.Workspace.GetGateways())
+        {
+            bool isActive = string.Equals(entry.Profile.Id, activeId, StringComparison.Ordinal);
+            var item = new GatewaySwitcherItemViewModel(entry.Profile.Id, entry.Profile.Name, entry.ConnectionState, isActive);
+            GatewayItems.Add(item);
+            if (isActive)
+            {
+                active = item;
+            }
+        }
+
+        SelectedGateway = active;
+        WorkspaceConnect.RefreshProfiles();
+        Accounts.RefreshSyncTargets();
+    }
+
+    // ---------- Notifications ----------
+
+    [RelayCommand]
+    public void DismissNotification(NotificationMessage? message)
+    {
+        if (message is not null)
+        {
+            _context.Notifications.Dismiss(message);
+        }
+    }
+
+    private void OnNotificationsChanged() => _context.Dispatcher.Post(SyncNotifications);
+
+    private void SyncNotifications()
+    {
+        IReadOnlyList<NotificationMessage> active = _context.Notifications.Active;
+        for (int i = Notifications.Count - 1; i >= 0; i--)
+        {
+            long id = Notifications[i].Id;
+            if (!active.Any(m => m.Id == id))
+            {
+                Notifications.RemoveAt(i);
+            }
+        }
+
+        foreach (NotificationMessage message in active)
+        {
+            if (!Notifications.Any(m => m.Id == message.Id))
+            {
+                Notifications.Add(message);
+            }
+        }
+    }
+
+    // ---------- Dialogs ----------
+
+    [ObservableProperty]
+    private bool _isModalOpen;
+
+    [ObservableProperty]
+    private string _modalTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _modalMessage = string.Empty;
+
+    [ObservableProperty]
+    private bool _isModalPromptVisible;
+
+    [ObservableProperty]
+    private string _modalPromptPlaceholder = string.Empty;
+
+    [ObservableProperty]
+    private string _modalPromptText = string.Empty;
+
+    [ObservableProperty]
+    private char _modalPasswordChar;
+
+    /// <summary>Primary button text.</summary>
+    [ObservableProperty]
+    private string _modalConfirmText = "确定";
+
+    [ObservableProperty]
+    private string _modalSecondaryText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isModalSecondaryVisible;
+
+    /// <summary>Close button text; the close button also answers Esc.</summary>
+    [ObservableProperty]
+    private string _modalCancelText = "取消";
+
+    [ObservableProperty]
+    private bool _isModalCancelVisible = true;
+
+    [ObservableProperty]
+    private bool _isModalDanger;
+
+    public async Task<DialogResult> ShowDialogAsync(DialogRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await _modalGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var tcs = new TaskCompletionSource<ModalCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _activeModalTcs = tcs;
+
+            _context.Dispatcher.Post(() =>
+            {
+                ModalTitle = request.Title;
+                ModalMessage = request.Message;
+                IsModalPromptVisible = request.Prompt is not null;
+                ModalPromptPlaceholder = request.Prompt?.Placeholder ?? string.Empty;
+                ModalPromptText = request.Prompt?.InitialText ?? string.Empty;
+                ModalPasswordChar = request.Prompt?.IsSecret == true ? '●' : '\0';
+                ModalConfirmText = request.PrimaryText;
+                ModalSecondaryText = request.SecondaryText ?? string.Empty;
+                IsModalSecondaryVisible = request.SecondaryText is not null;
+                ModalCancelText = request.CloseText ?? string.Empty;
+                IsModalCancelVisible = request.CloseText is not null;
+                IsModalDanger = request.IsDanger;
+                IsModalOpen = true;
+            });
+
+            ModalCompletion result = await tcs.Task.ConfigureAwait(false);
+            return new DialogResult(result.Button, request.Prompt is null ? null : result.InputText);
+        }
+        finally
+        {
+            _activeModalTcs = null;
+            _context.Dispatcher.Post(() =>
+            {
+                IsModalOpen = false;
+                ModalPromptText = string.Empty;
+            });
+            _modalGate.Release();
+        }
+    }
+
+    /// <summary>Primary button.</summary>
+    [RelayCommand]
+    public void ConfirmModal() =>
+        _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.Primary, ModalPromptText ?? string.Empty));
+
+    [RelayCommand]
+    public void SecondaryModal() =>
+        _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.Secondary, ModalPromptText ?? string.Empty));
+
+    /// <summary>Close button.</summary>
+    [RelayCommand]
+    public void CancelModal() =>
+        _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.None, string.Empty));
+
+    /// <summary>Esc: the close button, or the only button of an information dialog.</summary>
+    [RelayCommand]
+    public void EscapeModal()
+    {
+        if (IsModalCancelVisible)
+        {
+            CancelModal();
+        }
+        else if (!IsModalSecondaryVisible && !IsModalPromptVisible)
+        {
+            ConfirmModal();
+        }
+    }
+
+    // ---------- Local service ----------
+
+    [ObservableProperty]
+    private bool _isLocalServiceRunning;
+
+    [ObservableProperty]
+    private string _localServiceStatusText = "本机服务：未启动";
 
     [RelayCommand]
     public async Task StartLocalServiceAsync()
@@ -427,12 +858,15 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         {
             if (host.CurrentState.AttachedExternal)
             {
-                bool ok = await _context.Dialogs.ConfirmAsync(
+                DialogResult choice = await _context.Dialogs.ShowAsync(new DialogRequest(
                         "停止外部本机服务",
-                        "当前附着的是外部已运行的 ais2api 实例，确定要发送优雅停止指令吗？",
-                        "停止")
+                        "当前附着的是外部已运行的 ais2api 实例，确定要发送优雅停止指令吗？")
+                    {
+                        PrimaryText = "停止",
+                        IsDanger = true,
+                    })
                     .ConfigureAwait(false);
-                if (!ok)
+                if (choice.Button != DialogButton.Primary)
                 {
                     return;
                 }
@@ -471,25 +905,12 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
     }
 
-    private ModuleViewModelBase ResolveModuleViewModel(NavigationModule module) => module switch
-    {
-        NavigationModule.WorkspaceConnect => WorkspaceConnect,
-        NavigationModule.ChangePassword => ChangePassword,
-        NavigationModule.DashboardQueue => DashboardQueue,
-        NavigationModule.Accounts => Accounts,
-        NavigationModule.Models => Models,
-        NavigationModule.Keys => Keys,
-        NavigationModule.Stats => Stats,
-        NavigationModule.Logs => Logs,
-        NavigationModule.Config => Config,
-        NavigationModule.Diagnostics => Diagnostics,
-        NavigationModule.Settings => Settings,
-        _ => WorkspaceConnect,
-    };
+    // ---------- Sessions and events ----------
 
     private void OnGatewayConnected(AcpSessionClient session)
     {
         BindActiveSessionEvents(session);
+        _ = RefreshHealthAsync();
 
         if (session.PasswordChangeRequired)
         {
@@ -508,6 +929,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private void OnPasswordChanged()
     {
         _context.Dispatcher.Post(() => IsPasswordChangeLocked = false);
+        _ = RefreshHealthAsync();
         _ = NavigateToAsync(NavigationModule.DashboardQueue);
     }
 
@@ -553,6 +975,12 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         {
             case AcpTopics.RequestLive:
                 DashboardQueue.HandleRequestLiveEvent(envelope);
+                if (ChangesActiveRequests(envelope))
+                {
+                    // "Generating" and "ready" differ only in status.active.
+                    _ = RefreshHealthAsync();
+                }
+
                 break;
 
             case AcpTopics.OperationProgress:
@@ -568,6 +996,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 break;
 
             case AcpTopics.ConfigChanged:
+                Volatile.Write(ref _addressSession, null);
+                _ = RefreshHealthAsync();
                 if (ReferenceEquals(CurrentPage, Config))
                 {
                     _ = Config.RefreshAsync();
@@ -576,6 +1006,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 break;
 
             case AcpTopics.ServiceState:
+                _ = RefreshHealthAsync();
                 if (ReferenceEquals(CurrentPage, DashboardQueue))
                 {
                     _ = DashboardQueue.RefreshAsync();
@@ -585,55 +1016,22 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
     }
 
-    private void RefreshGatewaySwitcher()
-    {
-        _context.Dispatcher.Post(() =>
-        {
-            string? activeId = _context.Workspace.ActiveGatewayId;
-            GatewayItems.Clear();
-            foreach (GatewayWorkspaceEntry entry in _context.Workspace.GetGateways())
-            {
-                var item = new GatewaySwitcherItemViewModel(entry.Profile.Id, entry.Profile.Name, entry.ConnectionState);
-                GatewayItems.Add(item);
-                if (string.Equals(item.Id, activeId, StringComparison.Ordinal))
-                {
-                    SelectedGateway = item;
-                }
-            }
-
-            WorkspaceConnect.RefreshProfiles();
-            Accounts.RefreshSyncTargets();
-        });
-    }
-
-    private void OnNotificationChanged(NotificationMessage? msg)
-    {
-        _context.Dispatcher.Post(() =>
-        {
-            if (msg is null)
-            {
-                HasNotification = false;
-                NotificationTitle = string.Empty;
-                NotificationDetail = string.Empty;
-            }
-            else
-            {
-                NotificationSeverity = msg.Severity;
-                NotificationTitle = msg.Title;
-                NotificationDetail = msg.Detail;
-                HasNotification = true;
-            }
-        });
-    }
+    private static bool ChangesActiveRequests(AcpEventPushEnvelope envelope) =>
+        envelope.Data is { ValueKind: JsonValueKind.Object } data &&
+        data.TryGetProperty("phase", out JsonElement phase) &&
+        phase.ValueKind == JsonValueKind.String &&
+        phase.GetString() is "queued" or "finished" or "cancelled";
 
     public async ValueTask DisposeAsync()
     {
-        _activeModalTcs?.TrySetResult(new ModalCompletion(false, string.Empty));
+        _healthTimer.Dispose();
+        _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.None, string.Empty));
         if (_context.Dialogs is AvaloniaDialogService avaloniaDialogs)
         {
             avaloniaDialogs.AttachModalHost(null);
         }
 
+        _context.Notifications.Changed -= OnNotificationsChanged;
         _activeEventSubscription?.Dispose();
         await Logs.DisposeAsync().ConfigureAwait(false);
         await _context.Workspace.DisposeAsync().ConfigureAwait(false);

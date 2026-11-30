@@ -17,8 +17,8 @@ using Ais2Api.Client.UI.ViewModels;
 namespace Ais2Api.Client.Shots;
 
 /// <summary>
-/// Builds the <see cref="UiAppContext"/> for screenshots: real Avalonia dispatcher and theme service,
-/// harness fakes for dialogs, files and system integration, and neutral synthetic paths.
+/// Builds the <see cref="UiAppContext"/> for screenshots: real Avalonia dispatcher, theme service and
+/// dialog overlay, harness fakes for files and system integration, and neutral synthetic paths.
 /// </summary>
 internal static class ShotEnvironment
 {
@@ -48,7 +48,7 @@ internal static class ShotEnvironment
             PlatformPaths = new ShotPlatformPaths(),
             SystemIntegration = new FakeSystemIntegration(),
             VaultSync = new VaultSyncService(),
-            Dialogs = new FakeDialogService(),
+            Dialogs = new AvaloniaDialogService(),
             Files = new FakeFileTransferService(),
             Theme = new AvaloniaThemeService(),
             Notifications = new InlineNotificationService(),

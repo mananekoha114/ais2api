@@ -4,22 +4,77 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.ComponentModel;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Platform;
+using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace Ais2Api.Client.UI.Views;
 
 public partial class MainShellView : UserControl
 {
+    /// <summary>
+    /// Space the title bar leaves for window controls drawn over it: the caption buttons on the right
+    /// on Windows, the traffic lights on the left on macOS. Set by the hosting window.
+    /// </summary>
+    public static readonly StyledProperty<Thickness> TitleBarInsetProperty =
+        AvaloniaProperty.Register<MainShellView, Thickness>(nameof(TitleBarInset));
+
+    private static readonly Thickness TitleBarPadding = new(4, 0, 12, 0);
+
     private IInsetsManager? _insetsManager;
     private IInputPane? _inputPane;
+    private MainShellViewModel? _viewModel;
+    private IInputElement? _focusBeforeDialog;
 
     public MainShellView()
     {
         InitializeComponent();
         SizeChanged += OnShellSizeChanged;
+        PaneDismiss.PointerPressed += OnPaneDismissPressed;
+    }
+
+    public Thickness TitleBarInset
+    {
+        get => GetValue(TitleBarInsetProperty);
+        set => SetValue(TitleBarInsetProperty, value);
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == TitleBarInsetProperty)
+        {
+            Thickness inset = TitleBarInset;
+            TitleBarContent.Margin = new Thickness(
+                TitleBarPadding.Left + inset.Left,
+                TitleBarPadding.Top,
+                TitleBarPadding.Right + inset.Right,
+                TitleBarPadding.Bottom);
+        }
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_viewModel is not null)
+        {
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        }
+
+        _viewModel = DataContext as MainShellViewModel;
+        if (_viewModel is not null)
+        {
+            _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+            if (Bounds.Width > 0)
+            {
+                _viewModel.UpdateViewportWidth(Bounds.Width);
+            }
+        }
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -58,6 +113,65 @@ public partial class MainShellView : UserControl
     {
         DetachPlatformInsets();
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(MainShellViewModel.CurrentPage):
+            case nameof(MainShellViewModel.SelectedGateway):
+                // A choice made in a title bar flyout closes it.
+                GatewaySwitcher.Flyout?.Hide();
+                HealthPill.Flyout?.Hide();
+                break;
+
+            case nameof(MainShellViewModel.IsModalOpen):
+                Dispatcher.UIThread.Post(UpdateDialogFocus, DispatcherPriority.Loaded);
+                break;
+        }
+    }
+
+    /// <summary>Moves focus into an opened dialog and gives it back to the page afterwards.</summary>
+    private void UpdateDialogFocus()
+    {
+        if (_viewModel is null || TopLevel.GetTopLevel(this) is not { } topLevel)
+        {
+            return;
+        }
+
+        if (_viewModel.IsModalOpen)
+        {
+            IInputElement? focused = topLevel.FocusManager?.GetFocusedElement();
+            if (focused is not Visual visual || !DialogLayer.IsVisualAncestorOf(visual))
+            {
+                _focusBeforeDialog = focused;
+            }
+
+            if (_viewModel.IsModalPromptVisible)
+            {
+                DialogPrompt.Focus(NavigationMethod.Tab);
+                DialogPrompt.SelectAll();
+            }
+            else
+            {
+                DialogPrimary.Focus(NavigationMethod.Tab);
+            }
+        }
+        else if (_focusBeforeDialog is { } previous)
+        {
+            _focusBeforeDialog = null;
+            if (previous is Visual { IsEffectivelyVisible: true })
+            {
+                previous.Focus();
+            }
+        }
+    }
+
+    private void OnPaneDismissPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _viewModel?.ClosePaneOverlay();
+        e.Handled = true;
     }
 
     private void OnShellSizeChanged(object? sender, SizeChangedEventArgs e)

@@ -315,6 +315,46 @@ public sealed class FormattersTests
         Assert.Equal(160L, totals.Total);
     }
 
+    [Theory]
+    [InlineData(GatewayLinkState.NotConnected, SemanticTone.Neutral, "未连接")]
+    [InlineData(GatewayLinkState.Connecting, SemanticTone.Neutral, "连接中")]
+    [InlineData(GatewayLinkState.Reconnecting, SemanticTone.Caution, "正在重连")]
+    [InlineData(GatewayLinkState.Unreachable, SemanticTone.Critical, "无法连接")]
+    public void DescribeHealth_ReportsTheLinkBeforeAnyStatus(GatewayLinkState link, SemanticTone tone, string text)
+    {
+        // A stale status from an earlier connection must not mask the link state.
+        var stale = new StatusDto { Ready = true, LoggingHealthy = true };
+        Assert.Equal(new HealthDisplay(tone, text), GatewayFormatters.DescribeHealth(link, stale));
+        Assert.Equal(new HealthDisplay(tone, text), GatewayFormatters.DescribeHealth(link, null));
+    }
+
+    [Fact]
+    public void DescribeHealth_FollowsTheWebUiOrderWhenConnected()
+    {
+        const GatewayLinkState connected = GatewayLinkState.Connected;
+        Assert.Equal(new HealthDisplay(SemanticTone.Neutral, "连接中"), GatewayFormatters.DescribeHealth(connected, null));
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Caution, "日志积压"),
+            GatewayFormatters.DescribeHealth(connected, new StatusDto { Ready = true, Active = true, LoggingHealthy = false }));
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Success, "生成中"),
+            GatewayFormatters.DescribeHealth(connected, new StatusDto { Ready = true, Active = true, LoggingHealthy = true }));
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Success, "就绪"),
+            GatewayFormatters.DescribeHealth(connected, new StatusDto { Ready = true }));
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Caution, "未就绪"),
+            GatewayFormatters.DescribeHealth(connected, new StatusDto { Ready = false, Running = true }));
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Caution, "未就绪"),
+            GatewayFormatters.DescribeHealth(connected, new StatusDto()));
+
+        // A session that must change the default password cannot read the status yet.
+        Assert.Equal(
+            new HealthDisplay(SemanticTone.Caution, "需修改密码"),
+            GatewayFormatters.DescribeHealth(connected, null, passwordChangeRequired: true));
+    }
+
     private static Dictionary<string, JsonElement> ParseDict(string json)
     {
         using JsonDocument doc = JsonDocument.Parse(json);

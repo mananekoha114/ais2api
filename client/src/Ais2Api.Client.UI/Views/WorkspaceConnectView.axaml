@@ -4,7 +4,7 @@
              x:Class="Ais2Api.Client.UI.Views.WorkspaceConnectView"
              x:DataType="vm:WorkspaceConnectViewModel">
   <ScrollViewer>
-    <StackPanel Spacing="16">
+    <StackPanel Classes="page" Spacing="16">
       <TextBlock Text="工作区与多网关连接" FontSize="20" FontWeight="SemiBold" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 

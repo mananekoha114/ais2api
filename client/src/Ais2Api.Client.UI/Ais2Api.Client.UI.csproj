@@ -11,6 +11,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Brand mark for the title bar; the packaging icons live in client/assets. -->
+    <AvaloniaResource Include="..\..\assets\ais2api-64.png" Link="Assets\ais2api-64.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
     <ProjectReference Include="..\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
   </ItemGroup>

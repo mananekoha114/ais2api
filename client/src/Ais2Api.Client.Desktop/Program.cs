@@ -170,6 +170,7 @@ public static class Program
                     ShellFactory = () => CreateDesktopShell(paths, resolved),
                     ConfigureDesktopWindow = (window, shell) =>
                     {
+                        window.Icon = DesktopIcons.Load();
                         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
                         {
                             var tray = new TrayService(window, shell, desktop);
@@ -218,6 +219,7 @@ public static class Program
 
     private sealed class HeadlessDialogService : IDialogService
     {
+        public Task<DialogResult> ShowAsync(DialogRequest request) => Task.FromResult(DialogResult.None);
         public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消") => Task.FromResult(false);
         public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string confirmText = "确定") => Task.FromResult<string?>(null);
         public Task ShowInfoAsync(string title, string message) => Task.CompletedTask;

@@ -30,6 +30,28 @@ internal sealed class FakeDialogService : IDialogService
     public string? LastInfoTitle { get; private set; }
     public string? LastInfoMessage { get; private set; }
 
+    /// <summary>Requests that went through <see cref="ShowAsync"/>, oldest first.</summary>
+    public List<DialogRequest> Requests { get; } = [];
+
+    /// <summary>Answers <see cref="ShowAsync"/>; by default prompts return <see cref="PromptResult"/> and other dialogs <see cref="ConfirmResult"/>.</summary>
+    public Func<DialogRequest, DialogResult>? ShowHandler { get; set; }
+
+    public Task<DialogResult> ShowAsync(DialogRequest request)
+    {
+        Requests.Add(request);
+        if (ShowHandler is not null)
+        {
+            return Task.FromResult(ShowHandler(request));
+        }
+
+        if (request.Prompt is not null)
+        {
+            return Task.FromResult(PromptResult is null ? DialogResult.None : new DialogResult(DialogButton.Primary, PromptResult));
+        }
+
+        return Task.FromResult(ConfirmResult ? new DialogResult(DialogButton.Primary) : DialogResult.None);
+    }
+
     public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消")
     {
         ConfirmTitles.Add(title);
@@ -155,6 +177,11 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public int RestartCount { get; private set; }
     public string? LastSetupBackend { get; private set; } = "unset";
 
+    /// <summary>Makes <see cref="StartOrAttachAsync"/> attach to an instance the client did not start.</summary>
+    public bool AttachExternal { get; set; }
+
+    public int StopExternalCount { get; private set; }
+
     public event Action<GatewayHostState>? StateChanged;
 
     public Task<JsonElement> InitAsync(CancellationToken cancellationToken = default) =>
@@ -172,7 +199,9 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 
     public Task<GatewayBootstrapResult> StartOrAttachAsync(CancellationToken cancellationToken = default)
     {
-        CurrentState = new GatewayHostState { Running = true, OwnedProcessId = 1234 };
+        CurrentState = AttachExternal
+            ? new GatewayHostState { Running = true, AttachedExternal = true }
+            : new GatewayHostState { Running = true, OwnedProcessId = 1234 };
         StateChanged?.Invoke(CurrentState);
         return Task.FromResult(new GatewayBootstrapResult
         {
@@ -188,7 +217,11 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
         return Task.CompletedTask;
     }
 
-    public Task StopExternalAsync(CancellationToken cancellationToken = default) => StopOwnedAsync(cancellationToken);
+    public Task StopExternalAsync(CancellationToken cancellationToken = default)
+    {
+        StopExternalCount++;
+        return StopOwnedAsync(cancellationToken);
+    }
 
     public Task RestartAsync(CancellationToken cancellationToken = default)
     {
@@ -302,15 +335,146 @@ internal sealed class MockAcpServer : IAsyncDisposable
     }
 }
 
+/// <summary>
+/// A clock that only moves when <see cref="Advance"/> is called. Due timers fire synchronously on the
+/// calling thread, in due order; periodic timers are rescheduled each time.
+/// </summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private readonly Lock _gate = new();
+    private readonly List<ManualTimer> _timers = [];
+    private DateTimeOffset _now = new(2026, 11, 30, 0, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate)
+        {
+            return _now;
+        }
+    }
+
+    /// <summary>Timers that are scheduled to fire.</summary>
+    public int ScheduledTimerCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _timers.Count(static t => t.DueAt is not null);
+            }
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, callback, state);
+        lock (_gate)
+        {
+            _timers.Add(timer);
+        }
+
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    public void Advance(TimeSpan delta)
+    {
+        DateTimeOffset target;
+        lock (_gate)
+        {
+            target = _now + delta;
+        }
+
+        while (true)
+        {
+            ManualTimer? next;
+            lock (_gate)
+            {
+                next = _timers.Where(t => t.DueAt <= target).MinBy(static t => t.DueAt);
+                if (next is null)
+                {
+                    _now = target;
+                    return;
+                }
+
+                _now = next.DueAt!.Value;
+                next.DueAt = next.Period > TimeSpan.Zero ? _now + next.Period : null;
+            }
+
+            next.Fire();
+        }
+    }
+
+    private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
+    {
+        public DateTimeOffset? DueAt { get; set; }
+
+        public TimeSpan Period { get; private set; }
+
+        public void Fire() => callback(state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (owner._gate)
+            {
+                if (!owner._timers.Contains(this))
+                {
+                    return false;
+                }
+
+                DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                Period = period == Timeout.InfiniteTimeSpan ? TimeSpan.Zero : period;
+                return true;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                owner._timers.Remove(this);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
+internal static class TestWait
+{
+    /// <summary>Polls <paramref name="condition"/> until it holds; fails the test after <paramref name="timeout"/>.</summary>
+    public static async Task UntilAsync(Func<bool> condition, string because, TimeSpan? timeout = null)
+    {
+        DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Timed out waiting until {because}.");
+            }
+
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+    }
+}
+
 internal static class TestContextFactory
 {
+    /// <param name="time">Clock for the shell's polling and the notification timers; the system clock by default.</param>
+    /// <param name="dialogs">Replaces the <see cref="FakeDialogService"/> in the context, for example with the real overlay router.</param>
     public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, InMemoryThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
         Func<GatewayProfile, string?, IAcpTransport> transportFactory,
-        bool isMacOs = false)
+        bool isMacOs = false,
+        TimeProvider? time = null,
+        IDialogService? dialogs = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
-        var dialogs = new FakeDialogService();
+        var fakeDialogs = new FakeDialogService();
         var files = new FakeFileTransferService();
         var theme = new InMemoryThemeService();
         var sys = new FakeSystemIntegration();
@@ -323,14 +487,15 @@ internal static class TestContextFactory
             PlatformPaths = new FakePlatformPaths(!isMacOs),
             SystemIntegration = sys,
             VaultSync = new VaultSyncService(),
-            Dialogs = dialogs,
+            Dialogs = dialogs ?? fakeDialogs,
             Files = files,
             Theme = theme,
-            Notifications = new InlineNotificationService(),
+            Notifications = new InlineNotificationService(time),
             Dispatcher = new SyncUiDispatcher(),
             LocalGatewayHost = isMacOs ? null : host,
+            Time = time ?? TimeProvider.System,
         };
 
-        return (ctx, dialogs, files, theme, sys, host);
+        return (ctx, fakeDialogs, files, theme, sys, host);
     }
 }

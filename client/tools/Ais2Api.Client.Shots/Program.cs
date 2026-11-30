@@ -7,6 +7,7 @@
 using System.Diagnostics;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI;
+using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
 using Ais2Api.Client.UI.Views;
 using Avalonia;
@@ -112,7 +113,7 @@ internal static class ShotRunner
             context.Theme.ApplyAccent(options.Accent);
             shell.Logs.IngestStreamChunk(gateway.BuildJournalChunk());
             await WaitIdleAsync(shell.DashboardQueue);
-            context.Notifications.Dismiss();
+            context.Notifications.DismissAll();
 
             int written = 0;
             foreach (ShotPage page in options.Pages)
@@ -125,7 +126,7 @@ internal static class ShotRunner
                 }
                 else
                 {
-                    context.Notifications.Dismiss();
+                    context.Notifications.DismissAll();
                 }
 
                 foreach (string theme in options.Themes)
@@ -137,6 +138,10 @@ internal static class ShotRunner
                         await CaptureAsync(shell, size, options.Scale, path);
                         Console.WriteLine(path);
                         written++;
+                        if (options.Overlays)
+                        {
+                            written += await CaptureOverlaysAsync(shell, context, options, page, theme, size);
+                        }
                     }
                 }
             }
@@ -158,6 +163,57 @@ internal static class ShotRunner
         {
             Logger.Sink = null;
         }
+    }
+
+    /// <summary>
+    /// Captures the page with sample InfoBars open, with a sample destructive dialog and, in the
+    /// compact layout, with the navigation pane open over the content.
+    /// </summary>
+    private static async Task<int> CaptureOverlaysAsync(
+        MainShellViewModel shell,
+        UiAppContext context,
+        ShotOptions options,
+        ShotPage page,
+        string theme,
+        ShotSize size)
+    {
+        context.Notifications.DismissAll();
+        context.Notifications.Notify(NotificationSeverity.Success, "配置已保存", "新的监听地址会在重启后生效。");
+        context.Notifications.Notify(NotificationSeverity.Warning, "需要重启", "监听地址的修改要重启网关后才生效。");
+        context.Notifications.Notify(NotificationSeverity.Error, "连接失败", "无法连接远程网关 wss://gateway.example.com。");
+        string toasts = Path.Combine(options.OutputDirectory, options.FileName(page with { Name = page.Name + "-toasts" }, theme, size));
+        await CaptureAsync(shell, size, options.Scale, toasts);
+        Console.WriteLine(toasts);
+        context.Notifications.DismissAll();
+
+        Task<DialogResult> dialog = context.Dialogs.ShowAsync(new DialogRequest(
+            "删除账号",
+            "删除 demo-03 后，它的 Cookie 与指纹会一并移除，无法恢复。也可以只停用它。")
+        {
+            PrimaryText = "删除",
+            SecondaryText = "仅停用",
+            IsDanger = true,
+        });
+        string dialogPath = Path.Combine(options.OutputDirectory, options.FileName(page with { Name = page.Name + "-dialog" }, theme, size));
+        await CaptureAsync(shell, size, options.Scale, dialogPath);
+        Console.WriteLine(dialogPath);
+        shell.CancelModal();
+        await dialog;
+
+        if (MainShellViewModel.ResolveLayoutMode(size.Width) != ShellLayoutMode.Compact)
+        {
+            return 2;
+        }
+
+        // The compact pane opens over the content. Enter the compact layout first: a layout change
+        // while the window appears would close the overlay again.
+        shell.UpdateViewportWidth(size.Width);
+        shell.TogglePane();
+        string pane = Path.Combine(options.OutputDirectory, options.FileName(page with { Name = page.Name + "-pane" }, theme, size));
+        await CaptureAsync(shell, size, options.Scale, pane);
+        Console.WriteLine(pane);
+        shell.ClosePaneOverlay();
+        return 3;
     }
 
     private static Task CaptureAsync(MainShellViewModel shell, ShotSize size, double scale, string path) =>

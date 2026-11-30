@@ -511,4 +511,161 @@
       </ControlTemplate>
     </Setter>
   </ControlTheme>
+
+  <!-- StatusDot: WebUI .dot, an 8px tone indicator next to a status text. -->
+  <ControlTheme x:Key="{x:Type c:StatusDot}" TargetType="c:StatusDot">
+    <Setter Property="Width" Value="8" />
+    <Setter Property="Height" Value="8" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Ellipse Name="PART_Dot" Fill="{DynamicResource Ais.NeutralStatusBrush}" />
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:success /template/ Ellipse#PART_Dot">
+      <Setter Property="Fill" Value="{DynamicResource Ais.SuccessBrush}" />
+    </Style>
+    <Style Selector="^:caution /template/ Ellipse#PART_Dot">
+      <Setter Property="Fill" Value="{DynamicResource Ais.CautionBrush}" />
+    </Style>
+    <Style Selector="^:critical /template/ Ellipse#PART_Dot">
+      <Setter Property="Fill" Value="{DynamicResource Ais.CriticalBrush}" />
+    </Style>
+  </ControlTheme>
+
+  <!--
+    NavigationViewItem: WebUI .nav-item. A 36px row inset 4px from the pane edges, so the 16px icon sits
+    in the middle of the 48px rail; the selected row gets the filled icon and a 3x16 accent pill.
+  -->
+  <ControlTheme x:Key="{x:Type c:NavigationViewItem}" TargetType="c:NavigationViewItem">
+    <Setter Property="Height" Value="36" />
+    <Setter Property="Margin" Value="4,0" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel>
+          <Border Name="PART_Background"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}" />
+          <Grid ColumnDefinitions="Auto,*" Margin="{TemplateBinding Padding}">
+            <c:FluentIcon Name="PART_Icon"
+                          Width="16"
+                          Height="16"
+                          Icon="{TemplateBinding Icon}"
+                          IsFilled="{TemplateBinding IsSelected}" />
+            <ContentPresenter Name="PART_ContentPresenter"
+                              Grid.Column="1"
+                              Margin="16,0,0,0"
+                              VerticalAlignment="Center"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+          </Grid>
+          <Border Name="PART_Indicator"
+                  Width="3"
+                  Height="16"
+                  CornerRadius="2"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Center"
+                  Background="{DynamicResource Ais.AccentBrush}"
+                  IsVisible="False" />
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:pointerover /template/ Border#PART_Background">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+    <Style Selector="^:pressed /template/ Border#PART_Background">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleTertiaryBrush}" />
+    </Style>
+    <Style Selector="^:pressed">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+    <Style Selector="^:selected /template/ Border#PART_Background">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+    <Style Selector="^:selected /template/ Border#PART_Indicator">
+      <Setter Property="IsVisible" Value="True" />
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="RenderTransform" Value="scaleY(0)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RenderTransform" Value="scaleY(1)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="^:focus-visible /template/ Border#PART_Background">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="^:disabled">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextDisabledBrush}" />
+    </Style>
+  </ControlTheme>
+
+  <!-- Bottom tab of the narrow layout: icon over a caption label, accent-colored when selected. -->
+  <ControlTheme x:Key="NavigationTabItemTheme" TargetType="c:NavigationViewItem">
+    <Setter Property="MinHeight" Value="56" />
+    <Setter Property="Padding" Value="4,6" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="PART_Background"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="2">
+            <c:FluentIcon Name="PART_Icon"
+                          Width="20"
+                          Height="20"
+                          Icon="{TemplateBinding Icon}"
+                          IsFilled="{TemplateBinding IsSelected}" />
+            <ContentPresenter Name="PART_ContentPresenter"
+                              HorizontalAlignment="Center"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+          </StackPanel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:pointerover /template/ Border#PART_Background">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+    <Style Selector="^:pressed /template/ Border#PART_Background">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleTertiaryBrush}" />
+    </Style>
+    <Style Selector="^:selected">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+    </Style>
+    <Style Selector="^:focus-visible /template/ Border#PART_Background">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="^:disabled">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextDisabledBrush}" />
+    </Style>
+  </ControlTheme>
 </ResourceDictionary>

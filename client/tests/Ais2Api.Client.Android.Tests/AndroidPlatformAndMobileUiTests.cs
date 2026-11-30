@@ -133,7 +133,7 @@ public sealed class AndroidPlatformAndMobileUiTests
     [Fact]
     public async Task AvaloniaDialogService_UnderSingleViewLifetime_DelegatesConfirmPromptAndInfoToShellModalHost()
     {
-        var dialogService = new AvaloniaDialogService(ownerWindowProvider: static () => null);
+        var dialogService = new AvaloniaDialogService();
         await using MainShellViewModel shell = CreateMobileShell(dialogService, out _);
 
         // 1. ConfirmAsync -> accept & cancel.
@@ -185,12 +185,12 @@ public sealed class AndroidPlatformAndMobileUiTests
     [Fact]
     public async Task MainShellViewModel_CombinesSafeAreaAndInputPaneInsets_AndSwitchesNarrowLayout()
     {
-        var dialogService = new AvaloniaDialogService(ownerWindowProvider: static () => null);
+        var dialogService = new AvaloniaDialogService();
         await using MainShellViewModel shell = CreateMobileShell(dialogService, out _);
 
         shell.UpdateViewportWidth(412.0);
-        Assert.True(shell.IsNarrowMode);
-        Assert.False(shell.IsDesktopMode);
+        Assert.Equal(ShellLayoutMode.Minimal, shell.LayoutMode);
+        Assert.True(shell.AreBottomTabsVisible);
 
         shell.UpdateSafeAreaPadding(new Thickness(0, 36, 0, 24));
         Assert.Equal(new Thickness(0, 36, 0, 24), shell.EffectiveShellPadding);
@@ -203,10 +203,10 @@ public sealed class AndroidPlatformAndMobileUiTests
         shell.UpdateInputPaneBottomInset(double.NaN);
         Assert.Equal(new Thickness(0, 36, 0, 24), shell.EffectiveShellPadding);
 
-        // Wide tablet/desktop viewport switches back to desktop layout.
+        // A tablet-width viewport switches to the icon rail; bottom tabs go away.
         shell.UpdateViewportWidth(960.0);
-        Assert.False(shell.IsNarrowMode);
-        Assert.True(shell.IsDesktopMode);
+        Assert.Equal(ShellLayoutMode.Compact, shell.LayoutMode);
+        Assert.False(shell.AreBottomTabsVisible);
     }
 
     [Fact]
@@ -219,7 +219,7 @@ public sealed class AndroidPlatformAndMobileUiTests
             File.WriteAllText(Path.Combine(tempNoticesDir, "SOURCE_OFFER.md"), "# Source Offer\nMPL-2.0 repo link");
             File.WriteAllText(Path.Combine(tempNoticesDir, "THIRD_PARTY_NOTICES.md"), "# Third-Party Notices\nAvalonia MIT");
 
-            var dialogService = new AvaloniaDialogService(ownerWindowProvider: static () => null);
+            var dialogService = new AvaloniaDialogService();
             await using MainShellViewModel shell = CreateMobileShell(dialogService, out StubAndroidSystemIntegration sys, tempNoticesDir);
 
             Assert.True(shell.Settings.SupportsBatteryOptimizationGuide);

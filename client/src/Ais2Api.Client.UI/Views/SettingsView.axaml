@@ -5,7 +5,7 @@
              x:Class="Ais2Api.Client.UI.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
   <ScrollViewer>
-    <StackPanel Spacing="14">
+    <StackPanel Classes="page" Spacing="14">
       <TextBlock Text="客户端设置与开源许可" FontSize="20" FontWeight="SemiBold" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 

@@ -4,7 +4,7 @@
              x:Class="Ais2Api.Client.UI.Views.DiagnosticsView"
              x:DataType="vm:DiagnosticsViewModel">
   <ScrollViewer>
-    <StackPanel Spacing="14">
+    <StackPanel Classes="page" Spacing="14">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
           <Button Content="刷新" Command="{Binding RefreshCommand}" />

@@ -463,9 +463,9 @@ public sealed class RemainingModulesTests
 
             await using var shell = new MainShellViewModel(ctx);
 
-            // Narrow mode + SafeArea + soft keyboard inset calculation.
+            // Minimal layout + SafeArea + soft keyboard inset calculation.
             shell.UpdateViewportWidth(390);
-            Assert.True(shell.IsNarrowMode);
+            Assert.True(shell.IsMinimalMode);
             shell.UpdateSafeAreaPadding(new Avalonia.Thickness(4, 28, 4, 20));
             shell.UpdateInputPaneBottomInset(280);
             Assert.Equal(new Avalonia.Thickness(4, 28, 4, 280), shell.EffectiveShellPadding);

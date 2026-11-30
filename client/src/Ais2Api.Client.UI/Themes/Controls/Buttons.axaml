@@ -70,4 +70,28 @@
     <Setter Property="Width" Value="16" />
     <Setter Property="Height" Value="16" />
   </Style>
+
+  <!-- list-row: a clickable card row (WebUI .list-item used as a link), such as the More page entries. -->
+  <Style Selector="Button.list-row">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="MinHeight" Value="56" />
+    <Setter Property="Padding" Value="16,12" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+  </Style>
+  <Style Selector="Button.list-row /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+  </Style>
+  <Style Selector="Button.list-row:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.ControlSecondaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="Button.list-row:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.ControlTertiaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+  </Style>
 </Styles>

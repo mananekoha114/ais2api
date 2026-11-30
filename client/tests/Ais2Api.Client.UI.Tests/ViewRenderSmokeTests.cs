@@ -122,6 +122,7 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
                 shell.Config,
                 shell.Diagnostics,
                 shell.Settings,
+                shell.More,
             ];
 
             foreach (object viewModel in viewModels)

@@ -43,6 +43,28 @@ public readonly record struct UsageBounds(long? FromMs, long? ToMs);
 
 public readonly record struct BrowserStatusDisplay(string Text, SemanticTone Tone);
 
+/// <summary>How the client is linked to the active gateway, as input to <see cref="GatewayFormatters.DescribeHealth"/>.</summary>
+public enum GatewayLinkState
+{
+    /// <summary>No gateway is selected, or the selected one was never connected or was disconnected on purpose.</summary>
+    NotConnected,
+
+    /// <summary>The first connection or handshake is in progress.</summary>
+    Connecting,
+
+    /// <summary>The connection dropped and the client is retrying.</summary>
+    Reconnecting,
+
+    /// <summary>Connected and authenticated.</summary>
+    Connected,
+
+    /// <summary>The last connection attempt failed, or the connection was lost for good.</summary>
+    Unreachable,
+}
+
+/// <summary>Short gateway health label and its tone, as shown by the title bar pill.</summary>
+public readonly record struct HealthDisplay(SemanticTone Tone, string Text);
+
 /// <summary>
 /// Cross-platform formatting, status classification, and calendar range helpers ported from
 /// <c>webui/src/utils/*.ts</c> and archived <c>desktop/core/src/formatters.cpp</c>.
@@ -1090,6 +1112,23 @@ public static class GatewayFormatters
         string.IsNullOrEmpty(phase)
             ? "—"
             : BrowserPhases.TryGetValue(phase, out string? label) ? label : phase;
+
+    /// <summary>
+    /// Title bar health of the active gateway. The connected states follow the WebUI AppShell
+    /// (logging backlog, generating, ready, not ready); the others describe the client's link.
+    /// </summary>
+    public static HealthDisplay DescribeHealth(GatewayLinkState link, StatusDto? status, bool passwordChangeRequired = false) => link switch
+    {
+        GatewayLinkState.NotConnected => new HealthDisplay(SemanticTone.Neutral, "未连接"),
+        GatewayLinkState.Connecting => new HealthDisplay(SemanticTone.Neutral, "连接中"),
+        GatewayLinkState.Reconnecting => new HealthDisplay(SemanticTone.Caution, "正在重连"),
+        GatewayLinkState.Unreachable => new HealthDisplay(SemanticTone.Critical, "无法连接"),
+        _ when passwordChangeRequired => new HealthDisplay(SemanticTone.Caution, "需修改密码"),
+        _ when status is null => new HealthDisplay(SemanticTone.Neutral, "连接中"),
+        _ when status.LoggingHealthy == false => new HealthDisplay(SemanticTone.Caution, "日志积压"),
+        _ when status.Ready == true => new HealthDisplay(SemanticTone.Success, status.Active == true ? "生成中" : "就绪"),
+        _ => new HealthDisplay(SemanticTone.Caution, "未就绪"),
+    };
 
     public static BrowserStatusDisplay BrowserStatus(string? status)
     {

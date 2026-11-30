@@ -30,6 +30,7 @@ public sealed class AotViewLocator : IDataTemplate
         ConfigViewModel => new ConfigView(),
         DiagnosticsViewModel => new DiagnosticsView(),
         SettingsViewModel => new SettingsView(),
+        MoreViewModel => new MoreView(),
         _ => new TextBlock { Text = $"No view registered for {param?.GetType().Name ?? "null"}" },
     };
 

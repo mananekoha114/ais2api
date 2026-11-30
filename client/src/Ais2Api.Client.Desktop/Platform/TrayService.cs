@@ -122,6 +122,7 @@ public sealed class TrayService : IDisposable
 
         _trayIcon = new TrayIcon
         {
+            Icon = DesktopIcons.Load(),
             ToolTipText = "ais2api",
             Menu = menu,
             IsVisible = true,

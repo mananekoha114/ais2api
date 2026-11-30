@@ -22,7 +22,7 @@ namespace Ais2Api.Client.UI.Tests;
 public sealed class ShellAndCoreModulesTests
 {
     [Fact]
-    public async Task MainShell_SwitchesResponsiveLayoutAt720Px_AndEnforcesForcedPasswordChange()
+    public async Task MainShell_SwitchesAdaptiveLayout_AndEnforcesForcedPasswordChange()
     {
         (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ws");
         bool passwordUpdated = false;
@@ -63,14 +63,14 @@ public sealed class ShellAndCoreModulesTests
         Assert.False(shell.SupportsLocalGatewayHost);
         Assert.False(shell.WorkspaceConnect.SupportsLocalGateways);
 
-        // Responsive breakpoint (< 720px narrow vs >= 720px desktop) + SafeArea.
+        // Adaptive layout (expanded >= 1008px, compact 641-1007px, minimal <= 640px) + SafeArea.
         shell.UpdateViewportWidth(1024);
-        Assert.True(shell.IsDesktopMode);
-        Assert.False(shell.IsNarrowMode);
+        Assert.Equal(ShellLayoutMode.Expanded, shell.LayoutMode);
+        Assert.False(shell.IsMinimalMode);
 
         shell.UpdateViewportWidth(480);
-        Assert.True(shell.IsNarrowMode);
-        Assert.False(shell.IsDesktopMode);
+        Assert.Equal(ShellLayoutMode.Minimal, shell.LayoutMode);
+        Assert.True(shell.IsMinimalMode);
         shell.UpdateSafeAreaPadding(new Thickness(0, 24, 0, 16));
         Assert.Equal(24, shell.SafeAreaPadding.Top);
 

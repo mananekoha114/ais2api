@@ -2,184 +2,521 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              xmlns:svc="using:Ais2Api.Client.UI.Services"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             xmlns:chrome="using:Avalonia.Controls.Chrome"
              x:Class="Ais2Api.Client.UI.Views.MainShellView"
-             x:DataType="vm:MainShellViewModel">
-  <Grid>
-  <Border Padding="{Binding EffectiveShellPadding}">
-  <Grid RowDefinitions="Auto,*">
-    <!-- Top non-blocking notification banner -->
-    <Border Grid.Row="0"
-            IsVisible="{Binding HasNotification}"
-            Padding="12,8"
-            BorderThickness="0,0,0,1"
-            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-      <DockPanel LastChildFill="True">
-        <Button DockPanel.Dock="Right"
-                Content="关闭"
-                Command="{Binding DismissNotificationCommand}" />
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <TextBlock Text="{Binding NotificationTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding NotificationDetail}" Opacity="0.85" TextWrapping="Wrap" />
-        </StackPanel>
-      </DockPanel>
-    </Border>
+             x:DataType="vm:MainShellViewModel"
+             Background="{DynamicResource Ais.SolidBaseBrush}">
+  <!--
+    WinUI NavigationView shell after webui/src/components/AppShell.vue: a 48px title bar, the pane
+    (280px expanded, 48px rail, or none), the content layer with its rounded top-left corner, bottom
+    tabs in the narrow layout, the InfoBar stack and the ContentDialog overlay.
+  -->
+  <UserControl.Styles>
+    <!-- Title bar: transparent over the window backdrop; the narrow layout gets an opaque bar. -->
+    <Style Selector="Border#TitleBar.minimal">
+      <Setter Property="Background" Value="{DynamicResource Ais.AcrylicBaseBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="Button#GatewaySwitcher">
+      <Setter Property="Padding" Value="8,4" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    </Style>
+    <Style Selector="Button.menu-row">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="12,6" />
+    </Style>
 
-    <!-- Desktop wide layout (>= 720px): SplitView with left nav & local service bar -->
-    <SplitView Grid.Row="1"
-               IsVisible="{Binding IsDesktopMode}"
-               IsPaneOpen="True"
-               DisplayMode="Inline"
-               OpenPaneLength="236">
-      <SplitView.Pane>
-        <DockPanel Margin="10" LastChildFill="True">
-          <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-            <TextBlock Text="ais2api 工作区" FontWeight="SemiBold" FontSize="15" />
-            <ComboBox ItemsSource="{Binding GatewayItems}"
-                      SelectedItem="{Binding SelectedGateway}"
-                      HorizontalAlignment="Stretch">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
-                  <TextBlock Text="{Binding DisplayLabel}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-          </StackPanel>
+    <!--
+      Pane: transparent when docked; a flyout over the content while the compact overlay is open. WebUI
+      blurs the content under its acrylic; without an in-app blur the flyout takes the opaque tint.
+    -->
+    <Style Selector="Border#Pane">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Width" Duration="0:0:0.25">
+            <DoubleTransition.Easing>
+              <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+            </DoubleTransition.Easing>
+          </DoubleTransition>
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Border#Pane.overlay">
+      <Setter Property="Background" Value="{DynamicResource Ais.AcrylicFallbackBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,1,0" />
+      <Setter Property="CornerRadius" Value="0,8,0,0" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowFlyout}" />
+    </Style>
+    <Style Selector="Border#PaneSpacer">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Width" Duration="0:0:0.25">
+            <DoubleTransition.Easing>
+              <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+            </DoubleTransition.Easing>
+          </DoubleTransition>
+        </Transitions>
+      </Setter>
+    </Style>
 
-          <Border DockPanel.Dock="Bottom"
-                  IsVisible="{Binding SupportsLocalGatewayHost}"
-                  Padding="8"
-                  Margin="0,10,0,0"
-                  BorderThickness="1"
-                  CornerRadius="4"
-                  BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-            <StackPanel Spacing="6">
-              <TextBlock Text="{Binding LocalServiceStatusText}" FontSize="12" TextWrapping="Wrap" />
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <Button Content="启动" Command="{Binding StartLocalServiceCommand}" />
-                <Button Content="停止" Command="{Binding StopLocalServiceCommand}" />
-                <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" />
-              </StackPanel>
-            </StackPanel>
-          </Border>
+    <!-- Content layer: WebUI .content, a rounded layer under the title bar and beside the pane. -->
+    <Style Selector="Border#ContentLayer">
+      <Setter Property="Background" Value="{DynamicResource Ais.LayerDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1,1,0,0" />
+      <Setter Property="CornerRadius" Value="8,0,0,0" />
+      <Setter Property="BackgroundSizing" Value="InnerBorderEdge" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border#ContentLayer.minimal">
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
 
-          <ListBox ItemsSource="{Binding NavigationItems}"
-                   SelectedItem="{Binding SelectedNavItem}"
-                   IsEnabled="{Binding !IsPasswordChangeLocked}">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:NavigationItemViewModel">
-                <TextBlock Text="{Binding Label}" Padding="4,2" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
-      </SplitView.Pane>
+    <!-- Bottom tabs: opaque bar with a top divider, above the safe area. -->
+    <Style Selector="Border#BottomTabs">
+      <Setter Property="Background" Value="{DynamicResource Ais.AcrylicBaseBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
 
-      <ContentControl Content="{Binding CurrentPage}" Margin="16" />
-    </SplitView>
+    <!-- InfoBar stack: WebUI toasts, bottom right; under the title bar in the narrow layout. -->
+    <Style Selector="ItemsControl#Toasts">
+      <Setter Property="Width" Value="400" />
+      <Setter Property="Margin" Value="16" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+    </Style>
+    <Style Selector="ItemsControl#Toasts.minimal">
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="Margin" Value="16,56,16,0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+    <Style Selector="Border.toast">
+      <Setter Property="Background" Value="{DynamicResource Ais.SolidTertiaryBrush}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowFlyout}" />
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="RenderTransform" Value="translateY(16px)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="RenderTransform" Value="translateY(0px)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border.toast > c|InfoBar">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+    </Style>
 
-    <!-- Narrow / mobile layout (< 720px): top gateway selector + content + bottom navigation -->
-    <DockPanel Grid.Row="1" IsVisible="{Binding IsNarrowMode}" LastChildFill="True">
-      <Border DockPanel.Dock="Top"
-              Padding="10,8"
-              BorderThickness="0,0,0,1"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <DockPanel LastChildFill="True">
-          <Button DockPanel.Dock="Right"
-                  Content="工作区"
-                  Command="{Binding NavigateToCommand}"
-                  CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}"
-                  Margin="8,0,0,0" />
-          <ComboBox ItemsSource="{Binding GatewayItems}"
-                    SelectedItem="{Binding SelectedGateway}"
-                    HorizontalAlignment="Stretch">
-            <ComboBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
-                <TextBlock Text="{Binding DisplayLabel}" />
-              </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
-        </DockPanel>
-      </Border>
+    <!-- ContentDialog: centered card over smoke; a bottom sheet in the narrow layout (WebUI FDialog). -->
+    <Style Selector="Border#DialogLayer">
+      <Setter Property="Background" Value="{DynamicResource Ais.SmokeBrush}" />
+      <Setter Property="Padding" Value="24" />
+    </Style>
+    <Style Selector="Border#DialogLayer[IsVisible=True]">
+      <Style.Animations>
+        <Animation Duration="0:0:0.167" FillMode="Forward">
+          <KeyFrame Cue="0%">
+            <Setter Property="Opacity" Value="0" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="Opacity" Value="1" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border#DialogCard">
+      <Setter Property="Width" Value="440" />
+      <Setter Property="MaxHeight" Value="760" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Background" Value="{DynamicResource Ais.DialogFooterBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowDialog}" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border#DialogLayer[IsVisible=True] Border#DialogCard">
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="RenderTransform" Value="scale(1.05)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RenderTransform" Value="scale(1)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal">
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal Border#DialogCard">
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="CornerRadius" Value="12,12,0,0" />
+      <Setter Property="BorderThickness" Value="1,1,1,0" />
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal[IsVisible=True] Border#DialogCard">
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="RenderTransform" Value="translateY(40px)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RenderTransform" Value="translateY(0px)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal StackPanel#DialogBody">
+      <Setter Property="Margin" Value="16,20" />
+    </Style>
+    <Style Selector="Border#DialogFooter">
+      <Setter Property="Padding" Value="24" />
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal Border#DialogFooter">
+      <Setter Property="Padding" Value="16" />
+    </Style>
+  </UserControl.Styles>
 
-      <Border DockPanel.Dock="Top"
-              IsVisible="{Binding SupportsLocalGatewayHost}"
-              Padding="10,6"
-              BorderThickness="0,0,0,1"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <DockPanel LastChildFill="True">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" Margin="8,0,0,0">
-            <Button Content="启动" Command="{Binding StartLocalServiceCommand}" Padding="8,4" />
-            <Button Content="停止" Command="{Binding StopLocalServiceCommand}" Padding="8,4" />
-            <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" Padding="8,4" />
-          </StackPanel>
-          <TextBlock Text="{Binding LocalServiceStatusText}"
-                     FontSize="12"
+  <Panel>
+    <Grid Name="ShellRoot" RowDefinitions="Auto,*,Auto" Margin="{Binding RootPadding}">
+      <!-- Title bar (drag area on desktop; interactive elements opt out with the User role). -->
+      <Border Name="TitleBar"
+              Grid.Row="0"
+              Height="{DynamicResource Ais.TitleBarHeight}"
+              Background="Transparent"
+              Classes.minimal="{Binding IsMinimalMode}"
+              chrome:WindowDecorationProperties.ElementRole="TitleBar">
+        <Grid Name="TitleBarContent" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" Margin="4,0,12,0">
+          <Button Name="PaneToggle"
+                  Grid.Column="0"
+                  Classes="subtle icon"
+                  Width="40"
+                  Height="36"
+                  IsVisible="{Binding HasPane}"
+                  Command="{Binding TogglePaneCommand}"
+                  ToolTip.Tip="导航"
+                  AutomationProperties.Name="导航"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <c:FluentIcon Icon="line_horizontal_3" />
+          </Button>
+          <Image Name="BrandIcon"
+                 Grid.Column="1"
+                 Width="16"
+                 Height="16"
+                 Margin="12,0,0,0"
+                 VerticalAlignment="Center"
+                 RenderOptions.BitmapInterpolationMode="HighQuality"
+                 Source="avares://Ais2Api.Client.UI/Assets/ais2api-64.png" />
+          <TextBlock Grid.Column="2"
+                     Margin="12,0,0,0"
                      VerticalAlignment="Center"
-                     TextTrimming="CharacterEllipsis" />
-        </DockPanel>
+                     Classes="caption"
+                     Text="ais2api"
+                     IsVisible="{Binding !IsMinimalMode}" />
+          <Button Name="GatewaySwitcher"
+                  Grid.Column="3"
+                  Margin="8,0,0,0"
+                  Classes="subtle"
+                  VerticalAlignment="Center"
+                  ToolTip.Tip="切换网关"
+                  AutomationProperties.Name="切换网关"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:StatusDot Tone="{Binding HealthTone}" />
+              <TextBlock MaxWidth="220"
+                         VerticalAlignment="Center"
+                         Classes="truncate"
+                         Text="{Binding ActiveGatewayName}" />
+              <c:FluentIcon Icon="chevron_down" Width="12" Height="12" />
+            </StackPanel>
+            <Button.Flyout>
+              <Flyout Placement="BottomEdgeAlignedLeft">
+                <StackPanel Width="280" Spacing="2">
+                  <TextBlock Margin="12,4,12,6" Classes="caption secondary" Text="网关" />
+                  <TextBlock Margin="12,0,12,8"
+                             Classes="caption tertiary"
+                             TextWrapping="Wrap"
+                             Text="还没有添加网关。"
+                             IsVisible="{Binding !GatewayItems.Count}" />
+                  <ItemsControl ItemsSource="{Binding GatewayItems}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
+                        <Button Classes="subtle menu-row"
+                                Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).SelectGatewayCommand}"
+                                CommandParameter="{Binding}">
+                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                            <c:StatusDot Tone="{Binding Tone}" />
+                            <StackPanel Grid.Column="1">
+                              <TextBlock Classes="truncate" Text="{Binding Name}" />
+                              <TextBlock Classes="caption secondary" Text="{Binding StateText}" />
+                            </StackPanel>
+                            <c:FluentIcon Grid.Column="2" Icon="checkmark" IsVisible="{Binding IsActive}" />
+                          </Grid>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <Border Classes="divider" Margin="0,4" />
+                  <Button Classes="subtle menu-row"
+                          Command="{Binding NavigateToCommand}"
+                          CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                      <c:FluentIcon Icon="server" />
+                      <TextBlock Text="管理工作区" />
+                    </StackPanel>
+                  </Button>
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
+          <c:HealthPill Name="HealthPill"
+                        Grid.Column="5"
+                        Text="{Binding HealthText}"
+                        Tone="{Binding HealthTone}"
+                        ToolTip.Tip="{Binding HealthTooltip}"
+                        AutomationProperties.Name="{Binding HealthTooltip}"
+                        chrome:WindowDecorationProperties.ElementRole="User">
+            <c:HealthPill.Flyout>
+              <Flyout Placement="BottomEdgeAlignedRight">
+                <StackPanel Width="300" Spacing="12">
+                  <StackPanel Spacing="2">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <c:StatusDot Tone="{Binding HealthTone}" />
+                      <TextBlock Classes="body-strong" Text="{Binding HealthText}" />
+                    </StackPanel>
+                    <TextBlock Classes="caption secondary truncate" Text="{Binding ActiveGatewayName}" />
+                    <TextBlock Classes="caption tertiary" Text="{Binding ActiveGatewayKindText}" IsVisible="{Binding HasActiveGateway}" />
+                  </StackPanel>
+                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
+                    <TextBlock Classes="caption secondary" Text="版本" />
+                    <SelectableTextBlock Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayVersionText}" />
+                    <TextBlock Grid.Row="1" Classes="caption secondary" Text="运行时长" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayUptimeText}" />
+                    <TextBlock Grid.Row="2" Classes="caption secondary" Text="地址" />
+                    <SelectableTextBlock Grid.Row="2" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding GatewayAddressText}" />
+                  </Grid>
+                  <TextBlock Classes="caption critical" TextWrapping="Wrap" Text="{Binding GatewayErrorText}" IsVisible="{Binding HasGatewayError}" />
+                  <StackPanel Spacing="8" IsVisible="{Binding SupportsLocalGatewayHost}">
+                    <Border Classes="divider" Margin="0" />
+                    <TextBlock Classes="caption secondary" Text="{Binding LocalServiceStatusText}" TextWrapping="Wrap" />
+                    <WrapPanel ItemSpacing="8" LineSpacing="8">
+                      <Button Command="{Binding StartLocalServiceCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                          <c:FluentIcon Icon="play" />
+                          <TextBlock Text="启动" />
+                        </StackPanel>
+                      </Button>
+                      <Button Command="{Binding StopLocalServiceCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                          <c:FluentIcon Icon="stop" />
+                          <TextBlock Text="停止" />
+                        </StackPanel>
+                      </Button>
+                      <Button Command="{Binding RestartLocalServiceCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                          <c:FluentIcon Icon="arrow_clockwise" />
+                          <TextBlock Text="重启" />
+                        </StackPanel>
+                      </Button>
+                    </WrapPanel>
+                  </StackPanel>
+                </StackPanel>
+              </Flyout>
+            </c:HealthPill.Flyout>
+          </c:HealthPill>
+        </Grid>
       </Border>
 
-      <Border DockPanel.Dock="Bottom"
-              Padding="6"
-              BorderThickness="0,1,0,0"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-          <ItemsControl ItemsSource="{Binding NavigationItems}"
-                        IsEnabled="{Binding !IsPasswordChangeLocked}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="4" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:NavigationItemViewModel">
-                <Button Content="{Binding Label}"
-                        Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
-                        CommandParameter="{Binding Module}" />
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
+      <!-- Pane and content. The pane is drawn above the content so the compact overlay can cover it. -->
+      <Panel Grid.Row="1">
+        <Grid ColumnDefinitions="Auto,*">
+          <Border Name="PaneSpacer" Width="{Binding PaneReservedWidth}" />
+          <Border Name="ContentLayer" Grid.Column="1" Classes.minimal="{Binding IsMinimalMode}">
+            <TransitioningContentControl Name="PageHost"
+                                         Classes="page-host"
+                                         Classes.compact="{Binding IsCompactMode}"
+                                         Classes.minimal="{Binding IsMinimalMode}"
+                                         Content="{Binding CurrentPage}">
+              <TransitioningContentControl.PageTransition>
+                <c:EntrancePageTransition />
+              </TransitioningContentControl.PageTransition>
+            </TransitioningContentControl>
+          </Border>
+        </Grid>
+
+        <Border Name="PaneDismiss"
+                Margin="48,0,0,0"
+                Background="Transparent"
+                IsVisible="{Binding IsPaneOverlayOpen}" />
+
+        <Border Name="Pane"
+                HorizontalAlignment="Left"
+                Width="{Binding PaneWidth}"
+                ClipToBounds="True"
+                IsVisible="{Binding HasPane}"
+                IsEnabled="{Binding !IsPasswordChangeLocked}"
+                Classes.overlay="{Binding IsPaneOverlayOpen}">
+          <DockPanel Margin="0,4">
+            <ItemsControl DockPanel.Dock="Bottom" Margin="0,4,0,0" ItemsSource="{Binding FooterItems}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="2" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:NavigationItemViewModel">
+                  <c:NavigationViewItem Icon="{Binding Icon}"
+                                        IsSelected="{Binding IsSelected}"
+                                        Content="{Binding Label}"
+                                        Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                                        CommandParameter="{Binding Module}"
+                                        ToolTip.Tip="{Binding Label}"
+                                        ToolTip.ServiceEnabled="{Binding !$parent[UserControl].((vm:MainShellViewModel)DataContext).IsPaneOpen}"
+                                        AutomationProperties.Name="{Binding Label}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding PrimaryItems}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="2" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:NavigationItemViewModel">
+                    <c:NavigationViewItem Icon="{Binding Icon}"
+                                          IsSelected="{Binding IsSelected}"
+                                          Content="{Binding Label}"
+                                          Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                                          CommandParameter="{Binding Module}"
+                                          ToolTip.Tip="{Binding Label}"
+                                          ToolTip.ServiceEnabled="{Binding !$parent[UserControl].((vm:MainShellViewModel)DataContext).IsPaneOpen}"
+                                          AutomationProperties.Name="{Binding Label}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Panel>
+
+      <!-- Bottom tabs (narrow layout); hidden while the soft keyboard is open. -->
+      <Border Name="BottomTabs"
+              Grid.Row="2"
+              Padding="{Binding BottomTabsPadding}"
+              IsVisible="{Binding AreBottomTabsVisible}"
+              IsEnabled="{Binding !IsPasswordChangeLocked}">
+        <ItemsControl Margin="4,0" ItemsSource="{Binding BottomTabs}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <UniformGrid Rows="1" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:NavigationItemViewModel">
+              <c:NavigationViewItem Theme="{StaticResource NavigationTabItemTheme}"
+                                    Icon="{Binding Icon}"
+                                    IsSelected="{Binding IsSelected}"
+                                    Content="{Binding ShortLabel}"
+                                    Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                                    CommandParameter="{Binding Module}"
+                                    AutomationProperties.Name="{Binding Label}" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
       </Border>
+    </Grid>
 
-      <ContentControl Content="{Binding CurrentPage}" Margin="12" />
-    </DockPanel>
-  </Grid>
-  </Border>
+    <!-- InfoBar stack. Info and success close by themselves after a few seconds. -->
+    <Panel Margin="{Binding RootPadding}">
+      <ItemsControl Name="Toasts" ItemsSource="{Binding Notifications}" Classes.minimal="{Binding IsMinimalMode}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="8" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="svc:NotificationMessage">
+            <Border Classes="toast">
+              <c:InfoBar Severity="{Binding Severity}"
+                         Title="{Binding Title}"
+                         Message="{Binding Detail}"
+                         CloseCommand="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).DismissNotificationCommand}"
+                         CloseCommandParameter="{Binding}" />
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Panel>
 
-  <!-- Top-most reflection-free in-shell modal dialog overlay (used under ISingleViewApplicationLifetime) -->
-  <Border IsVisible="{Binding IsModalOpen}"
-          Background="#80000000"
-          Padding="{Binding EffectiveShellPadding}">
-    <Border MaxWidth="480"
-            Margin="16"
-            Padding="18"
-            CornerRadius="8"
-            BorderThickness="1"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Center"
-            Background="{DynamicResource SystemRegionBrush}"
-            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-      <StackPanel Spacing="12">
-        <TextBlock Text="{Binding ModalTitle}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
-        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
-          <TextBlock Text="{Binding ModalMessage}" TextWrapping="Wrap" />
-        </ScrollViewer>
-        <TextBox IsVisible="{Binding IsModalPromptVisible}"
-                 PlaceholderText="{Binding ModalPromptPlaceholder}"
-                 Text="{Binding ModalPromptText}"
-                 PasswordChar="{Binding ModalPasswordChar}" />
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-          <Button Content="{Binding ModalCancelText}"
-                  IsVisible="{Binding IsModalCancelVisible}"
-                  Command="{Binding CancelModalCommand}"
-                  MinWidth="84" />
-          <Button Content="{Binding ModalConfirmText}"
-                  Command="{Binding ConfirmModalCommand}"
-                  MinWidth="84" />
-        </StackPanel>
-      </StackPanel>
+    <!-- ContentDialog overlay, used on every platform. -->
+    <Border Name="DialogLayer" IsVisible="{Binding IsModalOpen}" Classes.minimal="{Binding IsMinimalMode}">
+      <Border Name="DialogCard" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid RowDefinitions="*,Auto">
+          <ScrollViewer Background="{DynamicResource Ais.DialogBodyBrush}">
+            <StackPanel Name="DialogBody" Margin="24" Spacing="12">
+              <TextBlock Margin="0,0,0,4" Classes="subtitle" TextWrapping="Wrap" Text="{Binding ModalTitle}" />
+              <SelectableTextBlock TextWrapping="Wrap" Text="{Binding ModalMessage}" />
+              <TextBox Name="DialogPrompt"
+                       IsVisible="{Binding IsModalPromptVisible}"
+                       PlaceholderText="{Binding ModalPromptPlaceholder}"
+                       Text="{Binding ModalPromptText}"
+                       PasswordChar="{Binding ModalPasswordChar}" />
+            </StackPanel>
+          </ScrollViewer>
+          <Border Name="DialogFooter"
+                  Grid.Row="1"
+                  Background="{DynamicResource Ais.DialogFooterBrush}"
+                  BorderBrush="{DynamicResource Ais.CardStrokeBrush}"
+                  BorderThickness="0,1,0,0">
+            <UniformGrid Rows="1" ColumnSpacing="8" Margin="{Binding BottomTabsPadding}">
+              <Button Name="DialogPrimary"
+                      Classes.accent="{Binding !IsModalDanger}"
+                      Classes.danger="{Binding IsModalDanger}"
+                      Classes="block"
+                      IsDefault="True"
+                      IsCancel="{Binding !IsModalCancelVisible}"
+                      Content="{Binding ModalConfirmText}"
+                      Command="{Binding ConfirmModalCommand}" />
+              <Button Classes="block"
+                      IsVisible="{Binding IsModalSecondaryVisible}"
+                      Content="{Binding ModalSecondaryText}"
+                      Command="{Binding SecondaryModalCommand}" />
+              <Button Classes="block"
+                      IsCancel="{Binding IsModalCancelVisible}"
+                      IsVisible="{Binding IsModalCancelVisible}"
+                      Content="{Binding ModalCancelText}"
+                      Command="{Binding CancelModalCommand}" />
+            </UniformGrid>
+          </Border>
+        </Grid>
+      </Border>
     </Border>
-  </Border>
-  </Grid>
+  </Panel>
 </UserControl>

@@ -4,7 +4,7 @@
              xmlns:models="using:Ais2Api.Acp.Models"
              x:Class="Ais2Api.Client.UI.Views.LogsView"
              x:DataType="vm:LogsViewModel">
-  <DockPanel LastChildFill="True">
+  <DockPanel Classes="page" LastChildFill="True">
     <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
