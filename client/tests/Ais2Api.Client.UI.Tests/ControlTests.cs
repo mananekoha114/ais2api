@@ -356,6 +356,119 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
     /// Shows a window whose content is a vertical panel filled by <paramref name="build"/>, lays it
     /// out in the given theme, runs the returned assertions and fails on any Avalonia warning.
     /// </summary>
+    [Fact]
+    public Task CardGridFillsColumnsOfEqualWidth() =>
+        RunInWindow("Light", 900, panel =>
+        {
+            var grid = new CardGrid { MinItemWidth = 200 };
+            for (int i = 0; i < 5; i++)
+            {
+                grid.Children.Add(new Border { Height = 40 + (i * 10) });
+            }
+
+            panel.Children.Add(grid);
+            return () =>
+            {
+                // 900 wide: four 200+ columns fit (4 * 200 + 3 * 12 <= 900); the fifth card wraps.
+                Assert.Equal(4, grid.ColumnCountFor(grid.Bounds.Width));
+                Control first = grid.Children[0];
+                Control fifth = grid.Children[4];
+                Assert.Equal(first.Bounds.Width, fifth.Bounds.Width, 3);
+                Assert.Equal(0, fifth.Bounds.Left, 3);
+                Assert.Equal(70 + 12, fifth.Bounds.Top, 3);
+                Assert.Equal(1, grid.ColumnCountFor(150));
+
+                grid.Columns = 2;
+                panel.UpdateLayout();
+                Assert.Equal(2, grid.ColumnCountFor(grid.Bounds.Width));
+                Assert.Equal((grid.Bounds.Width - 12) / 2, first.Bounds.Width, 3);
+            };
+        });
+
+    [Fact]
+    public Task AdaptiveAddsTheNarrowClassBelowItsWidth() =>
+        RunInWindow("Light", 900, panel =>
+        {
+            var host = new Border();
+            Adaptive.SetNarrowWidth(host, 640);
+            var wide = new Border { Height = 10, Classes = { "wide-only" } };
+            var narrow = new Border { Height = 10, Classes = { "narrow-only" } };
+            host.Child = new StackPanel { Children = { wide, narrow } };
+            panel.Children.Add(host);
+            return () =>
+            {
+                Assert.DoesNotContain(Adaptive.NarrowClass, host.Classes);
+                Assert.True(wide.IsVisible);
+                Assert.False(narrow.IsVisible);
+
+                panel.Width = 500;
+                panel.UpdateLayout();
+                Assert.Contains(Adaptive.NarrowClass, host.Classes);
+                Assert.False(wide.IsVisible);
+                Assert.True(narrow.IsVisible);
+
+                Adaptive.SetNarrowWidth(host, double.NaN);
+                Assert.DoesNotContain(Adaptive.NarrowClass, host.Classes);
+            };
+        });
+
+    [Fact]
+    public Task AdaptiveAddsTheMediumClassBelowItsSecondBreakpoint() =>
+        RunInWindow("Light", 800, panel =>
+        {
+            var host = new Border { Height = 10 };
+            Adaptive.SetNarrowWidth(host, 640);
+            Adaptive.SetMediumWidth(host, 880);
+            panel.Children.Add(host);
+            return () =>
+            {
+                // 800 is under the medium breakpoint but over the narrow one.
+                Assert.Contains(Adaptive.MediumClass, host.Classes);
+                Assert.DoesNotContain(Adaptive.NarrowClass, host.Classes);
+
+                panel.Width = 1000;
+                panel.UpdateLayout();
+                Assert.DoesNotContain(Adaptive.MediumClass, host.Classes);
+
+                panel.Width = 500;
+                panel.UpdateLayout();
+                Assert.Contains(Adaptive.MediumClass, host.Classes);
+                Assert.Contains(Adaptive.NarrowClass, host.Classes);
+
+                // Clearing one breakpoint keeps the other one working.
+                Adaptive.SetMediumWidth(host, double.NaN);
+                Assert.DoesNotContain(Adaptive.MediumClass, host.Classes);
+                Assert.Contains(Adaptive.NarrowClass, host.Classes);
+            };
+        });
+
+    [Fact]
+    public Task ShrinkFirstPanelKeepsBadgesNextToATrimmedName() =>
+        RunInWindow("Light", 600, panel =>
+        {
+            var name = new TextBlock { Text = new string('名', 80), TextTrimming = TextTrimming.CharacterEllipsis };
+            var badge = new Border { Width = 40, Height = 20 };
+            var hidden = new Border { Width = 50, Height = 20, IsVisible = false };
+            var row = new ShrinkFirstPanel { Width = 300, Spacing = 6, Children = { name, badge, hidden } };
+            var shortName = new TextBlock { Text = "短" };
+            var shortBadge = new Border { Width = 40, Height = 20 };
+            var shortRow = new ShrinkFirstPanel { Width = 300, Spacing = 6, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left, Children = { shortName, shortBadge } };
+            panel.Children.Add(row);
+            panel.Children.Add(shortRow);
+            return () =>
+            {
+                // A long name gives way (trimmed to whole characters) so the badge stays inside the row,
+                // right after it; hidden children take no space.
+                Assert.InRange(name.Bounds.Width, 200, 300 - 40 - 6);
+                Assert.Equal(name.Bounds.Right + 6, badge.Bounds.Left, 3);
+                Assert.True(badge.Bounds.Right <= 300);
+
+                // A short name keeps its width and the badge follows it.
+                Assert.Equal(shortName.Bounds.Right + 6, shortBadge.Bounds.Left, 3);
+                Assert.True(shortBadge.Bounds.Right < 300);
+            };
+        });
+
     private Task RunInWindow(string theme, double width, Func<StackPanel, Action> build) =>
         fixture.Session.Dispatch(() =>
         {

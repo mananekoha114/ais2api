@@ -6,10 +6,12 @@
 
 using System.Globalization;
 using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.ViewModels;
 
 namespace Ais2Api.Client.Shots;
 
-internal sealed record ShotPage(string Name, NavigationModule Module);
+/// <summary>A page to capture; <paramref name="Prepare"/> puts it in a particular state, such as an open panel.</summary>
+internal sealed record ShotPage(string Name, NavigationModule Module, Action<MainShellViewModel>? Prepare = null);
 
 internal readonly record struct ShotSize(int Width, int Height)
 {
@@ -24,8 +26,9 @@ internal sealed class ShotOptions
 
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
-                             workspace, dashboard, accounts, models, keys, usage, logs,
-                             config, diagnostics, settings, password, more
+                             workspace, dashboard, accounts, account-details, account-import,
+                             models, keys, usage, logs, config, diagnostics, settings,
+                             password, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -50,6 +53,17 @@ internal sealed class ShotOptions
         new("workspace", NavigationModule.WorkspaceConnect),
         new("dashboard", NavigationModule.DashboardQueue),
         new("accounts", NavigationModule.Accounts),
+        new("account-details", NavigationModule.Accounts, static shell =>
+        {
+            // The account with cooldowns and today's usage shows the most of the details panel.
+            AccountsViewModel accounts = shell.Accounts;
+            accounts.SelectedAccount = accounts.Accounts.FirstOrDefault(static row => row.Id == "demo-03") ?? accounts.Accounts.FirstOrDefault();
+        }),
+        new("account-import", NavigationModule.Accounts, static shell =>
+        {
+            shell.Accounts.OpenImportCommand.Execute(null);
+            shell.Accounts.IsVerifyImport = true;
+        }),
         new("models", NavigationModule.Models),
         new("keys", NavigationModule.Keys),
         new("usage", NavigationModule.Stats),

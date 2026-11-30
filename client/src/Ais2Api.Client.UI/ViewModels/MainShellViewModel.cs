@@ -151,6 +151,12 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         CurrentPage = WorkspaceConnect;
 
+        foreach (ModuleViewModelBase page in (ModuleViewModelBase[])
+            [WorkspaceConnect, ChangePassword, DashboardQueue, Accounts, Models, Keys, Stats, Logs, Config, Diagnostics, Settings, More])
+        {
+            page.NavigationRequested += module => _ = NavigateToAsync(module);
+        }
+
         WorkspaceConnect.ConnectedAndReady += OnGatewayConnected;
         ChangePassword.PasswordChanged += OnPasswordChanged;
         _context.Notifications.Changed += OnNotificationsChanged;

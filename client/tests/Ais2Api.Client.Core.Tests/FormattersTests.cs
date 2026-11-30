@@ -355,6 +355,100 @@ public sealed class FormattersTests
             GatewayFormatters.DescribeHealth(connected, null, passwordChangeRequired: true));
     }
 
+    [Fact]
+    public void TokensPerSecond_MatchesTheServerQueueFormula()
+    {
+        // Generation time starts at the first token when there is one.
+        Assert.Equal(40.0, GatewayFormatters.TokensPerSecond(100, 3000, 500));
+        Assert.Equal(50.0, GatewayFormatters.TokensPerSecond(100, 2000, null));
+        Assert.Equal(100_000.0, GatewayFormatters.TokensPerSecond(100, 500, 500));
+        Assert.Equal(0.0, GatewayFormatters.TokensPerSecond(0, 3000, 500));
+        Assert.Equal(0.0, GatewayFormatters.TokensPerSecond(10, 0, null));
+    }
+
+    [Fact]
+    public void DescribeReadinessIssues_NamesTheMissingPrerequisites()
+    {
+        Assert.Equal(
+            ["尚未配置任何 API 密钥", "尚未导入账号"],
+            GatewayFormatters.DescribeReadinessIssues(0, 0, 0, localSetupAvailable: false));
+        Assert.Equal(
+            ["没有可用账号（禁用、过期或冷却中）"],
+            GatewayFormatters.DescribeReadinessIssues(2, 3, 0, localSetupAvailable: false));
+
+        // Keys and accounts are fine, so the browser is what is missing.
+        Assert.Equal(
+            ["浏览器运行环境未就绪，可在下方“本机初始化”中准备"],
+            GatewayFormatters.DescribeReadinessIssues(1, 1, 1, localSetupAvailable: true));
+        Assert.Contains("ais2api doctor", Assert.Single(GatewayFormatters.DescribeReadinessIssues(null, null, 0, localSetupAvailable: false)));
+    }
+
+    [Fact]
+    public void GetDailyQuotaSummary_UsesTheMostUsedLimit()
+    {
+        DailyQuotaSummary unused = GatewayFormatters.GetDailyQuotaSummary(new AccountDto { Id = "demo" });
+        Assert.Equal((0.0, "今日未使用", false), (unused.Ratio, unused.Text, unused.HasLimits));
+
+        DailyQuotaSummary partial = GatewayFormatters.GetDailyQuotaSummary(new AccountDto
+        {
+            Id = "demo",
+            DailyUsage =
+            [
+                new DailyUsageDto { Model = "models/gemini-3.1-flash-lite", Requests = 10, RequestLimit = 40, Tokens = 600_000, TokenLimit = 1_000_000 },
+                new DailyUsageDto { Model = "models/gemini-3.1-pro", Requests = 1 },
+            ],
+        });
+        Assert.Equal(0.6, partial.Ratio, 6);
+        Assert.Equal("60.0%", partial.Text);
+        Assert.Equal(0, partial.ExhaustedCount);
+        Assert.Equal(2, partial.Title.Split('\n').Length);
+        Assert.StartsWith("gemini-3.1-flash-lite：次数 ", partial.Title);
+
+        DailyQuotaSummary exhausted = GatewayFormatters.GetDailyQuotaSummary(new AccountDto
+        {
+            Id = "demo",
+            DailyUsage = [new DailyUsageDto { Model = "models/gemini-3.1-pro", Requests = 50, RequestLimit = 50, Exhausted = true }],
+        });
+        Assert.Equal((1.0, "1 个模型用完", 1), (exhausted.Ratio, exhausted.Text, exhausted.ExhaustedCount));
+        Assert.EndsWith("（已用完）", exhausted.Title);
+
+        DailyQuotaSummary unknown = GatewayFormatters.GetDailyQuotaSummary(new AccountDto
+        {
+            Id = "demo",
+            DailyUsage = [new DailyUsageDto { Model = "models/custom", Requests = 3 }],
+        });
+        Assert.Equal("无已知上限", unknown.Text);
+    }
+
+    [Fact]
+    public void AccountInitial_TakesTheFirstTextElement()
+    {
+        Assert.Equal("D", GatewayFormatters.AccountInitial("demo account"));
+        Assert.Equal("演", GatewayFormatters.AccountInitial("  演示账号"));
+        Assert.Equal("?", GatewayFormatters.AccountInitial("   "));
+        Assert.Equal("?", GatewayFormatters.AccountInitial(null));
+    }
+
+    [Fact]
+    public void DescribeProbeImport_ExplainsTheLimitsOfTheCheck()
+    {
+        Assert.Equal(
+            "仅验证了浏览器登录身份，生成能力需另行确认。",
+            GatewayFormatters.DescribeProbeImport(new AccountProbeImportResponse { ImportedCount = 1 }));
+        Assert.StartsWith(
+            "已接近导入超时",
+            GatewayFormatters.DescribeProbeImport(new AccountProbeImportResponse
+            {
+                Details = new AccountProbeImportDetailsDto { DeadlineReached = true, Truncated = true },
+            }));
+        Assert.Equal(
+            "已达到单次探测上限，可能还有更多账号索引未检查。已丢弃 2 个来源的 localStorage，仅导入 Cookie。",
+            GatewayFormatters.DescribeProbeImport(new AccountProbeImportResponse
+            {
+                Details = new AccountProbeImportDetailsDto { Truncated = true, DiscardedOrigins = 2 },
+            }));
+    }
+
     private static Dictionary<string, JsonElement> ParseDict(string json)
     {
         using JsonDocument doc = JsonDocument.Parse(json);

@@ -168,10 +168,16 @@ public sealed class ShellAndCoreModulesTests
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
         await shell.DashboardQueue.RefreshAsync();
 
+        Assert.True(string.IsNullOrEmpty(shell.DashboardQueue.ErrorMessage), shell.DashboardQueue.LastException?.ToString());
         Assert.Equal("就绪", shell.DashboardQueue.ServiceStateText);
         Assert.Equal("1 小时 2 分", shell.DashboardQueue.UptimeText);
         Assert.True(shell.DashboardQueue.HasActiveRequest);
-        Assert.Contains("41.5 tok/s", shell.DashboardQueue.ActiveRequestMetrics);
+        Assert.Equal("41.5", shell.DashboardQueue.ActiveTpsText);
+        Assert.Equal("95 ms", shell.DashboardQueue.ActiveTtftText);
+        Assert.Equal("120", shell.DashboardQueue.ActiveTokensText);
+        Assert.Equal("Anthropic Messages · 流式 · SpiderMonkey · 第 1 次尝试 · 第 2 轮", shell.DashboardQueue.ActiveDetailText);
+        Assert.Equal([41.5], shell.DashboardQueue.TokensPerSecondSamples);
+        Assert.Equal("1 · 3", shell.DashboardQueue.QueueValueText);
         Assert.Single(shell.DashboardQueue.WaitingRequests);
 
         await shell.DashboardQueue.CancelRequestAsync("req-wait-2");
@@ -234,13 +240,15 @@ public sealed class ShellAndCoreModulesTests
             "开箱即用已就绪：SpiderMonkey 内置就绪 · Camoufox 随包内置 (158.0.1-beta.41) · fpgen 已内嵌",
             shell.DashboardQueue.RuntimeEnginesSummaryText);
 
-        Assert.Equal(["auto", "camoufox", "spidermonkey"], shell.DashboardQueue.SetupBackendOptions);
+        Assert.Equal(["auto", "camoufox", "spidermonkey"], shell.DashboardQueue.SetupBackendChoices.Select(static choice => choice.Key));
         Assert.Equal("auto", shell.DashboardQueue.SetupBackend);
+        Assert.Same(BackendChoice.Auto, shell.DashboardQueue.SelectedSetupBackend);
 
         await shell.DashboardQueue.RunLocalSetupAsync();
         Assert.Null(host.LastSetupBackend);
 
-        shell.DashboardQueue.SetupBackend = "camoufox";
+        shell.DashboardQueue.SelectedSetupBackend = BackendChoice.Camoufox;
+        Assert.Equal("camoufox", shell.DashboardQueue.SetupBackend);
         await shell.DashboardQueue.RunLocalSetupAsync();
         Assert.Equal("camoufox", host.LastSetupBackend);
 

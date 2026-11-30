@@ -12,6 +12,7 @@ using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
@@ -68,7 +69,13 @@ public abstract partial class ModuleViewModelBase : ObservableObject
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
+    /// <summary>Raised when the page asks the shell to show another page, for example from a "manage accounts" link.</summary>
+    public event Action<NavigationModule>? NavigationRequested;
+
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
+
+    [RelayCommand]
+    private void RequestNavigation(NavigationModule module) => NavigationRequested?.Invoke(module);
 
     public virtual Task ActivateAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 

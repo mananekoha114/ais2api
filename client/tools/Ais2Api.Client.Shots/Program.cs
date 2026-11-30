@@ -118,8 +118,16 @@ internal static class ShotRunner
             int written = 0;
             foreach (ShotPage page in options.Pages)
             {
+                // Page variants open the accounts side panel; start every page without it.
+                shell.Accounts.ClosePanelCommand.Execute(null);
                 await shell.NavigateToAsync(page.Module);
                 await WaitIdleAsync(shell.CurrentPage);
+                if (page.Prepare is not null)
+                {
+                    page.Prepare(shell);
+                    await WaitIdleAsync(shell.CurrentPage);
+                    await PumpAsync(TimeSpan.FromMilliseconds(300));
+                }
                 if (shell.CurrentPage.HasError)
                 {
                     Console.Error.WriteLine($"warning: page '{page.Name}' reported an error: {shell.CurrentPage.ErrorMessage}");

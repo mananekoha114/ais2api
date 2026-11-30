@@ -139,6 +139,47 @@ public sealed record AccountImportRequest
     public string? Name { get; init; }
 }
 
+/// <summary>Result of <c>domain.accounts.import</c>, which stores the credentials as given.</summary>
+public sealed record AccountImportResponse
+{
+    public int Imported { get; init; }
+    public List<AccountDto> Accounts { get; init; } = [];
+}
+
+/// <summary>
+/// Parameters of <c>domain.accounts.probe_import</c>: the service opens a browser, confirms the Google
+/// identity and merges the verified accounts. Set exactly one of <see cref="Cookies"/> (Cookie header
+/// text, Netscape text or a Cookie array) and <see cref="StorageState"/>; the service rejects any other
+/// field, so unset values must stay null (they are not serialized).
+/// </summary>
+public sealed record AccountProbeImportRequest
+{
+    public JsonElement? Cookies { get; init; }
+    public JsonElement? StorageState { get; init; }
+    public string? NamePrefix { get; init; }
+
+    /// <summary>Google account index (<c>authuser</c>) as decimal digits; null probes indexes 0 to 7.</summary>
+    public string? AuthUser { get; init; }
+
+    /// <summary>Expected email, checked against the identity the browser finds.</summary>
+    public string? Email { get; init; }
+}
+
+public sealed record AccountProbeImportDetailsDto
+{
+    public bool? Truncated { get; init; }
+    public bool? DeadlineReached { get; init; }
+    public long? DiscardedOrigins { get; init; }
+}
+
+/// <summary>Result of <c>domain.accounts.probe_import</c>.</summary>
+public sealed record AccountProbeImportResponse
+{
+    public int ImportedCount { get; init; }
+    public List<AccountDto> Accounts { get; init; } = [];
+    public AccountProbeImportDetailsDto? Details { get; init; }
+}
+
 public sealed record AccountUpdateRequest
 {
     public string Id { get; init; } = string.Empty;

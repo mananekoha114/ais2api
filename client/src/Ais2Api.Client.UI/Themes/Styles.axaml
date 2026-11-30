@@ -6,4 +6,5 @@
   <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Surfaces.axaml" />
   <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Status.axaml" />
   <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Segmented.axaml" />
+  <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Controls/Lists.axaml" />
 </Styles>

@@ -1,121 +1,905 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.AccountsView"
              x:DataType="vm:AccountsViewModel">
-  <ScrollViewer>
-    <StackPanel Classes="page" Spacing="14">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-          <Button Content="刷新" Command="{Binding RefreshCommand}" />
-          <Button Content="轮换下一账号" Command="{Binding RotateNextCommand}" />
-          <Button Content="清除全部冷却" Command="{Binding ClearCooldownsCommand}" />
-        </StackPanel>
-        <TextBlock Text="账号池与加密同步" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-      </DockPanel>
+  <!--
+    Accounts (webui/src/views/AccountsView.vue): search, status filter and the account list (table
+    rows when wide, cards when narrow), with a side panel for the selected account, Cookie import and
+    encrypted backup. The panel sits right of the list, 360 DIPs wide, and covers the page when the
+    page is narrow.
+  -->
+  <UserControl.Resources>
+    <!-- Row menu, shared by every row; its DataContext is the row it opens from. -->
+    <MenuFlyout x:Key="AccountRowMenu" x:DataType="vm:AccountRowViewModel" Placement="BottomEdgeAlignedRight">
+      <MenuItem Header="设为首选"
+                Command="{Binding Owner.SelectActiveAccountCommand}"
+                CommandParameter="{Binding}"
+                IsEnabled="{Binding CanPrefer}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="star" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <MenuItem Header="{Binding ToggleDisableText}"
+                Command="{Binding Owner.ToggleDisableAccountCommand}"
+                CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="{Binding ToggleDisableIcon}" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <MenuItem Header="重命名" Command="{Binding Owner.RenameAccountCommand}" CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="edit" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <Separator />
+      <MenuItem Header="探测登录状态" Command="{Binding Owner.ProbeAccountCommand}" CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="scan" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <MenuItem Header="重新导入 Cookie…" Command="{Binding Owner.OpenReimportCommand}" CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="arrow_upload" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <Separator />
+      <MenuItem Header="清除全部冷却"
+                Command="{Binding Owner.ClearCooldownsCommand}"
+                CommandParameter="{Binding}"
+                IsEnabled="{Binding CanClearCooldowns}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="timer" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <MenuItem Header="重置失败与禁用状态" Command="{Binding Owner.ResetAccountCommand}" CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="arrow_reset" />
+        </MenuItem.Icon>
+      </MenuItem>
+      <Separator />
+      <MenuItem Header="删除账号"
+                Foreground="{DynamicResource Ais.CriticalBrush}"
+                Command="{Binding Owner.DeleteAccountCommand}"
+                CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="delete" />
+        </MenuItem.Icon>
+      </MenuItem>
+    </MenuFlyout>
+  </UserControl.Resources>
 
-      <TextBlock Text="{Binding QuotaResetSummary}" FontSize="12" Opacity="0.8" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+  <UserControl.Styles>
+    <!-- Page layout. Positions and visibility come from these styles only, never local values. -->
+    <Style Selector="Grid.accounts-root > Border.side-panel">
+      <Setter Property="IsVisible" Value="False" />
+      <Setter Property="Grid.Column" Value="1" />
+      <Setter Property="Width" Value="360" />
+      <Setter Property="BorderThickness" Value="1,0,0,0" />
+    </Style>
+    <Style Selector="Grid.accounts-root.panel-open > Border.side-panel">
+      <Setter Property="IsVisible" Value="True" />
+    </Style>
+    <Style Selector="Grid.accounts-root.narrow > Border.side-panel">
+      <Setter Property="Grid.Column" Value="0" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Grid.accounts-root.narrow.panel-open > ScrollViewer.list-scroller">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
 
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBox Width="260" PlaceholderText="按名称 / 邮箱 / ID / 等级搜索" Text="{Binding SearchQuery}" />
-        <Button Content="全部切换自动" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="auto" />
-        <Button Content="全部切换 SpiderMonkey" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="spidermonkey" />
-        <Button Content="全部切换 Camoufox" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="camoufox" />
-      </StackPanel>
+    <!-- Rows of the detail lists (quotas, cooldowns), divided by lines. -->
+    <Style Selector="Border.row">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="0,8" />
+    </Style>
 
-      <!-- Account list with collapsible Pacific daily quotas -->
-      <ListBox ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount}" MinHeight="180">
-        <ListBox.ItemTemplate>
-          <DataTemplate x:DataType="vm:AccountRowViewModel">
-            <StackPanel Spacing="6" Margin="4">
-              <DockPanel LastChildFill="True">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
-                  <Button Content="设为优先"
-                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).SelectActiveAccountCommand}"
-                          CommandParameter="{Binding}" />
-                  <Button Content="清冷却"
-                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).ClearCooldownsCommand}"
-                          CommandParameter="{Binding}" />
-                  <Button Content="启/禁用"
-                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).ToggleDisableAccountCommand}"
-                          CommandParameter="{Binding}" />
-                  <Button Content="删除"
-                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).DeleteAccountCommand}"
-                          CommandParameter="{Binding}" />
+    <!-- The backend column gives way first when the table gets tight; the details panel still shows it. -->
+    <Style Selector="TextBlock.col-backend">
+      <Setter Property="Width" Value="120" />
+    </Style>
+    <Style Selector=".medium TextBlock.col-backend">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+
+    <Style Selector="c|MeterBar.exhausted">
+      <Setter Property="FillBrush" Value="{DynamicResource Ais.CautionBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+
+    <Style Selector="TextBox.mono">
+      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid Classes="accounts-root"
+        Classes.panel-open="{Binding IsPanelOpen}"
+        ColumnDefinitions="*,Auto"
+        c:Adaptive.NarrowWidth="760">
+    <ScrollViewer Classes="list-scroller">
+      <StackPanel Classes="page">
+        <c:PageHeader Title="账号" Subtitle="管理 AI Studio 账号凭据、首选顺序与冷却状态。凭据本身不会返回到客户端。">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Classes="accent" Command="{Binding OpenImportCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="add" />
+                <TextBlock Text="导入账号" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding ProbeAllCommand}" IsEnabled="{Binding CanProbeAll}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:ProgressRing IsActive="{Binding IsProbingAll}" IsVisible="{Binding IsProbingAll}" />
+                <c:FluentIcon Icon="scan" IsVisible="{Binding !IsProbingAll}" />
+                <TextBlock Text="探测全部" />
+              </StackPanel>
+            </Button>
+            <Button Classes="icon" ToolTip.Tip="更多操作" AutomationProperties.Name="更多操作">
+              <c:FluentIcon Icon="more_horizontal" />
+              <Button.Flyout>
+                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                  <MenuItem Header="切换到下一个账号" Command="{Binding RotateNextCommand}" IsEnabled="{Binding CanRotate}">
+                    <MenuItem.Icon>
+                      <c:FluentIcon Icon="arrow_next" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="刷新" Command="{Binding RefreshCommand}">
+                    <MenuItem.Icon>
+                      <c:FluentIcon Icon="arrow_clockwise" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <Separator />
+                  <MenuItem Header="加密备份与同步…" Command="{Binding OpenTransferCommand}">
+                    <MenuItem.Icon>
+                      <c:FluentIcon Icon="lock_closed" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="导出 .ais2vault…" Command="{Binding ExportVaultToFileCommand}">
+                    <MenuItem.Icon>
+                      <c:FluentIcon Icon="arrow_download" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="导入 .ais2vault…" Command="{Binding ImportVaultFromFileCommand}">
+                    <MenuItem.Icon>
+                      <c:FluentIcon Icon="arrow_upload" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <Separator />
+                  <MenuItem Header="全部账号使用自动后端" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="auto">
+                    <MenuItem.Icon>
+                      <c:FluentIcon Icon="desktop" />
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="全部账号使用 Camoufox" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="camoufox" />
+                  <MenuItem Header="全部账号使用 SpiderMonkey" Command="{Binding SetAllAccountsBackendCommand}" CommandParameter="spidermonkey" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
+          </StackPanel>
+        </c:PageHeader>
+
+        <StackPanel Spacing="12">
+          <c:InfoBar Severity="Error"
+                     Title="加载失败"
+                     Message="{Binding ErrorMessage}"
+                     IsClosable="False"
+                     IsVisible="{Binding HasError}" />
+          <c:InfoBar Severity="Info"
+                     Title="正在探测"
+                     Message="后端正在通过浏览器逐个确认账号身份，可能需要数分钟。"
+                     IsClosable="False"
+                     IsVisible="{Binding IsProbingAll}" />
+
+          <Expander HorizontalAlignment="Stretch">
+            <Expander.Header>
+              <StackPanel Spacing="2" Margin="0,8">
+                <c:ShrinkFirstPanel Spacing="12">
+                  <TextBlock Classes="body-strong" Text="每日额度" />
+                  <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasQuotaProblem}">
+                    <c:FluentIcon Width="12"
+                                  Height="12"
+                                  VerticalAlignment="Center"
+                                  Icon="warning"
+                                  Foreground="{DynamicResource Ais.CautionBrush}" />
+                    <TextBlock Classes="caption caution" VerticalAlignment="Center" Text="额度数据更新失败" />
+                  </StackPanel>
+                </c:ShrinkFirstPanel>
+                <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding QuotaResetSummary}" />
+              </StackPanel>
+            </Expander.Header>
+            <StackPanel Spacing="8">
+              <c:InfoBar Severity="Warning"
+                         Title="额度数据更新失败，继续使用已保存的数据"
+                         Message="{Binding QuotaProblemText}"
+                         IsClosable="False"
+                         IsVisible="{Binding HasQuotaProblem}" />
+              <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding QuotaSourceText}" />
+              <TextBlock Classes="caption secondary"
+                         TextWrapping="Wrap"
+                         Text="AI Studio Playground 的每日额度按订阅等级区分，在太平洋时间零点重置（北京时间冬令时 16:00、夏令时 15:00），次数或 Token 任一项用完即当日不可用；Plus 账号的额度与 Free 相同。额度表是社区观测值，从项目仓库自动更新，可能随 Google 调整而变化。换号时跳过订阅等级无法使用该模型的账号，并优先使用低等级账号；今日用量只统计经本服务发出的请求，估算用完的账号排到最后但不会被拒绝。" />
+              <Button HorizontalAlignment="Left" Command="{Binding RefreshQuotasCommand}" IsEnabled="{Binding !IsRefreshingQuotas}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:ProgressRing IsActive="{Binding IsRefreshingQuotas}" IsVisible="{Binding IsRefreshingQuotas}" />
+                  <c:FluentIcon Icon="arrow_clockwise" IsVisible="{Binding !IsRefreshingQuotas}" />
+                  <TextBlock Text="检查额度数据更新" />
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                  <CheckBox IsChecked="{Binding IsSelectedForSync}" />
-                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
-                  <TextBlock Text="{Binding StateText}" FontSize="12" />
-                  <TextBlock Text="{Binding TierText}" ToolTip.Tip="{Binding TierTitle}" FontSize="12" FontWeight="SemiBold" />
-                  <TextBlock Text="{Binding BackendText}" ToolTip.Tip="{Binding BackendTitle}" FontSize="12" Opacity="0.8" />
-                </StackPanel>
-              </DockPanel>
-
-              <Expander Header="太平洋每日额度明细" IsVisible="{Binding HasDailyQuotas}" IsExpanded="{Binding IsQuotaExpanded}">
-                <ItemsControl ItemsSource="{Binding DailyQuotas}" Margin="0,4,0,0">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:DailyQuotaRowViewModel">
-                      <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,2">
-                        <TextBlock Text="{Binding Model}" Width="220" />
-                        <TextBlock Text="{Binding RequestsCell}" Width="110" />
-                        <TextBlock Text="{Binding TokensCell}" Width="160" />
-                      </StackPanel>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-              </Expander>
+              </Button>
             </StackPanel>
-          </DataTemplate>
-        </ListBox.ItemTemplate>
-      </ListBox>
+          </Expander>
 
-      <!-- Selected account fingerprint & backend editor -->
-      <Expander Header="选中账号指纹与后端配置">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox Width="180" PlaceholderText="时区（留空跟随宿主机）" Text="{Binding FingerprintTimezone}" />
-            <TextBox Width="150" PlaceholderText="语言区域（如 en-US）" Text="{Binding FingerprintLocale}" />
-            <TextBox Width="150" PlaceholderText="auto / camoufox / spidermonkey" Text="{Binding FingerprintBackend}" />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="保存指纹设置" Command="{Binding UpdateFingerprintCommand}" />
-            <Button Content="重新生成随机指纹" Command="{Binding RegenerateFingerprintCommand}" />
-          </StackPanel>
-        </StackPanel>
-      </Expander>
+          <WrapPanel ItemSpacing="12" LineSpacing="8">
+            <TextBox Width="320"
+                     Text="{Binding SearchQuery}"
+                     PlaceholderText="搜索名称、邮箱或 ID"
+                     AutomationProperties.Name="搜索账号">
+              <TextBox.InnerLeftContent>
+                <c:FluentIcon Margin="10,0,0,0"
+                              VerticalAlignment="Center"
+                              Icon="search"
+                              Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+              </TextBox.InnerLeftContent>
+            </TextBox>
+            <ListBox Classes="segmented"
+                     ItemsSource="{Binding FilterOptions}"
+                     SelectedItem="{Binding SelectedFilterOption}"
+                     AutomationProperties.Name="筛选">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:AccountFilterOption">
+                  <TextBlock Text="{Binding Text}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </WrapPanel>
 
-      <!-- Paste / file Cookie import -->
-      <Expander Header="导入账号 Cookie（粘贴或文件）">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <TextBox PlaceholderText="备注名称（可选）" Text="{Binding ImportAccountName}" />
-          <TextBox AcceptsReturn="True" Height="80" PlaceholderText="粘贴 Cookie JSON 或 Netscape 文本" Text="{Binding ImportCookieText}" />
-          <CheckBox Content="导入后自动探测账号可用性（probe_import）" IsChecked="{Binding ProbeOnImport}" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="从文件读取" Command="{Binding ImportCookieFromFileCommand}" />
-            <Button Content="执行导入" Command="{Binding ImportCookieFromTextCommand}" />
+          <StackPanel Spacing="8" IsVisible="{Binding IsLoading}">
+            <Border Classes="skeleton" Height="64" />
+            <Border Classes="skeleton" Height="64" />
+            <Border Classes="skeleton" Height="64" />
           </StackPanel>
-        </StackPanel>
-      </Expander>
 
-      <!-- ACP Exclusive .ais2vault & Cross-Gateway Sync -->
-      <Border Padding="14" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <StackPanel Spacing="10">
-          <TextBlock Text=".ais2vault 加密账号包与跨网关一键直推同步（ACP v2 独占）" FontWeight="SemiBold" />
-          <TextBox PasswordChar="●" PlaceholderText="加密/解密口令（>= 8 字节，用于文件导出/导入）" Text="{Binding VaultPassphrase}" />
-          <CheckBox Content="导出时包含模型目录（model_catalog）" IsChecked="{Binding VaultIncludeModels}" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="导出 .ais2vault 文件" Command="{Binding ExportVaultToFileCommand}" />
-            <Button Content="导入 .ais2vault 文件" Command="{Binding ImportVaultFromFileCommand}" />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <ComboBox Width="220" ItemsSource="{Binding SyncTargetGatewayIds}" SelectedItem="{Binding SelectedSyncTargetGatewayId}" />
-            <Button Content="同步选中账号到目标网关（内存直推）" Command="{Binding SyncAccountsToTargetGatewayCommand}" />
-          </StackPanel>
+          <Border Classes="card" IsVisible="{Binding ShowEmpty}">
+            <c:EmptyState Icon="people"
+                          Title="还没有账号"
+                          Message="导入 AI Studio 的 Cookie 或 storage state 后，网关才能代理生成请求。">
+              <Button Classes="accent" Command="{Binding OpenImportCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="add" />
+                  <TextBlock Text="导入账号" />
+                </StackPanel>
+              </Button>
+            </c:EmptyState>
+          </Border>
+          <Border Classes="card" IsVisible="{Binding ShowNoMatch}">
+            <c:EmptyState Icon="filter_dismiss" Title="没有匹配的账号" />
+          </Border>
+
+          <Border Classes="card flush"
+                  IsVisible="{Binding HasVisibleAccounts}"
+                  Grid.IsSharedSizeScope="True"
+                  c:Adaptive.NarrowWidth="640"
+                  c:Adaptive.MediumWidth="880">
+            <StackPanel>
+              <Grid Classes="table-head wide-only">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="RowCheck" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="RowAvatar" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="RowState" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="RowTier" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="176" />
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="RowMenu" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="账号" />
+                <TextBlock Grid.Column="3" Margin="16,0,0,0" Text="状态" />
+                <TextBlock Grid.Column="4" Margin="8,0,0,0" Text="等级" />
+                <TextBlock Grid.Column="5" Classes="col-backend" Margin="16,0,0,0" Text="后端" />
+                <TextBlock Grid.Column="6" Margin="16,0,0,0" Text="今日额度" />
+              </Grid>
+              <ListBox Classes="rows"
+                       ItemsSource="{Binding Accounts}"
+                       SelectedItem="{Binding SelectedAccount}"
+                       AutomationProperties.Name="账号列表">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:AccountRowViewModel">
+                    <Panel Classes.dim="{Binding Disabled}">
+                      <!-- Wide: one table row. -->
+                      <Grid Classes="wide-only">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="RowCheck" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="RowAvatar" />
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="RowState" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="RowTier" />
+                          <ColumnDefinition Width="Auto" />
+                          <ColumnDefinition Width="176" />
+                          <ColumnDefinition Width="Auto" SharedSizeGroup="RowMenu" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox Margin="0,0,8,0"
+                                  MinWidth="0"
+                                  IsChecked="{Binding IsSelectedForSync}"
+                                  IsVisible="{Binding Owner.IsTransferOpen}"
+                                  AutomationProperties.Name="选择此账号" />
+                        <Border Grid.Column="1" Classes="avatar" Margin="0,0,12,0">
+                          <TextBlock Text="{Binding Initial}" />
+                        </Border>
+                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
+                          <c:ShrinkFirstPanel>
+                            <TextBlock Classes="body-strong truncate" VerticalAlignment="Center" Text="{Binding DisplayName}" />
+                            <Border Classes="badge accent" IsVisible="{Binding IsPreferred}">
+                              <StackPanel Orientation="Horizontal" Spacing="4">
+                                <c:FluentIcon VerticalAlignment="Center" Icon="star" IsFilled="True" />
+                                <TextBlock VerticalAlignment="Center" Text="首选" />
+                              </StackPanel>
+                            </Border>
+                            <Border Classes="badge success" IsVisible="{Binding IsActiveGeneration}">
+                              <StackPanel Orientation="Horizontal" Spacing="4">
+                                <c:FluentIcon VerticalAlignment="Center" Icon="record" IsFilled="True" />
+                                <TextBlock VerticalAlignment="Center" Text="生成中" />
+                              </StackPanel>
+                            </Border>
+                            <Border Classes="badge caution" IsVisible="{Binding HasExhausted}" ToolTip.Tip="{Binding ExhaustedTitle}">
+                              <TextBlock VerticalAlignment="Center" Text="{Binding ExhaustedText}" />
+                            </Border>
+                          </c:ShrinkFirstPanel>
+                          <TextBlock Classes="caption secondary truncate" Text="{Binding Caption}" />
+                        </StackPanel>
+                        <c:StatusBadge Grid.Column="3"
+                                       Margin="16,0,0,0"
+                                       HorizontalAlignment="Left"
+                                       Tone="{Binding StateTone}"
+                                       Icon="{Binding StateIcon}"
+                                       Text="{Binding StateText}" />
+                        <Border Grid.Column="4"
+                                Classes="badge"
+                                Classes.outline="{Binding TierKnown}"
+                                Margin="8,0,0,0"
+                                ToolTip.Tip="{Binding TierTitle}">
+                          <TextBlock VerticalAlignment="Center" Text="{Binding TierText}" />
+                        </Border>
+                        <TextBlock Grid.Column="5"
+                                   Classes="caption secondary truncate col-backend"
+                                   Margin="16,0,0,0"
+                                   VerticalAlignment="Center"
+                                   Text="{Binding BackendText}"
+                                   ToolTip.Tip="{Binding BackendTitle}" />
+                        <StackPanel Grid.Column="6"
+                                    Margin="16,0,0,0"
+                                    Spacing="4"
+                                    VerticalAlignment="Center"
+                                    Background="Transparent"
+                                    ToolTip.Tip="{Binding QuotaTitle}">
+                          <c:MeterBar Classes.exhausted="{Binding HasExhausted}" Value="{Binding QuotaRatio}" />
+                          <TextBlock Classes="caption secondary tabular" Text="{Binding QuotaText}" />
+                        </StackPanel>
+                        <Button Grid.Column="7"
+                                Classes="subtle icon"
+                                Margin="8,0,0,0"
+                                Flyout="{StaticResource AccountRowMenu}"
+                                ToolTip.Tip="更多操作"
+                                AutomationProperties.Name="更多操作">
+                          <c:FluentIcon Icon="more_horizontal" />
+                        </Button>
+                      </Grid>
+
+                      <!-- Narrow: a card with the name, badges and quota under each other. -->
+                      <Grid Classes="narrow-only" ColumnDefinitions="Auto,Auto,*,Auto">
+                        <CheckBox Margin="0,0,8,0"
+                                  MinWidth="0"
+                                  VerticalAlignment="Center"
+                                  IsChecked="{Binding IsSelectedForSync}"
+                                  IsVisible="{Binding Owner.IsTransferOpen}"
+                                  AutomationProperties.Name="选择此账号" />
+                        <Border Grid.Column="1" Classes="avatar" Margin="0,0,12,0" VerticalAlignment="Top">
+                          <TextBlock Text="{Binding Initial}" />
+                        </Border>
+                        <StackPanel Grid.Column="2" Spacing="4">
+                          <c:ShrinkFirstPanel>
+                            <TextBlock Classes="body-strong truncate" VerticalAlignment="Center" Text="{Binding DisplayName}" />
+                            <c:FluentIcon Width="14"
+                                          Height="14"
+                                          VerticalAlignment="Center"
+                                          Icon="star"
+                                          IsFilled="True"
+                                          Foreground="{DynamicResource Ais.CautionBrush}"
+                                          IsVisible="{Binding IsPreferred}"
+                                          ToolTip.Tip="首选账号" />
+                            <Ellipse Classes="dot success" IsVisible="{Binding IsActiveGeneration}" ToolTip.Tip="生成中" />
+                          </c:ShrinkFirstPanel>
+                          <TextBlock Classes="caption secondary truncate" Text="{Binding Caption}" />
+                          <WrapPanel ItemSpacing="6" LineSpacing="6">
+                            <c:StatusBadge Tone="{Binding StateTone}" Icon="{Binding StateIcon}" Text="{Binding StateText}" />
+                            <Border Classes="badge" Classes.outline="{Binding TierKnown}" ToolTip.Tip="{Binding TierTitle}">
+                              <TextBlock VerticalAlignment="Center" Text="{Binding TierText}" />
+                            </Border>
+                            <Border Classes="badge caution" IsVisible="{Binding HasExhausted}" ToolTip.Tip="{Binding ExhaustedTitle}">
+                              <TextBlock VerticalAlignment="Center" Text="{Binding ExhaustedText}" />
+                            </Border>
+                          </WrapPanel>
+                        </StackPanel>
+                        <Button Grid.Column="3"
+                                Classes="subtle icon"
+                                Margin="8,0,0,0"
+                                VerticalAlignment="Top"
+                                Flyout="{StaticResource AccountRowMenu}"
+                                ToolTip.Tip="更多操作"
+                                AutomationProperties.Name="更多操作">
+                          <c:FluentIcon Icon="more_horizontal" />
+                        </Button>
+                      </Grid>
+                    </Panel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+          </Border>
         </StackPanel>
-      </Border>
-    </StackPanel>
-  </ScrollViewer>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Classes="side-panel"
+            Background="{DynamicResource Ais.CardDefaultBrush}"
+            BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
+      <Grid RowDefinitions="Auto,*">
+        <Grid Margin="12,12,12,4" ColumnDefinitions="Auto,*,Auto">
+          <Button Classes="subtle icon narrow-only"
+                  Margin="0,0,8,0"
+                  Command="{Binding ClosePanelCommand}"
+                  ToolTip.Tip="返回"
+                  AutomationProperties.Name="返回">
+            <c:FluentIcon Icon="chevron_left" />
+          </Button>
+          <TextBlock Grid.Column="1"
+                     Classes="subtitle truncate"
+                     Margin="8,0,0,0"
+                     VerticalAlignment="Center"
+                     Text="{Binding PanelTitle}" />
+          <Button Grid.Column="2"
+                  Classes="subtle icon wide-only"
+                  Command="{Binding ClosePanelCommand}"
+                  ToolTip.Tip="关闭"
+                  AutomationProperties.Name="关闭">
+            <c:FluentIcon Icon="dismiss" />
+          </Button>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1">
+          <Panel Margin="20,8,20,24">
+            <!-- Details of the selected account. -->
+            <StackPanel Spacing="20" IsVisible="{Binding IsDetailsOpen}">
+              <ContentControl HorizontalContentAlignment="Stretch" Content="{Binding SelectedAccount}">
+                <ContentControl.ContentTemplate>
+                  <DataTemplate x:DataType="vm:AccountRowViewModel">
+                    <StackPanel Spacing="20">
+                      <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                          <Border Classes="avatar">
+                            <TextBlock Text="{Binding Initial}" />
+                          </Border>
+                          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Classes="body-strong truncate" Text="{Binding DisplayName}" />
+                            <TextBlock Classes="caption secondary truncate" Text="{Binding Caption}" />
+                          </StackPanel>
+                        </Grid>
+                        <WrapPanel ItemSpacing="6" LineSpacing="6">
+                          <c:StatusBadge Tone="{Binding StateTone}"
+                                         Icon="{Binding StateIcon}"
+                                         Text="{Binding StateText}" />
+                          <Border Classes="badge"
+                                  Classes.outline="{Binding TierKnown}"
+                                  ToolTip.Tip="{Binding TierTitle}">
+                            <TextBlock VerticalAlignment="Center" Text="{Binding TierText}" />
+                          </Border>
+                          <Border Classes="badge accent" IsVisible="{Binding IsPreferred}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                              <c:FluentIcon VerticalAlignment="Center" Icon="star" IsFilled="True" />
+                              <TextBlock VerticalAlignment="Center" Text="首选" />
+                            </StackPanel>
+                          </Border>
+                          <Border Classes="badge success" IsVisible="{Binding IsActiveGeneration}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                              <c:FluentIcon VerticalAlignment="Center" Icon="record" IsFilled="True" />
+                              <TextBlock VerticalAlignment="Center" Text="生成中" />
+                            </StackPanel>
+                          </Border>
+                          <Border Classes="badge caution"
+                                  IsVisible="{Binding HasExhausted}"
+                                  ToolTip.Tip="{Binding ExhaustedTitle}">
+                            <TextBlock VerticalAlignment="Center" Text="{Binding ExhaustedText}" />
+                          </Border>
+                        </WrapPanel>
+                        <WrapPanel ItemSpacing="8" LineSpacing="8">
+                          <Button Classes="accent" Command="{Binding Owner.SelectActiveAccountCommand}" CommandParameter="{Binding}" IsVisible="{Binding CanPrefer}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <c:FluentIcon Icon="star" />
+                              <TextBlock Text="设为首选" />
+                            </StackPanel>
+                          </Button>
+                          <Button Command="{Binding Owner.ToggleDisableAccountCommand}" CommandParameter="{Binding}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <c:FluentIcon Icon="{Binding ToggleDisableIcon}" />
+                              <TextBlock Text="{Binding ToggleDisableText}" />
+                            </StackPanel>
+                          </Button>
+                          <Button Command="{Binding Owner.ProbeAccountCommand}" CommandParameter="{Binding}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <c:FluentIcon Icon="scan" />
+                              <TextBlock Text="探测登录状态" />
+                            </StackPanel>
+                          </Button>
+                        </WrapPanel>
+                      </StackPanel>
+
+                      <StackPanel Spacing="8">
+                        <TextBlock Classes="body-strong" Text="账号信息" />
+                        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="8">
+                          <TextBlock Classes="caption secondary" Text="ID" />
+                          <SelectableTextBlock Grid.Column="1"
+                                               FontFamily="{DynamicResource Ais.FontMono}"
+                                               FontSize="{DynamicResource Ais.FontSizeCaption}"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding Id}" />
+                          <TextBlock Grid.Row="1" Classes="caption secondary" Text="邮箱" />
+                          <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding EmailText}" />
+                          <TextBlock Grid.Row="2" Classes="caption secondary" Text="账号索引" />
+                          <TextBlock Grid.Row="2" Grid.Column="1" Classes="caption" Text="{Binding AuthUserText}" />
+                          <TextBlock Grid.Row="3" Classes="caption secondary" Text="订阅等级" />
+                          <TextBlock Grid.Row="3" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding TierText}" ToolTip.Tip="{Binding TierTitle}" />
+                          <TextBlock Grid.Row="4" Classes="caption secondary" Text="浏览器后端" />
+                          <TextBlock Grid.Row="4" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding BackendText}" ToolTip.Tip="{Binding BackendTitle}" />
+                          <TextBlock Grid.Row="5" Classes="caption secondary" Text="指纹种子" />
+                          <TextBlock Grid.Row="5"
+                                     Grid.Column="1"
+                                     Classes="caption mono"
+                                     TextWrapping="Wrap"
+                                     Text="{Binding SeedText}"
+                                     ToolTip.Tip="{Binding FingerprintTitle}" />
+                        </Grid>
+                      </StackPanel>
+
+                      <StackPanel Spacing="4" IsVisible="{Binding HasDailyQuotas}">
+                        <TextBlock Classes="body-strong" Margin="0,0,0,4" Text="今日额度" />
+                        <ItemsControl ItemsSource="{Binding DailyQuotas}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:DailyQuotaRowViewModel">
+                              <Border Classes="row">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                  <StackPanel>
+                                    <TextBlock Classes="caption mono truncate" Text="{Binding Model}" />
+                                    <TextBlock Classes="caption secondary tabular">
+                                      <Run Text="次数 " /><Run Text="{Binding RequestsCell}" /><Run Text=" · Token " /><Run Text="{Binding TokensCell}" />
+                                    </TextBlock>
+                                  </StackPanel>
+                                  <Panel Grid.Column="1" VerticalAlignment="Center">
+                                    <Border Classes="badge caution" IsVisible="{Binding Exhausted}">
+                                      <TextBlock VerticalAlignment="Center" Text="已用完" />
+                                    </Border>
+                                    <TextBlock Classes="caption secondary" Text="{Binding StatusText}" IsVisible="{Binding !Exhausted}" />
+                                  </Panel>
+                                </Grid>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Classes="caption tertiary"
+                                   TextWrapping="Wrap"
+                                   Text="用量只统计经本服务发出的请求（续写的每一轮各算一次），在其他地方使用同一账号不会计入。“重置失败与禁用状态”会清空今日用量。" />
+                      </StackPanel>
+
+                      <StackPanel Spacing="4" IsVisible="{Binding HasCooldowns}">
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,4">
+                          <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="冷却" />
+                          <Button Grid.Column="1" Classes="subtle" Command="{Binding Owner.ClearCooldownsCommand}" CommandParameter="{Binding}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <c:FluentIcon Icon="timer" />
+                              <TextBlock Text="清除全部" />
+                            </StackPanel>
+                          </Button>
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding Cooldowns}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:CooldownRowViewModel">
+                              <Border Classes="row">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                  <StackPanel Spacing="2">
+                                    <TextBlock Classes="caption mono" TextWrapping="Wrap" Text="{Binding ModelText}" />
+                                    <TextBlock Classes="caption secondary" TextWrapping="Wrap">
+                                      <Run Text="{Binding Reason}" /><Run Text=" · " /><Run Text="{Binding Count}" /><Run Text=" 次" />
+                                    </TextBlock>
+                                    <Border Classes="badge critical" IsVisible="{Binding Indefinite}" ToolTip.Tip="{Binding UntilTitle}">
+                                      <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <c:FluentIcon VerticalAlignment="Center" Icon="person_prohibited" IsFilled="True" />
+                                        <TextBlock VerticalAlignment="Center" Text="需手动清除" />
+                                      </StackPanel>
+                                    </Border>
+                                    <TextBlock Classes="caption"
+                                               Classes.tertiary="{Binding Ended}"
+                                               Text="{Binding UntilText}"
+                                               ToolTip.Tip="{Binding UntilTitle}"
+                                               IsVisible="{Binding !Indefinite}" />
+                                  </StackPanel>
+                                  <Button Grid.Column="1"
+                                          Classes="subtle"
+                                          VerticalAlignment="Center"
+                                          Content="清除"
+                                          Command="{Binding $parent[UserControl].((vm:AccountsViewModel)DataContext).ClearCooldownCommand}"
+                                          CommandParameter="{Binding}" />
+                                </Grid>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Classes="caption tertiary"
+                                   TextWrapping="Wrap"
+                                   Text="额度类限制（每分钟、每日、按模型）会持久记录：同一太平洋时间日内重复触发时冷却逐级延长，按上游重试提示最长可达一天，凭据刷新后仍然保留；每日额度 429 且今日用量估算也已用完时，直接冷却到额度重置。清除冷却会同时清除额度计数，但不清除今日用量。权限类失败不会自动解除。“需同意条款”表示 AI Studio 要求账号同意条款，ais2api 只会自动继续欢迎对话框：请用此账号在普通浏览器中登录 AI Studio 并同意，再清除冷却。" />
+                      </StackPanel>
+                    </StackPanel>
+                  </DataTemplate>
+                </ContentControl.ContentTemplate>
+              </ContentControl>
+
+              <StackPanel Spacing="10">
+                <TextBlock Classes="body-strong" Text="浏览器指纹与后端" />
+                <TextBlock Classes="caption secondary"
+                           TextWrapping="Wrap"
+                           Text="每个账号拥有固定的 Firefox 浏览器指纹，让 Google 始终看到同一台设备；时区和语言默认跟随本机地区设置。修改在下次使用该账号时生效。" />
+                <c:InfoBar Severity="Error"
+                           Message="{Binding FingerprintError}"
+                           IsClosable="False"
+                           IsVisible="{Binding HasFingerprintError}" />
+                <StackPanel Spacing="8" IsVisible="{Binding IsFingerprintLoading}">
+                  <Border Classes="skeleton" Height="56" />
+                  <Border Classes="skeleton" Height="32" />
+                  <Border Classes="skeleton" Height="32" />
+                </StackPanel>
+                <StackPanel Spacing="12" IsVisible="{Binding HasFingerprint}">
+                  <Border Classes="card secondary" Padding="12">
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
+                      <TextBlock Classes="caption secondary" Text="指纹种子" />
+                      <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding FingerprintSeedText}" />
+                      <TextBlock Grid.Row="1" Classes="caption secondary" Text="身份" />
+                      <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption" Text="{Binding FingerprintIdentityText}" />
+                      <TextBlock Grid.Row="2" Classes="caption secondary" Text="当前生效" />
+                      <TextBlock Grid.Row="2" Grid.Column="1" Classes="caption mono" TextWrapping="Wrap" Text="{Binding FingerprintEffectiveText}" />
+                    </Grid>
+                  </Border>
+                  <StackPanel Spacing="4">
+                    <TextBlock Classes="field-label" Text="浏览器后端" />
+                    <ComboBox HorizontalAlignment="Stretch"
+                              ItemsSource="{Binding BackendChoices}"
+                              SelectedItem="{Binding SelectedBackendChoice}"
+                              AutomationProperties.Name="浏览器后端">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:BackendChoice">
+                          <TextBlock Text="{Binding Label}" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="{Binding SelectedBackendChoice.Hint}" />
+                  </StackPanel>
+                  <c:InfoBar Severity="Info"
+                             Title="{Binding BackendSwitchTitle}"
+                             Message="{Binding BackendSwitchNotice}"
+                             IsClosable="False"
+                             IsVisible="{Binding HasBackendSwitchNotice}" />
+                  <StackPanel Spacing="4">
+                    <TextBlock Classes="field-label" Text="时区" />
+                    <TextBox Classes="mono"
+                             Text="{Binding FingerprintTimezone}"
+                             PlaceholderText="{Binding TimezoneWatermark}"
+                             AutomationProperties.Name="时区" />
+                    <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="留空则跟随本机；建议与代理出口所在地区一致。" />
+                  </StackPanel>
+                  <StackPanel Spacing="4">
+                    <TextBlock Classes="field-label" Text="语言" />
+                    <TextBox Classes="mono"
+                             Text="{Binding FingerprintLocale}"
+                             PlaceholderText="{Binding LocaleWatermark}"
+                             AutomationProperties.Name="语言" />
+                    <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="留空则跟随本机；同时决定页面语言与 Accept-Language 请求头。" />
+                  </StackPanel>
+                  <TextBlock Classes="caption critical"
+                             TextWrapping="Wrap"
+                             Text="{Binding FingerprintValidationText}"
+                             IsVisible="{Binding HasFingerprintValidationError}" />
+                  <WrapPanel ItemSpacing="8" LineSpacing="8">
+                    <Button Classes="accent" Command="{Binding SaveFingerprintCommand}" IsEnabled="{Binding CanSaveFingerprint}">
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ProgressRing IsActive="{Binding IsSavingFingerprint}" IsVisible="{Binding IsSavingFingerprint}" />
+                        <c:FluentIcon Icon="save" IsVisible="{Binding !IsSavingFingerprint}" />
+                        <TextBlock Text="保存" />
+                      </StackPanel>
+                    </Button>
+                    <Button Command="{Binding RegenerateFingerprintCommand}" ToolTip.Tip="换成全新的设备特征。仅在账号疑似因设备特征受限时使用。">
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:FluentIcon Icon="arrow_sync" />
+                        <TextBlock Text="重新生成指纹" />
+                      </StackPanel>
+                    </Button>
+                  </WrapPanel>
+                </StackPanel>
+              </StackPanel>
+
+              <StackPanel Spacing="8">
+                <TextBlock Classes="body-strong" Text="维护" />
+                <Button Classes="quick" Command="{Binding OpenReimportCommand}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <c:FluentIcon Icon="arrow_upload" />
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Text="重新导入 Cookie" />
+                      <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="验证身份后更新同一账号的凭据" />
+                    </StackPanel>
+                  </Grid>
+                </Button>
+                <Button Classes="quick" Command="{Binding RenameAccountCommand}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <c:FluentIcon Icon="edit" />
+                    <TextBlock Grid.Column="1" Text="重命名" />
+                  </Grid>
+                </Button>
+                <Button Classes="quick" Command="{Binding ResetAccountCommand}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <c:FluentIcon Icon="arrow_reset" />
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Text="重置失败与禁用状态" />
+                      <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="同时清空今日用量" />
+                    </StackPanel>
+                  </Grid>
+                </Button>
+                <Button Classes="quick" Command="{Binding DeleteAccountCommand}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <c:FluentIcon Icon="delete" Foreground="{DynamicResource Ais.CriticalBrush}" />
+                    <TextBlock Grid.Column="1" Classes="critical" Text="删除账号" />
+                  </Grid>
+                </Button>
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Cookie import. -->
+            <StackPanel Spacing="12" IsVisible="{Binding IsImportOpen}">
+              <ListBox Classes="segmented"
+                       ItemsSource="{Binding ImportModes}"
+                       SelectedIndex="{Binding ImportModeIndex}"
+                       IsEnabled="{Binding CanEditImport}"
+                       AutomationProperties.Name="导入方式">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SegmentOption">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <c:FluentIcon Width="16" Height="16" VerticalAlignment="Center" Icon="{Binding Icon}" />
+                      <TextBlock VerticalAlignment="Center" Text="{Binding Label}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding ImportDescription}" />
+              <c:InfoBar Severity="Error"
+                         Message="{Binding ImportError}"
+                         IsClosable="False"
+                         IsVisible="{Binding HasImportError}" />
+              <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="field-label" VerticalAlignment="Center" Text="凭据内容" />
+                  <Button Grid.Column="1"
+                          Classes="subtle"
+                          Command="{Binding ImportCookieFromFileCommand}"
+                          IsEnabled="{Binding CanEditImport}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <c:FluentIcon Icon="document_arrow_down" />
+                      <TextBlock Text="从文件读取" />
+                    </StackPanel>
+                  </Button>
+                </Grid>
+                <TextBox Classes="mono"
+                         Height="180"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalContentAlignment="Top"
+                         Text="{Binding ImportCookieText}"
+                         PlaceholderText="SID=…; __Secure-1PSID=…   或粘贴 JSON"
+                         IsEnabled="{Binding CanEditImport}"
+                         AutomationProperties.Name="凭据内容" />
+              </StackPanel>
+              <StackPanel Spacing="4">
+                <TextBlock Classes="field-label" Text="{Binding ImportNameLabel}" />
+                <TextBox MaxLength="128"
+                         Text="{Binding ImportAccountName}"
+                         IsEnabled="{Binding CanEditImport}"
+                         AutomationProperties.Name="{Binding ImportNameLabel}" />
+              </StackPanel>
+              <StackPanel Spacing="4" IsVisible="{Binding IsVerifyImport}">
+                <TextBlock Classes="field-label" Text="账号索引 authuser（可选）" />
+                <TextBox Text="{Binding ImportAuthUser}"
+                         PlaceholderText="0"
+                         IsEnabled="{Binding CanEditImport}"
+                         AutomationProperties.Name="账号索引" />
+                <TextBlock Classes="caption critical" Text="请输入一到两位数字。" IsVisible="{Binding IsImportAuthUserInvalid}" />
+              </StackPanel>
+              <StackPanel Spacing="4" IsVisible="{Binding IsVerifyImport}">
+                <TextBlock Classes="field-label" Text="预期邮箱（可选，用于核对身份）" />
+                <TextBox Text="{Binding ImportEmail}"
+                         IsEnabled="{Binding CanEditImport}"
+                         AutomationProperties.Name="预期邮箱" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsImporting}">
+                <c:ProgressRing IsActive="{Binding IsImporting}" />
+                <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{Binding ImportBusyText}" />
+              </StackPanel>
+              <WrapPanel ItemSpacing="8" LineSpacing="8">
+                <Button Classes="accent"
+                        Content="{Binding ImportSubmitText}"
+                        Command="{Binding SubmitImportCommand}"
+                        IsEnabled="{Binding CanSubmitImport}" />
+                <Button Content="取消" Command="{Binding ClosePanelCommand}" IsEnabled="{Binding CanEditImport}" />
+              </WrapPanel>
+            </StackPanel>
+
+            <!-- Encrypted backup and sync. -->
+            <StackPanel Spacing="12" IsVisible="{Binding IsTransferOpen}">
+              <TextBlock Classes="caption secondary"
+                         TextWrapping="Wrap"
+                         Text="把账号凭据、浏览器指纹种子与身份加密打包为 .ais2vault，可导入到其他 ais2api；也可以直接同步到工作区中另一个已连接的网关。" />
+              <Border Classes="card secondary" Padding="12">
+                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding SyncSelectionText}" />
+              </Border>
+              <StackPanel Spacing="4">
+                <TextBlock Classes="field-label" Text="加密口令" />
+                <TextBox PasswordChar="●"
+                         Text="{Binding VaultPassphrase}"
+                         PlaceholderText="至少 8 个字节；留空则在操作时询问"
+                         AutomationProperties.Name="加密口令" />
+              </StackPanel>
+              <CheckBox IsChecked="{Binding VaultIncludeModels}" Content="同时包含各账号的模型列表" />
+              <WrapPanel ItemSpacing="8" LineSpacing="8">
+                <Button Command="{Binding ExportVaultToFileCommand}">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:FluentIcon Icon="arrow_download" />
+                    <TextBlock Text="导出 .ais2vault" />
+                  </StackPanel>
+                </Button>
+                <Button Command="{Binding ImportVaultFromFileCommand}">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:FluentIcon Icon="arrow_upload" />
+                    <TextBlock Text="导入 .ais2vault" />
+                  </StackPanel>
+                </Button>
+              </WrapPanel>
+              <Border Classes="divider" Margin="0,4" />
+              <TextBlock Classes="body-strong" Text="同步到其他网关" />
+              <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="在内存中加密后直接导入目标网关，凭据不落盘。" />
+              <TextBlock Classes="caption tertiary"
+                         TextWrapping="Wrap"
+                         Text="工作区中没有其他已连接的网关。"
+                         IsVisible="{Binding !HasSyncTargets}" />
+              <StackPanel Spacing="8" IsVisible="{Binding HasSyncTargets}">
+                <ComboBox HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding SyncTargets}"
+                          SelectedItem="{Binding SelectedSyncTarget}"
+                          AutomationProperties.Name="目标网关">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SyncTargetOption">
+                      <TextBlock Text="{Binding Name}" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Classes="accent" HorizontalAlignment="Left" Command="{Binding SyncAccountsToTargetGatewayCommand}">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:FluentIcon Icon="arrow_sync" />
+                    <TextBlock Text="同步" />
+                  </StackPanel>
+                </Button>
+              </StackPanel>
+            </StackPanel>
+          </Panel>
+        </ScrollViewer>
+      </Grid>
+    </Border>
+  </Grid>
 </UserControl>

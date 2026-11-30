@@ -43,6 +43,12 @@ public readonly record struct UsageBounds(long? FromMs, long? ToMs);
 
 public readonly record struct BrowserStatusDisplay(string Text, SemanticTone Tone);
 
+/// <summary>
+/// Today's quota use of one account for a list row: the fullest model as a 0 to 1 ratio, a short
+/// label, how many models are used up, and one line per model for a tooltip.
+/// </summary>
+public readonly record struct DailyQuotaSummary(double Ratio, string Text, int ExhaustedCount, bool HasLimits, string Title);
+
 /// <summary>How the client is linked to the active gateway, as input to <see cref="GatewayFormatters.DescribeHealth"/>.</summary>
 public enum GatewayLinkState
 {
@@ -1129,6 +1135,118 @@ public static class GatewayFormatters
         _ when status.Ready == true => new HealthDisplay(SemanticTone.Success, status.Active == true ? "生成中" : "就绪"),
         _ => new HealthDisplay(SemanticTone.Caution, "未就绪"),
     };
+
+    /// <summary>
+    /// Average output speed of a running request, as the service computes it for queue snapshots:
+    /// tokens over the time since the first token (or since the start before it arrives).
+    /// </summary>
+    public static double TokensPerSecond(long producedTokens, long elapsedMs, long? firstTokenMs)
+    {
+        if (producedTokens <= 0 || elapsedMs <= 0)
+        {
+            return 0;
+        }
+
+        long generationMs = firstTokenMs is long ttft ? Math.Max(1, elapsedMs - ttft) : elapsedMs;
+        return producedTokens * 1000.0 / generationMs;
+    }
+
+    /// <summary>
+    /// Why the service is not ready, in the WebUI order: API keys, accounts, then the browser, which
+    /// is the remaining prerequisite when the first two are met. Null counts mean "not loaded".
+    /// </summary>
+    public static IReadOnlyList<string> DescribeReadinessIssues(int? keyCount, int? accountCount, int availableAccounts, bool localSetupAvailable)
+    {
+        var issues = new List<string>();
+        if (keyCount == 0)
+        {
+            issues.Add("尚未配置任何 API 密钥");
+        }
+
+        if (accountCount is int accounts && availableAccounts == 0)
+        {
+            issues.Add(accounts > 0 ? "没有可用账号（禁用、过期或冷却中）" : "尚未导入账号");
+        }
+
+        if (issues.Count == 0)
+        {
+            issues.Add(localSetupAvailable
+                ? "浏览器运行环境未就绪，可在下方“本机初始化”中准备"
+                : "浏览器不可用或未配置，请在服务器上运行 ais2api doctor 检查");
+        }
+
+        return issues;
+    }
+
+    public static DailyQuotaSummary GetDailyQuotaSummary(AccountDto account)
+    {
+        List<DailyUsageDto> rows = account.DailyUsage ?? [];
+        double ratio = 0;
+        int exhausted = 0;
+        bool hasLimits = false;
+        var title = new StringBuilder();
+        foreach (DailyUsageDto row in rows)
+        {
+            double rowRatio = row.Exhausted ? 1 : 0;
+            if (row.RequestLimit is > 0)
+            {
+                rowRatio = Math.Max(rowRatio, (double)row.Requests / row.RequestLimit.Value);
+                hasLimits = true;
+            }
+
+            if (row.TokenLimit is > 0)
+            {
+                rowRatio = Math.Max(rowRatio, (double)row.Tokens / row.TokenLimit.Value);
+                hasLimits = true;
+            }
+
+            if (row.Exhausted)
+            {
+                exhausted++;
+                hasLimits = true;
+            }
+
+            ratio = Math.Max(ratio, rowRatio);
+            if (title.Length > 0)
+            {
+                title.Append('\n');
+            }
+
+            title.Append(ModelId(row.Model))
+                .Append("：次数 ").Append(QuotaRequestsCell(row.Requests, row.RequestLimit))
+                .Append(" · Token ").Append(QuotaTokensCell(row.Tokens, row.TokenLimit))
+                .Append(row.Exhausted ? "（已用完）" : string.Empty);
+        }
+
+        string text = exhausted > 0
+            ? $"{exhausted} 个模型用完"
+            : hasLimits ? FormatPercent(Math.Min(1, ratio))
+            : rows.Count > 0 ? "无已知上限" : "今日未使用";
+        return new DailyQuotaSummary(Math.Min(1, ratio), text, exhausted, hasLimits, title.ToString());
+    }
+
+    /// <summary>First letter of an account label for its avatar, upper-cased; "?" for an empty label.</summary>
+    public static string AccountInitial(string? label)
+    {
+        string trimmed = (label ?? string.Empty).Trim();
+        return trimmed.Length == 0
+            ? "?"
+            : StringInfo.GetNextTextElement(trimmed).ToUpperInvariant();
+    }
+
+    /// <summary>Notes for a finished verified import, as in the WebUI import dialog.</summary>
+    public static string DescribeProbeImport(AccountProbeImportResponse result)
+    {
+        AccountProbeImportDetailsDto details = result.Details ?? new AccountProbeImportDetailsDto();
+        string note = details.DeadlineReached == true
+            ? "已接近导入超时，剩余账号索引未检查，可指定账号索引单独导入。"
+            : details.Truncated == true
+                ? "已达到单次探测上限，可能还有更多账号索引未检查。"
+                : "仅验证了浏览器登录身份，生成能力需另行确认。";
+        return details.DiscardedOrigins is > 0
+            ? $"{note}已丢弃 {FormatNumber(details.DiscardedOrigins.Value)} 个来源的 localStorage，仅导入 Cookie。"
+            : note;
+    }
 
     public static BrowserStatusDisplay BrowserStatus(string? status)
     {
