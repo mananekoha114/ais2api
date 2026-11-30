@@ -6,14 +6,33 @@
 
 using System.Collections.ObjectModel;
 using System.Text;
+using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.Themes;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
 public sealed record OssLicenseNotice(string Component, string License, string Notes);
+
+/// <summary>One accent swatch on the settings page.</summary>
+public sealed class AccentOptionViewModel(ClientAccent accent)
+{
+    public ClientAccent Accent { get; } = accent;
+
+    public bool IsSystem => Accent == ClientAccent.System;
+
+    /// <summary>The preset's color; the system accent shows as a neutral swatch with an icon.</summary>
+    public IBrush? Swatch { get; } = accent == ClientAccent.System ? null : new ImmutableSolidColorBrush(AccentPalette.ForPreset(accent).Swatch);
+
+    /// <summary>Read when the view is built, so it follows the language.</summary>
+    public string Label => Tr.AccentName(Accent);
+}
 
 public sealed record MplSourceOfferNotice(
     string Component,
@@ -27,11 +46,18 @@ public sealed record MplSourceOfferNotice(
 /// </summary>
 public sealed partial class SettingsViewModel : ModuleViewModelBase
 {
+    private readonly bool _initialized;
+
     public SettingsViewModel(UiAppContext context)
         : base(context, NavigationModule.Settings)
     {
+        ClientSettings settings = context.Settings.Current;
+        AccentOptions = [.. Enum.GetValues<ClientAccent>().Select(static accent => new AccentOptionViewModel(accent))];
         SelectedThemeMode = context.Theme.CurrentMode;
-        CloseToTray = context.SystemIntegration.SupportsTray;
+        SelectedAccentOption = AccentOptions.FirstOrDefault(option => option.Accent == context.Theme.CurrentAccent);
+        BackdropEnabled = context.Theme.BackdropEnabled;
+        SelectedLanguage = ClientSettingValues.ParseLanguage(settings.Language);
+        CloseToTray = settings.CloseToTray;
 
         AddSourceOffers();
 
@@ -54,6 +80,8 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             OssNotices.Add(new OssLicenseNotice("AndroidX / Kotlin / kotlinx / Guava ListenableFuture / JSpecify / JetBrains Annotations", "Apache-2.0", "Android support libraries bundled in the APK."));
             OssNotices.Add(new OssLicenseNotice(".NET for Android bindings (Xamarin.*)", "MIT", "Managed bindings for the bundled Android libraries."));
         }
+
+        _initialized = true;
     }
 
     public override string Title => Tr.SettingsTitle;
@@ -65,14 +93,57 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     public string ClientStateDir => Context.PlatformPaths.Resolve().ClientStateDir;
     public bool HasBundledNoticesDirectory => !string.IsNullOrWhiteSpace(Context.PlatformPaths.FindBundledNoticesDirectory());
 
+    /// <summary>Mica needs Windows 11 (build 22000); elsewhere the window always draws a solid color.</summary>
+    public bool SupportsMica => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+
     public ObservableCollection<MplSourceOfferNotice> MplSourceOffers { get; } = [];
     public ObservableCollection<OssLicenseNotice> OssNotices { get; } = [];
 
-    [ObservableProperty]
-    private ClientThemeMode _selectedThemeMode = ClientThemeMode.System;
+    /// <summary>The accent swatches, the system accent first.</summary>
+    public IReadOnlyList<AccentOptionViewModel> AccentOptions { get; }
 
     [ObservableProperty]
-    private bool _closeToTray;
+    [NotifyPropertyChangedFor(nameof(ThemeIndex))]
+    private ClientThemeMode _selectedThemeMode = ClientThemeMode.System;
+
+    /// <summary>The theme list's selection: follow the system, light, dark.</summary>
+    public int ThemeIndex
+    {
+        get => (int)SelectedThemeMode;
+        set
+        {
+            if (Enum.IsDefined((ClientThemeMode)value))
+            {
+                SelectedThemeMode = (ClientThemeMode)value;
+            }
+        }
+    }
+
+    [ObservableProperty]
+    private AccentOptionViewModel? _selectedAccentOption;
+
+    [ObservableProperty]
+    private bool _backdropEnabled = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LanguageIndex))]
+    private LanguagePreference _selectedLanguage = LanguagePreference.System;
+
+    /// <summary>The language list's selection: follow the system, Chinese, English.</summary>
+    public int LanguageIndex
+    {
+        get => (int)SelectedLanguage;
+        set
+        {
+            if (Enum.IsDefined((LanguagePreference)value))
+            {
+                SelectedLanguage = (LanguagePreference)value;
+            }
+        }
+    }
+
+    [ObservableProperty]
+    private bool _closeToTray = true;
 
     [ObservableProperty]
     private bool _autoStartEnabled;
@@ -112,9 +183,59 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             Tr.SourceOfferCamoufoxInstructions));
     }
 
+    // Each choice takes effect at once and is saved in the client settings.
     partial void OnSelectedThemeModeChanged(ClientThemeMode value)
     {
+        if (!_initialized)
+        {
+            return;
+        }
+
         Context.Theme.ApplyTheme(value);
+        Context.Settings.Update(settings => settings with { Theme = ClientSettingsMapping.FormatTheme(value) });
+    }
+
+    partial void OnSelectedAccentOptionChanged(AccentOptionViewModel? value)
+    {
+        if (!_initialized || value is null)
+        {
+            return;
+        }
+
+        Context.Theme.ApplyAccent(value.Accent);
+        Context.Settings.Update(settings => settings with { Accent = ClientSettingsMapping.FormatAccent(value.Accent) });
+    }
+
+    partial void OnBackdropEnabledChanged(bool value)
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        Context.Theme.ApplyBackdrop(value);
+        Context.Settings.Update(settings => settings with { Backdrop = ClientSettingsMapping.FormatBackdrop(value) });
+    }
+
+    partial void OnSelectedLanguageChanged(LanguagePreference value)
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        Context.Settings.Update(settings => settings with { Language = ClientSettingValues.FormatLanguage(value) });
+
+        // The switch rebuilds every view, the list that raised this change included; let its input event finish first.
+        Context.Dispatcher.Post(() => Locale.Set(value));
+    }
+
+    partial void OnCloseToTrayChanged(bool value)
+    {
+        if (_initialized)
+        {
+            Context.Settings.Update(settings => settings with { CloseToTray = value });
+        }
     }
 
     public override async Task ActivateAsync(CancellationToken cancellationToken = default)

@@ -6,6 +6,7 @@
 
 using Ais2Api.Client.Android.Platform;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI;
@@ -74,8 +75,11 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
             Notifications = new InlineNotificationService(),
             Dispatcher = new AvaloniaUiDispatcher(),
             LocalGatewayHost = host,
+            Settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir)),
         };
 
+        // The saved language and theme apply before the shell builds its texts and views.
+        ClientBootstrap.Apply(ctx);
         var shell = new MainShellViewModel(ctx);
         // Default to narrow mobile width until the first Avalonia layout pass reports actual width.
         shell.UpdateViewportWidth(412.0);

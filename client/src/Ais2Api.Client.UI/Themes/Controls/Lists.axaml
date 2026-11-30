@@ -58,6 +58,37 @@
         <Setter Property="IsVisible" Value="True" />
       </Style>
     </ControlTheme>
+
+    <!-- A round color swatch with a ring around the chosen one (Windows 11 Settings, accent colors). -->
+    <ControlTheme x:Key="Ais.SwatchItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Padding" Value="3" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="PART_Ring"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="2"
+                  CornerRadius="999"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter Name="PART_ContentPresenter"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Content="{TemplateBinding Content}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrongStrokeBrush}" />
+      </Style>
+      <Style Selector="^:selected">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      </Style>
+      <Style Selector="^:focus-visible">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.AccentBrush}" />
+      </Style>
+    </ControlTheme>
   </Styles.Resources>
 
   <Style Selector="ListBox.rows">
@@ -70,6 +101,21 @@
     <Setter Property="ItemsPanel">
       <ItemsPanelTemplate>
         <StackPanel />
+      </ItemsPanelTemplate>
+    </Setter>
+  </Style>
+
+  <!-- A row of accent swatches (settings page). -->
+  <Style Selector="ListBox.swatches">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ItemContainerTheme" Value="{StaticResource Ais.SwatchItemTheme}" />
+    <Setter Property="ItemsPanel">
+      <ItemsPanelTemplate>
+        <WrapPanel ItemSpacing="4" LineSpacing="4" />
       </ItemsPanelTemplate>
     </Setter>
   </Style>

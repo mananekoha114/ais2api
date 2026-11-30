@@ -164,7 +164,7 @@ public sealed class TrayService : IDisposable
         }
 
         // Windows & Linux with tray host: minimize to tray when enabled.
-        if (_shell.Context.SystemIntegration.SupportsTray && _shell.Settings.CloseToTray)
+        if (_shell.Context.SystemIntegration.SupportsTray && _shell.Context.Settings.Current.CloseToTray)
         {
             e.Cancel = true;
             _mainWindow.Hide();

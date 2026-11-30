@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.UI.Services;
+
 namespace Ais2Api.Client.UI.Localization;
 
 /// <summary>The settings page: appearance, system behavior, Android background and open source notices.</summary>
@@ -27,6 +29,42 @@ public static partial class Tr
     public static string OpenBundledLicenses => T("打开本地随包许可证目录", "Open bundled licenses folder");
     public static string MplSourceOffersHeading => T("MPL-2.0 覆盖软件源代码仓库与获取方式", "Source code of the MPL-2.0 software and how to get it");
     public static string OssNoticesHeading => T("开源许可声明", "Open source notices");
+
+    // Appearance and system groups
+    public static string AppearanceSection => T("外观", "Appearance");
+    public static string ThemeHeader => T("应用主题", "App theme");
+    public static string ThemeDescription => T("跟随系统，或固定使用浅色、深色", "Follow the system, or always use light or dark");
+    public static string AccentHeader => T("强调色", "Accent color");
+    public static string AccentDescription => T("按钮、选中项和链接使用的颜色", "The color of buttons, selections and links");
+    public static string MicaHeader => T("Mica 材质", "Mica");
+    public static string MicaDescription => T("让窗口背景透出桌面的色调", "Let the desktop's colors show through the window background");
+    public static string LanguageHeader => T("语言", "Language");
+    public static string LanguageDescription => T("跟随系统时，中文系统显示中文，其他系统显示英文", "With the system setting, Chinese systems show Chinese and others English");
+
+    /// <summary>The language's own name, the same in every language.</summary>
+    public static string LanguageChinese => "中文";
+
+    /// <summary>The language's own name, the same in every language.</summary>
+    public static string LanguageEnglish => "English";
+
+    public static string SystemSection => T("系统", "System");
+    public static string LicensesSection => T("开源许可", "Open source licenses");
+    public static string CloseToTrayDescription => T("网关在后台继续运行，从托盘菜单退出", "The gateway keeps running; quit from the tray menu");
+    public static string StartAtLoginDescription => T("改完后点“应用”生效", "Select Apply to save the change");
+    public static string ClientStateFolder => T("客户端状态目录", "Client state folder");
+    public static string ClearVaultDescription => T("删除这台设备上保存的远程网关管理密钥", "Removes the remote gateway admin keys saved on this device");
+    public static string Open => T("打开", "Open");
+    public static string Apply => T("应用", "Apply");
+
+    public static string AccentName(ClientAccent accent) => accent switch
+    {
+        ClientAccent.System => T("系统强调色", "System accent"),
+        ClientAccent.Teal => T("青色", "Teal"),
+        ClientAccent.Purple => T("紫色", "Purple"),
+        ClientAccent.Plum => T("梅红", "Plum"),
+        ClientAccent.Slate => T("石板灰", "Slate"),
+        _ => T("蓝色", "Blue"),
+    };
 
     // Source offers
     public static string SourceOfferClientInstructions => T("克隆仓库并检出与客户端一致的版本标签（或从对应 GitHub Release 下载源码归档）。", "Clone the repository and check out the tag of this client's version, or download the source archive of the matching GitHub release.");

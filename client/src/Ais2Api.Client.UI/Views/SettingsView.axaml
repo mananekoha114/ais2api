@@ -2,60 +2,96 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
-             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
   <ScrollViewer>
-    <StackPanel Classes="page" Spacing="14">
-      <TextBlock Text="{x:Static l:Tr.SettingsHeading}" FontSize="20" FontWeight="SemiBold" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.SettingsTitle}" />
+      <c:InfoBar Severity="Error"
+                 Title="{x:Static l:Tr.SettingsTitle}"
+                 Message="{Binding ErrorMessage}"
+                 IsClosable="False"
+                 IsVisible="{Binding HasError}" />
 
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel Spacing="10">
-          <TextBlock Text="{x:Static l:Tr.BasicAppearance}" FontWeight="SemiBold" />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="{x:Static l:Tr.FollowSystem}" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.System}" />
-            <Button Content="{x:Static l:Tr.LightMode}" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Light}" />
-            <Button Content="{x:Static l:Tr.DarkMode}" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Dark}" />
-          </StackPanel>
-        </StackPanel>
-      </Border>
+      <TextBlock Classes="section" Text="{x:Static l:Tr.AppearanceSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="dark_theme" Header="{x:Static l:Tr.ThemeHeader}" Description="{x:Static l:Tr.ThemeDescription}">
+          <ComboBox MinWidth="200" SelectedIndex="{Binding ThemeIndex}" AutomationProperties.Name="{x:Static l:Tr.ThemeHeader}">
+            <ComboBoxItem Content="{x:Static l:Tr.FollowSystem}" />
+            <ComboBoxItem Content="{x:Static l:Tr.LightMode}" />
+            <ComboBoxItem Content="{x:Static l:Tr.DarkMode}" />
+          </ComboBox>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="color" Header="{x:Static l:Tr.AccentHeader}" Description="{x:Static l:Tr.AccentDescription}">
+          <ListBox Classes="swatches"
+                   ItemsSource="{Binding AccentOptions}"
+                   SelectedItem="{Binding SelectedAccentOption}"
+                   AutomationProperties.Name="{x:Static l:Tr.AccentHeader}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:AccentOptionViewModel">
+                <Panel Width="24" Height="24" ToolTip.Tip="{Binding Label}" AutomationProperties.Name="{Binding Label}">
+                  <Ellipse Fill="{Binding Swatch}" IsVisible="{Binding !IsSystem}" />
+                  <Ellipse Fill="{DynamicResource Ais.ControlSecondaryBrush}"
+                           Stroke="{DynamicResource Ais.CardStrokeBrush}"
+                           StrokeThickness="1"
+                           IsVisible="{Binding IsSystem}" />
+                  <c:FluentIcon Icon="desktop" Width="14" Height="14" IsVisible="{Binding IsSystem}" />
+                </Panel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="sparkle"
+                        Header="{x:Static l:Tr.MicaHeader}"
+                        Description="{x:Static l:Tr.MicaDescription}"
+                        IsVisible="{Binding SupportsMica}">
+          <ToggleSwitch IsChecked="{Binding BackdropEnabled}" AutomationProperties.Name="{x:Static l:Tr.MicaHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="local_language" Header="{x:Static l:Tr.LanguageHeader}" Description="{x:Static l:Tr.LanguageDescription}">
+          <ComboBox MinWidth="200" SelectedIndex="{Binding LanguageIndex}" AutomationProperties.Name="{x:Static l:Tr.LanguageHeader}">
+            <ComboBoxItem Content="{x:Static l:Tr.FollowSystem}" />
+            <ComboBoxItem Content="{x:Static l:Tr.LanguageChinese}" />
+            <ComboBoxItem Content="{x:Static l:Tr.LanguageEnglish}" />
+          </ComboBox>
+        </c:SettingsCard>
+      </StackPanel>
 
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-        <StackPanel Spacing="10">
-          <TextBlock Text="{x:Static l:Tr.SystemAndVault}" FontWeight="SemiBold" />
-          <CheckBox Content="{x:Static l:Tr.CloseToTray}"
-                    IsEnabled="{Binding SupportsTray}"
-                    IsChecked="{Binding CloseToTray}" />
+      <TextBlock Classes="section" Text="{x:Static l:Tr.SystemSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="desktop"
+                        Header="{x:Static l:Tr.CloseToTray}"
+                        Description="{x:Static l:Tr.CloseToTrayDescription}"
+                        IsVisible="{Binding SupportsTray}">
+          <ToggleSwitch IsChecked="{Binding CloseToTray}" AutomationProperties.Name="{x:Static l:Tr.CloseToTray}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="power"
+                        Header="{x:Static l:Tr.StartAtLogin}"
+                        Description="{x:Static l:Tr.StartAtLoginDescription}"
+                        IsVisible="{Binding SupportsAutoStart}">
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <CheckBox Content="{x:Static l:Tr.StartAtLogin}"
-                      IsEnabled="{Binding SupportsAutoStart}"
-                      IsChecked="{Binding AutoStartEnabled}" />
-            <Button Content="{x:Static l:Tr.ApplyAutoStart}"
-                    IsEnabled="{Binding SupportsAutoStart}"
-                    Command="{Binding ToggleAutoStartCommand}" />
+            <ToggleSwitch IsChecked="{Binding AutoStartEnabled}" AutomationProperties.Name="{x:Static l:Tr.StartAtLogin}" />
+            <Button Content="{x:Static l:Tr.Apply}" Command="{Binding ToggleAutoStartCommand}" />
           </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="{x:Static l:Tr.OpenClientStateFolder}" Command="{Binding OpenClientStateDirectoryCommand}" />
-            <Button Content="{x:Static l:Tr.ClearCredentialVault}" Command="{Binding ClearCredentialVaultCommand}" />
-          </StackPanel>
-          <Border IsVisible="{Binding SupportsBatteryOptimizationGuide}"
-                  Padding="10"
-                  BorderThickness="1"
-                  CornerRadius="4"
-                  BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
-            <StackPanel Spacing="8">
-              <TextBlock Text="{x:Static l:Tr.AndroidBackground}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding BatteryOptimizationStatusText}" FontSize="12" TextWrapping="Wrap" />
-              <Button Content="{x:Static l:Tr.RequestIgnoreBatteryOptimizations}"
-                      Command="{Binding RequestIgnoreBatteryOptimizationsCommand}" />
-            </StackPanel>
-          </Border>
-        </StackPanel>
-      </Border>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="open" Header="{x:Static l:Tr.ClientStateFolder}" Description="{Binding ClientStateDir}">
+          <Button Content="{x:Static l:Tr.Open}" Command="{Binding OpenClientStateDirectoryCommand}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="lock_closed" Header="{x:Static l:Tr.ClearCredentialVault}" Description="{x:Static l:Tr.ClearVaultDescription}">
+          <Button Classes="danger" Content="{x:Static l:Tr.ClearAll}" Command="{Binding ClearCredentialVaultCommand}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="power"
+                        Header="{x:Static l:Tr.AndroidBackground}"
+                        Description="{Binding BatteryOptimizationStatusText}"
+                        IsStacked="True"
+                        IsVisible="{Binding SupportsBatteryOptimizationGuide}">
+          <Button HorizontalAlignment="Left"
+                  Content="{x:Static l:Tr.RequestIgnoreBatteryOptimizations}"
+                  Command="{Binding RequestIgnoreBatteryOptimizationsCommand}" />
+        </c:SettingsCard>
+      </StackPanel>
 
+      <TextBlock Classes="section" Text="{x:Static l:Tr.LicensesSection}" />
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
               BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">

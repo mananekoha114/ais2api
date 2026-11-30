@@ -467,12 +467,14 @@ internal static class TestContextFactory
     /// <param name="time">Clock for the shell's polling and the notification timers; the system clock by default.</param>
     /// <param name="dialogs">Replaces the <see cref="FakeDialogService"/> in the context, for example with the real overlay router.</param>
     /// <param name="dispatcher">Replaces the inline <see cref="SyncUiDispatcher"/>, for example with the Avalonia dispatcher when views stay attached while data loads.</param>
+    /// <param name="settings">The client settings; fresh in-memory defaults by default.</param>
     public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, InMemoryThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
         Func<GatewayProfile, string?, IAcpTransport> transportFactory,
         bool isMacOs = false,
         TimeProvider? time = null,
         IDialogService? dialogs = null,
-        IUiDispatcher? dispatcher = null)
+        IUiDispatcher? dispatcher = null,
+        IClientSettingsService? settings = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
@@ -496,6 +498,7 @@ internal static class TestContextFactory
             Dispatcher = dispatcher ?? new SyncUiDispatcher(),
             LocalGatewayHost = isMacOs ? null : host,
             Time = time ?? TimeProvider.System,
+            Settings = settings ?? ClientSettingsService.InMemory(),
         };
 
         return (ctx, fakeDialogs, files, theme, sys, host);

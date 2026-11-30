@@ -10,6 +10,7 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.Desktop.Platform;
@@ -175,6 +176,7 @@ public static class Program
                         {
                             var tray = new TrayService(window, shell, desktop);
                             onTrayCreated(tray);
+                            desktop.Exit += (_, _) => shell.Context.Settings.Flush();
                             singleInstance.ActivationRequested += () =>
                                 shell.Context.Dispatcher.Post(tray.ShowAndActivateWindow);
                         }
@@ -207,8 +209,11 @@ public static class Program
             Notifications = new InlineNotificationService(),
             Dispatcher = new AvaloniaUiDispatcher(),
             LocalGatewayHost = host,
+            Settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir)),
         };
 
+        // The saved language and theme apply before the shell builds its texts and views.
+        ClientBootstrap.Apply(ctx);
         return new MainShellViewModel(ctx);
     }
 

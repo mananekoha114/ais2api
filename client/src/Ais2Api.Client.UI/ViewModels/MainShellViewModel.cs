@@ -164,6 +164,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         MoreItems = [models, keys, config, diagnostics, settings, workspace];
 
         CurrentPage = WorkspaceConnect;
+        IsPaneCollapsed = !_context.Settings.Current.PaneExpanded;
 
         Pages = [WorkspaceConnect, ChangePassword, DashboardQueue, Accounts, Models, Keys, Stats, Logs, Config, Diagnostics, Settings, More];
         foreach (ModuleViewModelBase page in Pages)
@@ -260,7 +261,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private double _inputPaneBottomInset;
 
-    /// <summary>In the expanded layout, the user folded the pane to the icon rail.</summary>
+    /// <summary>In the expanded layout, the user folded the pane to the icon rail; saved in the settings.</summary>
     [ObservableProperty]
     private bool _isPaneCollapsed;
 
@@ -336,7 +337,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
     }
 
-    partial void OnIsPaneCollapsedChanged(bool value) => OnPaneLayoutChanged();
+    partial void OnIsPaneCollapsedChanged(bool value)
+    {
+        OnPaneLayoutChanged();
+        _context.Settings.Update(settings => settings with { PaneExpanded = !value });
+    }
 
     partial void OnIsPaneOverlayOpenChanged(bool value) => OnPaneLayoutChanged();
 

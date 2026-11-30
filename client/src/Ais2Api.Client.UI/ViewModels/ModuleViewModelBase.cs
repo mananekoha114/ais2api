@@ -33,6 +33,9 @@ public sealed class UiAppContext
     public required IUiDispatcher Dispatcher { get; init; }
     public IGatewayProcessHost? LocalGatewayHost { get; init; }
 
+    /// <summary>The client's preferences; in memory unless the host passes the settings file's service.</summary>
+    public IClientSettingsService Settings { get; init; } = ClientSettingsService.InMemory();
+
     /// <summary>Clock for polling and timeouts; tests substitute a manual one.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
