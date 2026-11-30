@@ -2,8 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:c="using:Ais2Api.Client.UI.Controls">
   <!--
-    Button variants from webui/src/styles/controls.css. Button.accent comes from FluentTheme (its
-    hover and pressed fills are overridden in Tokens.axaml). These styles outrank the Fluent control
+    Button variants from webui/src/styles/controls.css. The default and accent buttons come from
+    Fluent2Theme (WinUI 3 fills and elevation borders). These styles outrank the theme's control
     theme, so every variant that changes the template part also restyles each visual state.
   -->
 

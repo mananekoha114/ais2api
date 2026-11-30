@@ -27,7 +27,7 @@
               Padding="12"
               BorderThickness="1"
               CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <DockPanel LastChildFill="True">
           <Button DockPanel.Dock="Right"
                   Content="复制明文密钥"
@@ -40,7 +40,7 @@
         </DockPanel>
       </Border>
 
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel>
           <Grid ColumnDefinitions="*,110,170,160" Margin="8,6">
             <TextBlock Grid.Column="0" Text="名称" FontWeight="SemiBold" />
@@ -75,7 +75,7 @@
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:IntegrationSnippetViewModel">
             <Border Padding="10" Margin="0,0,0,8" BorderThickness="1" CornerRadius="4"
-                    BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+                    BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
               <StackPanel Spacing="6">
                 <DockPanel LastChildFill="True">
                   <Button DockPanel.Dock="Right"

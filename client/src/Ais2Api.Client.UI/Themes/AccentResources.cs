@@ -12,9 +12,10 @@ namespace Ais2Api.Client.UI.Themes;
 
 /// <summary>
 /// Writes an <see cref="AccentPalette"/> into the light and dark theme dictionaries of a resource
-/// dictionary (normally <c>Application.Resources</c>). Fluent controls read <c>SystemAccentColor</c>
-/// and its six shades; the design tokens in Tokens.axaml read the same colors plus the accent text
-/// and companion colors. Entries defined here take precedence over FluentTheme's own accent colors.
+/// dictionary (normally <c>Application.Resources</c>). Fluent2Theme reads the WinUI 3 slots
+/// (<c>SystemAccentColor</c> and its six shades, see <see cref="AccentPalette.WinUiShades"/>); the
+/// design tokens in Tokens.axaml read the same slots plus the accent text and companion colors.
+/// Entries defined here take precedence over the theme's own (platform) accent colors.
 /// </summary>
 public static class AccentResources
 {
@@ -33,16 +34,18 @@ public static class AccentResources
         ArgumentNullException.ThrowIfNull(resources);
         ArgumentNullException.ThrowIfNull(palette);
 
-        // Light colors go under Default, as in FluentTheme: Light lookups fall back to Default, and
-        // Fluent's light brushes (declared under Default) resolve SystemAccentColor with that key.
-        Write(GetOrAddThemeDictionary(resources, ThemeVariant.Default), palette.LightFill, palette.LightText, palette.Alt);
-        Write(GetOrAddThemeDictionary(resources, ThemeVariant.Dark), palette.DarkFill, palette.DarkText, palette.Alt);
+        // Light colors go under Default, as in Fluent2Theme: Light lookups fall back to Default, and
+        // the theme's light brushes (declared under Default) resolve the accent slots with that key.
+        // Both variants share one WinUI ramp; each theme picks its own slots from it.
+        Write(GetOrAddThemeDictionary(resources, ThemeVariant.Default), palette, palette.LightText);
+        Write(GetOrAddThemeDictionary(resources, ThemeVariant.Dark), palette, palette.DarkText);
     }
 
-    private static void Write(IResourceDictionary dictionary, Color fill, Color text, Color alt)
+    private static void Write(IResourceDictionary dictionary, AccentPalette palette, Color text)
     {
-        (Color dark1, Color dark2, Color dark3, Color light1, Color light2, Color light3) = AccentPalette.FluentShades(fill);
-        SetIfChanged(dictionary, AccentColorKey, fill);
+        (Color baseColor, Color dark1, Color dark2, Color dark3, Color light1, Color light2, Color light3) = palette.WinUiShades();
+        Color alt = palette.Alt;
+        SetIfChanged(dictionary, AccentColorKey, baseColor);
         SetIfChanged(dictionary, AccentDark1Key, dark1);
         SetIfChanged(dictionary, AccentDark2Key, dark2);
         SetIfChanged(dictionary, AccentDark3Key, dark3);

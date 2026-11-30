@@ -19,7 +19,7 @@
 
       <TextBox Width="300" HorizontalAlignment="Left" PlaceholderText="搜索模型 ID 或名称" Text="{Binding SearchQuery}" />
 
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel>
           <Grid ColumnDefinitions="*,*,110,90" Margin="8,6">
             <TextBlock Grid.Column="0" Text="模型 ID" FontWeight="SemiBold" />

@@ -24,7 +24,7 @@
 
       <!-- Validation issues list -->
       <Border IsVisible="{Binding HasValidationIssues}" Padding="10" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <ItemsControl ItemsSource="{Binding ValidationIssues}">
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="val:ConfigValidationIssue">

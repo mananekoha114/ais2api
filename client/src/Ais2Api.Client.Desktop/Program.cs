@@ -45,7 +45,7 @@ public static class Program
             return 0;
         }
 
-        // 3. Boot Avalonia desktop shell with built-in FluentTheme.
+        // 3. Boot the Avalonia desktop shell (Fluent2Theme).
         TrayService? trayService = null;
         try
         {

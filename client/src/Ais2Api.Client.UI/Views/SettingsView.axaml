@@ -10,9 +10,9 @@
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
-          <TextBlock Text="基础外观（内置 FluentTheme）" FontWeight="SemiBold" />
+          <TextBlock Text="基础外观（内置 Fluent2Theme）" FontWeight="SemiBold" />
           <StackPanel Orientation="Horizontal" Spacing="8">
             <Button Content="跟随系统" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.System}" />
             <Button Content="浅色模式" Command="{Binding SetThemeModeCommand}" CommandParameter="{x:Static svc:ClientThemeMode.Light}" />
@@ -22,7 +22,7 @@
       </Border>
 
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
           <TextBlock Text="系统行为与凭据库" FontWeight="SemiBold" />
           <CheckBox Content="关闭主窗口时最小化到系统托盘"
@@ -44,7 +44,7 @@
                   Padding="10"
                   BorderThickness="1"
                   CornerRadius="4"
-                  BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+                  BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
             <StackPanel Spacing="8">
               <TextBlock Text="Android 后台常驻保活" FontWeight="SemiBold" />
               <TextBlock Text="{Binding BatteryOptimizationStatusText}" FontSize="12" TextWrapping="Wrap" />
@@ -56,7 +56,7 @@
       </Border>
 
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
           <DockPanel LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
@@ -71,7 +71,7 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:MplSourceOfferNotice">
                 <Border Padding="8" Margin="0,4" BorderThickness="1" CornerRadius="4"
-                        BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+                        BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
                   <StackPanel Spacing="3">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                       <TextBlock Text="{Binding Component}" FontWeight="SemiBold" />
@@ -88,7 +88,7 @@
       </Border>
 
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="8">
           <TextBlock Text="开源许可声明" FontWeight="SemiBold" />
           <ItemsControl ItemsSource="{Binding OssNotices}">

@@ -13,7 +13,7 @@
               Padding="14"
               BorderThickness="1"
               CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
           <TextBlock Text="本机托管网关（系统管道 / Unix 套接字免密直连）" FontWeight="SemiBold" />
           <TextBox PlaceholderText="网关名称" Text="{Binding LocalProfileName}" />
@@ -28,7 +28,7 @@
       <Border Padding="14"
               BorderThickness="1"
               CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
           <TextBlock Text="远程 WSS 网关（/api/acp/v1 HMAC 挑战应答）" FontWeight="SemiBold" />
           <TextBox PlaceholderText="远程档案名称" Text="{Binding RemoteProfileName}" />
@@ -46,7 +46,7 @@
       <Border Padding="14"
               BorderThickness="1"
               CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="10">
           <TextBlock Text="已配置网关实例" FontWeight="SemiBold" />
           <ListBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}" MinHeight="120">

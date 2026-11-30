@@ -56,7 +56,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         OssNotices.Add(new OssLicenseNotice("Gemma 4 Tokenizer", "Apache-2.0", "Local prompt token counting tokenizer."));
         OssNotices.Add(new OssLicenseNotice("AIStudio2API WAA Port", "MIT", "WAA runtime compatibility layer."));
         OssNotices.Add(new OssLicenseNotice("Boost / OpenSSL / SQLite / libarchive / zstd / ada-url", "BSL-1.0 / Apache-2.0 / Public Domain / BSD", "Core C++ networking, cryptography, storage, archive, and URL libraries."));
-        OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", "Cross-platform .NET UI framework & FluentTheme."));
+        OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", "Cross-platform .NET UI framework & Fluent2Theme."));
         OssNotices.Add(new OssLicenseNotice(".NET 10 Runtime & BCL", "MIT", ".NET 10 NativeAOT runtime, System.IO.Pipelines, System.Text.Json."));
         OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", "Source-generated AOT-compatible MVVM toolkit."));
         OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", "2D rendering, text shaping, and OpenGL ES translation layer."));

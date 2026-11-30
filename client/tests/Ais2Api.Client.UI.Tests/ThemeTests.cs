@@ -81,15 +81,32 @@ public sealed class AccentPaletteTests
         }
     }
 
-    [Fact]
-    public void FluentShadesBracketTheFill()
+    [Theory]
+    [InlineData("blue")]
+    [InlineData("teal")]
+    [InlineData("purple")]
+    [InlineData("plum")]
+    [InlineData("slate")]
+    public void WinUiShadesPutThePaletteInTheSlotsEachThemeReads(string preset)
     {
-        Color fill = AccentPalette.Blue.LightFill;
-        var (dark1, dark2, dark3, light1, light2, light3) = AccentPalette.FluentShades(fill);
-        double[] lightness = [.. new[] { dark3, dark2, dark1, fill, light1, light2, light3 }.Select(static c => c.ToHsl().L)];
+        AccentPalette palette = preset switch
+        {
+            "teal" => AccentPalette.Teal,
+            "purple" => AccentPalette.Purple,
+            "plum" => AccentPalette.Plum,
+            "slate" => AccentPalette.Slate,
+            _ => AccentPalette.Blue,
+        };
+        var (baseColor, dark1, dark2, dark3, light1, light2, light3) = palette.WinUiShades();
+        Assert.Equal(palette.Swatch, baseColor);
+        Assert.Equal(palette.LightFill, dark1);
+        Assert.Equal(palette.LightText, dark2);
+        Assert.Equal(palette.DarkFill, light2);
+        Assert.Equal(palette.DarkText, light3);
+
+        // The ramp runs from dark to light like the WinUI accent shades.
+        double[] lightness = [.. new[] { dark3, dark2, dark1, baseColor, light1, light2, light3 }.Select(static c => c.ToHsl().L)];
         Assert.Equal(lightness.Order(), lightness);
-        Assert.Equal(fill.ToHsl().L - (28.5 / 255d), dark1.ToHsl().L, 2);
-        Assert.Equal(fill.ToHsl().L + (39 / 255d), light1.ToHsl().L, 2);
     }
 
     [Fact]
@@ -148,46 +165,88 @@ internal sealed class FakeAccentSource(Color? accent) : ISystemAccentSource
 }
 
 /// <summary>
-/// Theme resources on the real application: accent colors per theme variant, the Fluent accent
-/// button, and every style class of the design system.
+/// Theme resources on the real application: the design tokens against Fluent2Theme's WinUI 3
+/// tokens, accent colors per theme variant, the accent button, and every style class of the design system.
 /// </summary>
 [Collection(HeadlessCollection.Name)]
 public sealed partial class ThemeResourceTests(HeadlessSessionFixture fixture)
 {
     public static TheoryData<string> Variants => new() { "Light", "Dark" };
 
-    [GeneratedRegex(@"<StaticResource x:Key=""(?<key>[^""]+)"" ResourceKey=""(?<token>[^""]+)"" />")]
-    private static partial Regex AliasPattern();
+    /// <summary>
+    /// Design tokens and the Fluent2Theme (WinUI 3) brushes the standard controls paint with. The
+    /// client's own controls use the tokens, so a drift would make them stand out from the rest.
+    /// </summary>
+    private static readonly (string Token, string WinUi)[] TokenPairs =
+    [
+        ("Ais.TextPrimaryBrush", "TextFillColorPrimaryBrush"),
+        ("Ais.TextSecondaryBrush", "TextFillColorSecondaryBrush"),
+        ("Ais.TextTertiaryBrush", "TextFillColorTertiaryBrush"),
+        ("Ais.TextDisabledBrush", "TextFillColorDisabledBrush"),
+        ("Ais.TextOnAccentBrush", "TextOnAccentFillColorPrimaryBrush"),
+        ("Ais.TextOnAccentSecondaryBrush", "TextOnAccentFillColorSecondaryBrush"),
+        ("Ais.SolidBaseBrush", "SolidBackgroundFillColorBaseBrush"),
+        ("Ais.SolidSecondaryBrush", "SolidBackgroundFillColorSecondaryBrush"),
+        ("Ais.SolidTertiaryBrush", "SolidBackgroundFillColorTertiaryBrush"),
+        ("Ais.LayerDefaultBrush", "LayerFillColorDefaultBrush"),
+        ("Ais.LayerAltBrush", "LayerFillColorAltBrush"),
+        ("Ais.CardDefaultBrush", "CardBackgroundFillColorDefaultBrush"),
+        ("Ais.CardSecondaryBrush", "CardBackgroundFillColorSecondaryBrush"),
+        ("Ais.CardStrokeBrush", "CardStrokeColorDefaultBrush"),
+        ("Ais.DividerBrush", "DividerStrokeColorDefaultBrush"),
+        ("Ais.ControlDefaultBrush", "ControlFillColorDefaultBrush"),
+        ("Ais.ControlSecondaryBrush", "ControlFillColorSecondaryBrush"),
+        ("Ais.ControlTertiaryBrush", "ControlFillColorTertiaryBrush"),
+        ("Ais.ControlDisabledBrush", "ControlFillColorDisabledBrush"),
+        ("Ais.ControlInputActiveBrush", "ControlFillColorInputActiveBrush"),
+        ("Ais.ControlStrokeBrush", "ControlStrokeColorDefaultBrush"),
+        ("Ais.ControlStrokeSecondaryBrush", "ControlStrokeColorSecondaryBrush"),
+        ("Ais.ControlStrongStrokeBrush", "ControlStrongStrokeColorDefaultBrush"),
+        ("Ais.ControlStrongFillBrush", "ControlStrongFillColorDefaultBrush"),
+        ("Ais.ControlAltSecondaryBrush", "ControlAltFillColorSecondaryBrush"),
+        ("Ais.ControlAltTertiaryBrush", "ControlAltFillColorTertiaryBrush"),
+        ("Ais.SubtleSecondaryBrush", "SubtleFillColorSecondaryBrush"),
+        ("Ais.SubtleTertiaryBrush", "SubtleFillColorTertiaryBrush"),
+        ("Ais.SmokeBrush", "SmokeFillColorDefaultBrush"),
+        ("Ais.SuccessBrush", "SystemFillColorSuccessBrush"),
+        ("Ais.SuccessBackgroundBrush", "SystemFillColorSuccessBackgroundBrush"),
+        ("Ais.CautionBrush", "SystemFillColorCautionBrush"),
+        ("Ais.CautionBackgroundBrush", "SystemFillColorCautionBackgroundBrush"),
+        ("Ais.CriticalBrush", "SystemFillColorCriticalBrush"),
+        ("Ais.CriticalBackgroundBrush", "SystemFillColorCriticalBackgroundBrush"),
+        ("Ais.AttentionBackgroundBrush", "SystemFillColorAttentionBackgroundBrush"),
+        ("Ais.AccentBrush", "AccentFillColorDefaultBrush"),
+    ];
 
     [Fact]
-    public Task FluentControlResourcesAliasTheTokensOfEachTheme() =>
+    public Task AisTokensMatchFluent2Tokens() =>
         fixture.Session.Dispatch(() =>
         {
             Application app = Application.Current!;
-            string tokensFile = System.IO.Path.GetFullPath(System.IO.Path.Combine(
-                System.IO.Path.GetDirectoryName(ThisFilePath())!, "..", "..", "src", "Ais2Api.Client.UI", "Themes", "Tokens.axaml"));
-            (string Key, string Token)[] aliases =
-            [
-                .. AliasPattern().Matches(File.ReadAllText(tokensFile))
-                    .Select(static m => (m.Groups["key"].Value, m.Groups["token"].Value))
-                    .Distinct(),
-            ];
-            Assert.True(aliases.Length > 250, $"Only {aliases.Length} aliases in {tokensFile}.");
-
+            List<string> mismatches = [];
             foreach (ThemeVariant variant in new[] { ThemeVariant.Light, ThemeVariant.Dark })
             {
-                foreach ((string key, string token) in aliases)
+                foreach ((string token, string winUi) in TokenPairs)
                 {
-                    Assert.True(app.TryGetResource(token, variant, out object? expected), $"{token} ({variant})");
-                    Assert.True(app.TryGetResource(key, variant, out object? actual), $"{key} ({variant})");
-                    Assert.True(ReferenceEquals(expected, actual), $"{key} does not resolve to {token} in {variant}.");
+                    Assert.True(app.TryGetResource(token, variant, out object? ours), $"{token} ({variant})");
+                    Assert.True(app.TryGetResource(winUi, variant, out object? theirs), $"{winUi} ({variant})");
+                    (Color, double) a = Paint(ours as IBrush, token);
+                    (Color, double) b = Paint(theirs as IBrush, winUi);
+                    if (a != b)
+                    {
+                        mismatches.Add($"{token} {a} != {winUi} {b} ({variant})");
+                    }
                 }
             }
 
-            Assert.True(app.TryGetResource("ButtonBackground", ThemeVariant.Light, out object? light));
-            Assert.True(app.TryGetResource("ButtonBackground", ThemeVariant.Dark, out object? dark));
-            Assert.NotEqual(SolidColor(light as IBrush, "light"), SolidColor(dark as IBrush, "dark"));
+            Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
         }, CancellationToken.None);
+
+    private static (Color Color, double Opacity) Paint(IBrush? brush, string what)
+    {
+        ISolidColorBrush solid = Assert.IsAssignableFrom<ISolidColorBrush>(brush);
+        return (solid.Color, Math.Round(solid.Opacity, 3));
+    }
 
     [Fact]
     public Task FocusedInputBorderFollowsTheAccent() =>
@@ -211,9 +270,9 @@ public sealed partial class ThemeResourceTests(HeadlessSessionFixture fixture)
                 foreach (bool dark in new[] { false, true })
                 {
                     ThemeVariant variant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
-                    Assert.True(app.TryGetResource("TextControlBorderBrushFocused", variant, out object? value));
+                    Assert.True(app.TryGetResource("TextControlElevationBorderBrushFocused", variant, out object? value));
                     var brush = Assert.IsType<LinearGradientBrush>(value);
-                    Assert.Equal(palette.FillFor(dark), brush.GradientStops[0].Color);
+                    Assert.Contains(brush.GradientStops, stop => stop.Color == palette.FillFor(dark));
                 }
             }
         }, CancellationToken.None);
@@ -261,8 +320,12 @@ public sealed partial class ThemeResourceTests(HeadlessSessionFixture fixture)
                     window.UpdateLayout();
                     string variant = dark ? "dark" : "light";
 
-                    Assert.True(app.TryGetResource(AccentResources.AccentColorKey, app.ActualThemeVariant, out object? fill));
-                    Assert.Equal(palette.FillFor(dark), fill);
+                    Assert.True(app.TryGetResource(AccentResources.AccentColorKey, app.ActualThemeVariant, out object? baseColor));
+                    Assert.Equal(palette.Swatch, baseColor);
+                    Assert.True(app.TryGetResource("AccentFillColorDefaultBrush", app.ActualThemeVariant, out object? fill));
+                    Assert.Equal(palette.FillFor(dark), SolidColor(fill as IBrush, $"AccentFillColorDefaultBrush ({variant})"));
+                    Assert.True(app.TryGetResource("AccentTextFillColorPrimaryBrush", app.ActualThemeVariant, out object? text));
+                    Assert.Equal(palette.TextFor(dark), SolidColor(text as IBrush, $"AccentTextFillColorPrimaryBrush ({variant})"));
                     Assert.Equal(palette.FillFor(dark), SolidColor(accentBorder.Background, $"Ais.AccentBrush ({variant})"));
                     Assert.Equal(palette.TextFor(dark), SolidColor(accentText.Foreground, $"TextBlock.accent ({variant})"));
                     Assert.Equal(palette.FillFor(dark), SolidColor(TemplatePart(accentButton).Background, $"Button.accent ({variant})"));
@@ -304,10 +367,10 @@ public sealed partial class ThemeResourceTests(HeadlessSessionFixture fixture)
 
             void AssertLightFill(AccentPalette expected)
             {
-                Assert.True(app.TryGetResource(AccentResources.AccentColorKey, ThemeVariant.Light, out object? light));
-                Assert.Equal(expected.LightFill, light);
-                Assert.True(app.TryGetResource(AccentResources.AccentColorKey, ThemeVariant.Dark, out object? dark));
-                Assert.Equal(expected.DarkFill, dark);
+                Assert.True(app.TryGetResource("AccentFillColorDefaultBrush", ThemeVariant.Light, out object? light));
+                Assert.Equal(expected.LightFill, SolidColor(light as IBrush, "light accent fill"));
+                Assert.True(app.TryGetResource("AccentFillColorDefaultBrush", ThemeVariant.Dark, out object? dark));
+                Assert.Equal(expected.DarkFill, SolidColor(dark as IBrush, "dark accent fill"));
             }
         }, CancellationToken.None);
 
@@ -421,9 +484,8 @@ public sealed partial class ThemeResourceTests(HeadlessSessionFixture fixture)
                 Assert.Equal(12.5, code.FontSize);
                 Assert.Equal(Token("Ais.AccentTextBrush"), SolidColor(hyperlink.Foreground, "HyperlinkButton"));
                 Assert.Equal(Token("Ais.ControlDefaultBrush"), SolidColor(TemplatePart(plainButton).Background, "Button"));
-                Assert.Same(Resource("Ais.ControlElevationBorderBrush"), TemplatePart(plainButton).BorderBrush);
-                Assert.Same(Resource("Ais.TextControlElevationBorderBrush"), input.BorderBrush);
-                Assert.Equal(new Thickness(11, 5, 11, 6), input.Padding);
+                Assert.Same(Resource("ControlElevationBorderBrush"), TemplatePart(plainButton).BorderBrush);
+                Assert.Same(Resource("TextControlElevationBorderBrush"), input.BorderBrush);
 
                 ListBoxItem[] items = [.. segmented.GetVisualDescendants().OfType<ListBoxItem>()];
                 Assert.Equal(3, items.Length);

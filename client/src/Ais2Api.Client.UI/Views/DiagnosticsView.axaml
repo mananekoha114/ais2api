@@ -16,7 +16,7 @@
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
 
       <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+              BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel Spacing="6">
           <TextBlock Text="浏览器适配器状态" FontWeight="SemiBold" />
           <TextBlock Text="{Binding BrowserStatusText}" />
@@ -35,7 +35,7 @@
 
       <TextBlock Text="{Binding EventsSinceText}" FontSize="12" Opacity="0.8" />
 
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
         <StackPanel>
           <Grid ColumnDefinitions="130,*,80,80,70" Margin="8,6">
             <TextBlock Grid.Column="0" Text="后端" FontWeight="SemiBold" />

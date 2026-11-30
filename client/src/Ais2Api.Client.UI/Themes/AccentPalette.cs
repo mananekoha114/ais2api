@@ -93,20 +93,20 @@ public sealed record AccentPalette(
     }
 
     /// <summary>
-    /// Fluent's derived accent shades (<c>SystemAccentColorDark1-3</c> and <c>Light1-3</c>), computed
-    /// with the same HSL lightness steps as Avalonia's FluentTheme so its controls keep their usual
-    /// hover and pressed contrast around the given fill.
+    /// The WinUI 3 accent slots (<c>SystemAccentColor</c>, <c>Dark1-3</c>, <c>Light1-3</c>) that
+    /// Fluent2Theme reads. The palette already holds the slots that matter: the light theme fills with
+    /// Dark1 and writes accent text with Dark2, the dark theme fills with Light2 and writes text with
+    /// Light3. Dark3 and Light1 are interpolated in lightness to keep the ramp even.
     /// </summary>
-    public static (Color Dark1, Color Dark2, Color Dark3, Color Light1, Color Light2, Color Light3) FluentShades(Color fill)
+    public (Color Base, Color Dark1, Color Dark2, Color Dark3, Color Light1, Color Light2, Color Light3) WinUiShades()
     {
-        HslColor hsl = fill.ToHsl();
-        return (
-            WithLightness(hsl, hsl.L - (28.5 / 255d)),
-            WithLightness(hsl, hsl.L - (49 / 255d)),
-            WithLightness(hsl, hsl.L - (74.5 / 255d)),
-            WithLightness(hsl, hsl.L + (39 / 255d)),
-            WithLightness(hsl, hsl.L + (70 / 255d)),
-            WithLightness(hsl, hsl.L + (103 / 255d)));
+        HslColor lightFill = LightFill.ToHsl();
+        HslColor lightText = LightText.ToHsl();
+        HslColor swatch = Swatch.ToHsl();
+        HslColor darkFill = DarkFill.ToHsl();
+        Color dark3 = WithLightness(lightText, lightText.L - Math.Max(lightFill.L - lightText.L, 0.04));
+        Color light1 = WithLightness(swatch, (swatch.L + darkFill.L) / 2);
+        return (Swatch, LightFill, LightText, dark3, light1, DarkFill, DarkText);
     }
 
     /// <summary>WCAG 2 contrast ratio between two opaque colors, from 1 to 21.</summary>

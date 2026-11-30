@@ -30,7 +30,7 @@
             Padding="8"
             BorderThickness="1"
             CornerRadius="4"
-            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
+            BorderBrush="{DynamicResource Ais.CardStrokeBrush}">
       <StackPanel Spacing="4">
         <TextBlock Text="选中行原始 JSON / 文本展开" FontSize="12" FontWeight="SemiBold" />
         <TextBox IsReadOnly="True" AcceptsReturn="True" Height="90" Text="{Binding ExpandedJsonText}" FontFamily="Consolas, monospace" FontSize="12" />

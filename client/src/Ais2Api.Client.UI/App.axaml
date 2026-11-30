@@ -7,7 +7,7 @@
     <local:AotViewLocator />
   </Application.DataTemplates>
   <Application.Resources>
-    <!-- Application resources take precedence over FluentTheme, so the tokens also restyle Fluent controls. -->
+    <!-- Application resources take precedence over Fluent2Theme: the accent colors written here restyle its controls. -->
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
         <ResourceInclude Source="avares://Ais2Api.Client.UI/Themes/Tokens.axaml" />
@@ -17,7 +17,7 @@
     </ResourceDictionary>
   </Application.Resources>
   <Application.Styles>
-    <FluentTheme />
+    <Fluent2Theme />
     <StyleInclude Source="avares://Ais2Api.Client.UI/Themes/Styles.axaml" />
   </Application.Styles>
 </Application>
