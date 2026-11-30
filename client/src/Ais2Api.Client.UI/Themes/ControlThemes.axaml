@@ -354,22 +354,81 @@
     </Style>
   </ControlTheme>
 
-  <!-- PageHeader: WebUI PageHeader; :compact matches its 640px phone layout. -->
+  <!--
+    Breadcrumb segment of a sub page header (WinUI BreadcrumbBar item): text only, secondary until
+    hovered, at the size of the page title.
+  -->
+  <ControlTheme x:Key="BreadcrumbItemTheme" TargetType="Button">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <ContentPresenter Name="PART_ContentPresenter"
+                          Background="{TemplateBinding Background}"
+                          Padding="{TemplateBinding Padding}"
+                          Content="{TemplateBinding Content}"
+                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                          Foreground="{TemplateBinding Foreground}"
+                          CornerRadius="{DynamicResource Ais.RadiusControl}" />
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="^:pressed">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextTertiaryBrush}" />
+    </Style>
+    <Style Selector="^:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+  </ControlTheme>
+
+  <!--
+    PageHeader: the page title of the Windows 11 Settings app (28px semibold), with a breadcrumb on sub
+    pages and the page commands on the right; :compact stacks the commands under a smaller title.
+  -->
   <ControlTheme x:Key="{x:Type c:PageHeader}" TargetType="c:PageHeader">
-    <Setter Property="Margin" Value="0,0,0,20" />
+    <Setter Property="Margin" Value="0,0,0,24" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
     <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-          <StackPanel Name="PART_Heading" Spacing="4" VerticalAlignment="Bottom">
-            <TextBlock Name="PART_Title"
-                       Text="{TemplateBinding Title}"
-                       FontFamily="{DynamicResource Ais.FontDisplay}"
-                       FontWeight="SemiBold"
-                       FontSize="{DynamicResource Ais.FontSizeTitle}"
-                       LineHeight="36"
-                       TextWrapping="Wrap" />
+          <StackPanel Name="PART_Heading" Spacing="4" VerticalAlignment="Center">
+            <Grid ColumnDefinitions="Auto,Auto,*">
+              <Button Name="PART_Parent"
+                      Theme="{StaticResource BreadcrumbItemTheme}"
+                      VerticalAlignment="Center"
+                      Command="{TemplateBinding ParentCommand}"
+                      IsVisible="{TemplateBinding ParentTitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                <TextBlock Name="PART_ParentText"
+                           Text="{TemplateBinding ParentTitle}"
+                           FontFamily="{DynamicResource Ais.FontDisplay}"
+                           FontWeight="SemiBold"
+                           FontSize="{DynamicResource Ais.FontSizeTitle}"
+                           LineHeight="36" />
+              </Button>
+              <c:FluentIcon Name="PART_Separator"
+                            Grid.Column="1"
+                            Width="12"
+                            Height="12"
+                            Margin="12,2,12,0"
+                            Icon="chevron_right"
+                            Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                            IsVisible="{TemplateBinding ParentTitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock Name="PART_Title"
+                         Grid.Column="2"
+                         VerticalAlignment="Center"
+                         Text="{TemplateBinding Title}"
+                         FontFamily="{DynamicResource Ais.FontDisplay}"
+                         FontWeight="SemiBold"
+                         FontSize="{DynamicResource Ais.FontSizeTitle}"
+                         LineHeight="36"
+                         TextTrimming="CharacterEllipsis" />
+            </Grid>
             <TextBlock Name="PART_Subtitle"
                        MaxWidth="640"
                        HorizontalAlignment="Left"
@@ -382,7 +441,7 @@
           <ContentPresenter Name="PART_ContentPresenter"
                             Grid.Column="1"
                             Margin="24,0,0,0"
-                            VerticalAlignment="Bottom"
+                            VerticalAlignment="Center"
                             Content="{TemplateBinding Content}"
                             ContentTemplate="{TemplateBinding ContentTemplate}"
                             IsVisible="{TemplateBinding Content, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -393,6 +452,10 @@
       <Setter Property="Grid.ColumnSpan" Value="2" />
     </Style>
     <Style Selector="^:compact /template/ TextBlock#PART_Title">
+      <Setter Property="FontSize" Value="24" />
+      <Setter Property="LineHeight" Value="32" />
+    </Style>
+    <Style Selector="^:compact /template/ TextBlock#PART_ParentText">
       <Setter Property="FontSize" Value="24" />
       <Setter Property="LineHeight" Value="32" />
     </Style>

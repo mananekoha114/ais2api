@@ -190,7 +190,7 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 Assert.DoesNotContain(":compact", header.Classes);
                 Assert.Equal(1, Grid.GetColumn(commands));
                 Assert.Equal(28, title.FontSize);
-                Assert.Equal(new Thickness(0, 0, 0, 20), header.Margin);
+                Assert.Equal(new Thickness(0, 0, 0, 24), header.Margin);
 
                 panel.Width = 400;
                 panel.UpdateLayout();
@@ -200,6 +200,31 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 Assert.Equal(0, Grid.GetColumn(commands));
                 Assert.Equal(24, title.FontSize);
                 Assert.True(commands.Bounds.Top >= title.Bounds.Bottom);
+            };
+        });
+
+    [Fact]
+    public Task PageHeaderShowsABreadcrumbOnSubPages() =>
+        RunInWindow("Light", 900, panel =>
+        {
+            var top = new PageHeader { Title = "账号" };
+            var command = new RecordingCommand();
+            var sub = new PageHeader { Title = "备用 B", ParentTitle = "账号", ParentCommand = command };
+            panel.Children.Add(top);
+            panel.Children.Add(sub);
+            return () =>
+            {
+                Assert.False(Part<Button>(top, "PART_Parent").IsVisible);
+                Assert.False(Part<FluentIcon>(top, "PART_Separator").IsVisible);
+
+                Button parent = Part<Button>(sub, "PART_Parent");
+                Assert.True(parent.IsVisible);
+                Assert.True(Part<FluentIcon>(sub, "PART_Separator").IsVisible);
+                Assert.Equal("账号", Part<TextBlock>(sub, "PART_ParentText").Text);
+                Assert.Equal(28, Part<TextBlock>(sub, "PART_ParentText").FontSize);
+                Assert.True(Part<TextBlock>(sub, "PART_Title").Bounds.Left > parent.Bounds.Right);
+
+                Assert.Same(command, parent.Command);
             };
         });
 

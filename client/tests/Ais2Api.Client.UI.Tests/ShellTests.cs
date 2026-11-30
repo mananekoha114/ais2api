@@ -20,8 +20,8 @@ using Xunit;
 namespace Ais2Api.Client.UI.Tests;
 
 /// <summary>
-/// The rebuilt shell: adaptive layout, navigation, the title bar gateway switcher and health pill, the
-/// in-shell dialog overlay and the InfoBar stack.
+/// The rebuilt shell: adaptive layout, navigation, back navigation out of sub pages, the gateway card and
+/// its flyout, the in-shell dialog overlay and the InfoBar stack.
 /// </summary>
 public sealed class ShellTests
 {
@@ -222,6 +222,7 @@ public sealed class ShellTests
         Assert.Equal("远程网关 · WSS", shell.ActiveGatewayKindText);
         Assert.Equal("wss://remote-b.example.com/api/acp/v1", shell.GatewayAddressText);
         Assert.Equal("未连接", shell.HealthText);
+        Assert.Equal("未连接 · wss://remote-b.example.com/api/acp/v1", shell.GatewaySummaryText);
         Assert.Equal("未连接", shell.GatewayItems[1].StateText);
         Assert.Equal(SemanticTone.Neutral, shell.GatewayItems[1].Tone);
     }
@@ -277,12 +278,14 @@ public sealed class ShellTests
         Assert.Equal(GatewayFormatters.FormatDuration(3720), shell.GatewayUptimeText);
         Assert.Equal(PathResolutionRules.BuildLocalBaseUrl("0.0.0.0", 18451), shell.GatewayAddressText);
         Assert.Equal(shell.HealthText, shell.HealthTooltip);
+        Assert.Equal($"就绪 · {shell.GatewayAddressText}", shell.GatewaySummaryText);
         Assert.False(shell.HasGatewayError);
 
         // A request entering the queue switches between ready and generating.
         Volatile.Write(ref status, status with { Active = true });
         await PushEventAsync(server, AcpTopics.RequestLive, """{"phase":"queued","request_id":"demo-req-1"}""");
         await TestWait.UntilAsync(() => shell.HealthText == "生成中", "a request.live event refreshes the health");
+        Assert.StartsWith("生成中 · ", shell.GatewaySummaryText);
 
         // service.state carries no status, so the shell reads it again.
         Volatile.Write(ref status, status with { Active = false, LoggingHealthy = false });
@@ -316,6 +319,45 @@ public sealed class ShellTests
         Assert.Equal("—", shell.GatewayVersionText);
         Assert.Equal("—", shell.GatewayUptimeText);
         Assert.Equal("—", shell.GatewayAddressText);
+        Assert.Equal("未连接", shell.GatewaySummaryText);
+    }
+
+    [Fact]
+    public async Task Back_FollowsTheCurrentPage_AndWaitsForOpenDialogs()
+    {
+        var router = new AvaloniaDialogService();
+        await using MainShellViewModel shell = CreateOfflineShell(out UiAppContext ctx, dialogs: router);
+        Assert.False(shell.CanGoBack);
+        Assert.False(shell.TryGoBack());
+
+        var page = new DrillInPage(ctx);
+        shell.CurrentPage = page;
+        Assert.False(shell.CanGoBack);
+
+        var raised = new List<string?>();
+        shell.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+        page.IsInSubPage = true;
+        Assert.True(shell.CanGoBack);
+        Assert.Contains(nameof(MainShellViewModel.CanGoBack), raised);
+
+        // An open dialog keeps the page where it is.
+        Task<DialogResult> pending = router.ShowAsync(new DialogRequest("继续", "确定继续？"));
+        Assert.False(shell.TryGoBack());
+        Assert.Equal(0, page.BackCount);
+        shell.EscapeModal();
+        await pending;
+
+        shell.GoBackCommand.Execute(null);
+        Assert.Equal(1, page.BackCount);
+        Assert.False(shell.CanGoBack);
+        Assert.False(shell.TryGoBack());
+
+        // Another page takes over; the old one no longer drives the back button.
+        await shell.NavigateToAsync(NavigationModule.Models);
+        raised.Clear();
+        page.IsInSubPage = true;
+        Assert.False(shell.CanGoBack);
+        Assert.DoesNotContain(nameof(MainShellViewModel.CanGoBack), raised);
     }
 
     [Fact]
@@ -531,6 +573,32 @@ public sealed class ShellTests
         await shell.StopLocalServiceAsync();
         Assert.Equal(1, host.StopExternalCount);
         Assert.False(shell.IsLocalServiceRunning);
+    }
+
+    /// <summary>A page with one drill-in level, standing in for account details.</summary>
+    internal sealed class DrillInPage(UiAppContext context) : ModuleViewModelBase(context, NavigationModule.Accounts, "账号")
+    {
+        private bool _isInSubPage;
+
+        public bool IsInSubPage
+        {
+            get => _isInSubPage;
+            set
+            {
+                _isInSubPage = value;
+                NotifyCanGoBackChanged();
+            }
+        }
+
+        public int BackCount { get; private set; }
+
+        public override bool CanGoBack => _isInSubPage;
+
+        public override void GoBack()
+        {
+            BackCount++;
+            IsInSubPage = false;
+        }
     }
 
     private static IAcpTransport NoTransport(GatewayProfile profile, string? secret) =>

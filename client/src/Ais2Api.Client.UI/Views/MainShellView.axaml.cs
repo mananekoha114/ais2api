@@ -10,6 +10,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Platform;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -26,6 +27,7 @@ public partial class MainShellView : UserControl
 
     private static readonly Thickness TitleBarPadding = new(4, 0, 12, 0);
 
+    private TopLevel? _topLevel;
     private IInsetsManager? _insetsManager;
     private IInputPane? _inputPane;
     private MainShellViewModel? _viewModel;
@@ -92,7 +94,12 @@ public partial class MainShellView : UserControl
             return;
         }
 
-        DetachPlatformInsets();
+        DetachTopLevel();
+
+        // The Android back key, the mouse back button and the platform back hotkey (Alt+Left on
+        // Windows) all arrive as BackRequested and leave the current sub page like the title bar button.
+        _topLevel = topLevel;
+        _topLevel.BackRequested += OnBackRequested;
 
         _insetsManager = topLevel.InsetsManager;
         if (_insetsManager is not null)
@@ -111,7 +118,7 @@ public partial class MainShellView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        DetachPlatformInsets();
+        DetachTopLevel();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -121,9 +128,9 @@ public partial class MainShellView : UserControl
         {
             case nameof(MainShellViewModel.CurrentPage):
             case nameof(MainShellViewModel.SelectedGateway):
-                // A choice made in a title bar flyout closes it.
+                // A choice made in the gateway flyout closes it.
                 GatewaySwitcher.Flyout?.Hide();
-                HealthPill.Flyout?.Hide();
+                GatewayCard.Flyout?.Hide();
                 break;
 
             case nameof(MainShellViewModel.IsModalOpen):
@@ -168,6 +175,14 @@ public partial class MainShellView : UserControl
         }
     }
 
+    private void OnBackRequested(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.TryGoBack() == true)
+        {
+            e.Handled = true;
+        }
+    }
+
     private void OnPaneDismissPressed(object? sender, PointerPressedEventArgs e)
     {
         _viewModel?.ClosePaneOverlay();
@@ -205,8 +220,14 @@ public partial class MainShellView : UserControl
         }
     }
 
-    private void DetachPlatformInsets()
+    private void DetachTopLevel()
     {
+        if (_topLevel is not null)
+        {
+            _topLevel.BackRequested -= OnBackRequested;
+            _topLevel = null;
+        }
+
         if (_insetsManager is not null)
         {
             _insetsManager.SafeAreaChanged -= OnSafeAreaChanged;

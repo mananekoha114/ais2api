@@ -58,7 +58,7 @@
 
   <ScrollViewer>
     <StackPanel Classes="page">
-      <c:PageHeader Title="概览" Subtitle="网关运行状态、账号健康与用量概况。">
+      <c:PageHeader Title="概览">
         <Button Command="{Binding RefreshCommand}">
           <StackPanel Orientation="Horizontal" Spacing="8">
             <c:FluentIcon Icon="arrow_clockwise" />

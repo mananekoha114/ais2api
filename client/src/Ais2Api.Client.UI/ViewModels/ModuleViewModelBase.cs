@@ -77,6 +77,20 @@ public abstract partial class ModuleViewModelBase : ObservableObject
     [RelayCommand]
     private void RequestNavigation(NavigationModule module) => NavigationRequested?.Invoke(module);
 
+    /// <summary>
+    /// Whether the page shows a sub page (a drill-in such as account details) that the title bar back
+    /// button, the Android back key and the mouse back button leave. Raise a change with
+    /// <see cref="NotifyCanGoBackChanged"/>.
+    /// </summary>
+    public virtual bool CanGoBack => false;
+
+    /// <summary>Leaves the current sub page; only called while <see cref="CanGoBack"/> is true.</summary>
+    public virtual void GoBack()
+    {
+    }
+
+    protected void NotifyCanGoBackChanged() => OnPropertyChanged(nameof(CanGoBack));
+
     public virtual Task ActivateAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public virtual Task DeactivateAsync() => Task.CompletedTask;

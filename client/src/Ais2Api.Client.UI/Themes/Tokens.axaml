@@ -243,5 +243,5 @@
   <x:Double x:Key="Ais.TitleBarHeight">48</x:Double>
   <x:Double x:Key="Ais.PaneExpandedWidth">280</x:Double>
   <x:Double x:Key="Ais.PaneCompactWidth">48</x:Double>
-  <x:Double x:Key="Ais.ContentMaxWidth">1200</x:Double>
+  <x:Double x:Key="Ais.ContentMaxWidth">1000</x:Double>
 </ResourceDictionary>

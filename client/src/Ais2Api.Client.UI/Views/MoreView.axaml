@@ -8,7 +8,7 @@
   <!-- "More" tab of the narrow layout: the remaining pages, the active gateway and local service. -->
   <ScrollViewer>
     <StackPanel Classes="page" Spacing="24">
-      <c:PageHeader Margin="0" Title="更多" Subtitle="其他页面、当前网关和本机服务。" />
+      <c:PageHeader Margin="0" Title="更多" />
 
       <StackPanel Spacing="8">
         <TextBlock Classes="body-strong" Text="页面" />

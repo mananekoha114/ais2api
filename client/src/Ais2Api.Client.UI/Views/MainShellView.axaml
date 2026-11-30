@@ -8,10 +8,94 @@
              x:DataType="vm:MainShellViewModel"
              Background="{DynamicResource Ais.SolidBaseBrush}">
   <!--
-    WinUI NavigationView shell after webui/src/components/AppShell.vue: a 48px title bar, the pane
-    (280px expanded, 48px rail, or none), the content layer with its rounded top-left corner, bottom
-    tabs in the narrow layout, the InfoBar stack and the ContentDialog overlay.
+    Shell after the Windows 11 Settings app: a 48px title bar laid out like the WinUI 3 TitleBar (back,
+    pane toggle, icon, title), the pane (280px expanded, 48px rail, or none) headed by the gateway card,
+    pages straight on the window backdrop, bottom tabs in the narrow layout, the InfoBar stack and the
+    ContentDialog overlay.
   -->
+  <UserControl.Resources>
+    <!-- Gateway flyout, opened from the pane's gateway card or the narrow title bar. -->
+    <DataTemplate x:Key="GatewayFlyoutTemplate" x:DataType="vm:MainShellViewModel">
+      <StackPanel Width="300" Spacing="12">
+        <StackPanel Spacing="2">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <c:StatusDot Tone="{Binding HealthTone}" />
+            <TextBlock Classes="body-strong" Text="{Binding HealthText}" />
+          </StackPanel>
+          <TextBlock Classes="caption secondary truncate" Text="{Binding ActiveGatewayName}" />
+          <TextBlock Classes="caption tertiary" Text="{Binding ActiveGatewayKindText}" IsVisible="{Binding HasActiveGateway}" />
+        </StackPanel>
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
+          <TextBlock Classes="caption secondary" Text="版本" />
+          <SelectableTextBlock Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayVersionText}" />
+          <TextBlock Grid.Row="1" Classes="caption secondary" Text="运行时长" />
+          <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayUptimeText}" />
+          <TextBlock Grid.Row="2" Classes="caption secondary" Text="地址" />
+          <SelectableTextBlock Grid.Row="2" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding GatewayAddressText}" />
+        </Grid>
+        <TextBlock Classes="caption critical" TextWrapping="Wrap" Text="{Binding GatewayErrorText}" IsVisible="{Binding HasGatewayError}" />
+        <StackPanel Spacing="8" IsVisible="{Binding SupportsLocalGatewayHost}">
+          <Border Classes="divider" Margin="0" />
+          <TextBlock Classes="caption secondary" Text="{Binding LocalServiceStatusText}" TextWrapping="Wrap" />
+          <WrapPanel ItemSpacing="8" LineSpacing="8">
+            <Button Command="{Binding StartLocalServiceCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="play" />
+                <TextBlock Text="启动" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding StopLocalServiceCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="stop" />
+                <TextBlock Text="停止" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding RestartLocalServiceCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="arrow_clockwise" />
+                <TextBlock Text="重启" />
+              </StackPanel>
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+        <StackPanel Spacing="2">
+          <Border Classes="divider" Margin="0,0,0,6" />
+          <TextBlock Margin="12,0,12,6" Classes="caption secondary" Text="切换网关" />
+          <TextBlock Margin="12,0,12,8"
+                     Classes="caption tertiary"
+                     TextWrapping="Wrap"
+                     Text="还没有添加网关。"
+                     IsVisible="{Binding !GatewayItems.Count}" />
+          <ItemsControl ItemsSource="{Binding GatewayItems}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
+                <Button Classes="subtle menu-row"
+                        Command="{Binding $parent[ItemsControl].((vm:MainShellViewModel)DataContext).SelectGatewayCommand}"
+                        CommandParameter="{Binding}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <c:StatusDot Tone="{Binding Tone}" />
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Classes="truncate" Text="{Binding Name}" />
+                      <TextBlock Classes="caption secondary" Text="{Binding StateText}" />
+                    </StackPanel>
+                    <c:FluentIcon Grid.Column="2" Icon="checkmark" IsVisible="{Binding IsActive}" />
+                  </Grid>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="subtle menu-row"
+                  Command="{Binding NavigateToCommand}"
+                  CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <c:FluentIcon Icon="server" />
+              <TextBlock Text="管理工作区" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </StackPanel>
+    </DataTemplate>
+  </UserControl.Resources>
   <UserControl.Styles>
     <!-- Title bar: transparent over the window backdrop; the narrow layout gets an opaque bar. -->
     <Style Selector="Border#TitleBar.minimal">
@@ -23,6 +107,33 @@
       <Setter Property="Padding" Value="8,4" />
       <Setter Property="MinHeight" Value="32" />
       <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    </Style>
+    <!--
+      Gateway card at the top of the pane, like the account card of the Windows 11 Settings app: a 40px
+      avatar with a status badge, then the gateway name and its health summary while the pane is open.
+    -->
+    <Style Selector="Button#GatewayCard">
+      <Setter Property="Height" Value="56" />
+      <Setter Property="Padding" Value="0,8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.gateway-avatar">
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="CornerRadius" Value="20" />
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlAltTertiaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.gateway-badge">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Background" Value="{DynamicResource Ais.SolidBaseBrush}" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
     </Style>
     <Style Selector="Button.menu-row">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -64,18 +175,9 @@
       </Setter>
     </Style>
 
-    <!-- Content layer: WebUI .content, a rounded layer under the title bar and beside the pane. -->
+    <!-- Pages sit straight on the window backdrop, beside the pane, as in the Windows 11 Settings app. -->
     <Style Selector="Border#ContentLayer">
-      <Setter Property="Background" Value="{DynamicResource Ais.LayerDefaultBrush}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
-      <Setter Property="BorderThickness" Value="1,1,0,0" />
-      <Setter Property="CornerRadius" Value="8,0,0,0" />
-      <Setter Property="BackgroundSizing" Value="InnerBorderEdge" />
       <Setter Property="ClipToBounds" Value="True" />
-    </Style>
-    <Style Selector="Border#ContentLayer.minimal">
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="CornerRadius" Value="0" />
     </Style>
 
     <!-- Bottom tabs: opaque bar with a top divider, above the safe area. -->
@@ -211,9 +313,21 @@
               Background="Transparent"
               Classes.minimal="{Binding IsMinimalMode}"
               chrome:WindowDecorationProperties.ElementRole="TitleBar">
-        <Grid Name="TitleBarContent" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" Margin="4,0,12,0">
-          <Button Name="PaneToggle"
+        <Grid Name="TitleBarContent" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*" Margin="4,0,12,0">
+          <Button Name="BackButton"
                   Grid.Column="0"
+                  Classes="subtle icon"
+                  Width="40"
+                  Height="36"
+                  IsVisible="{Binding CanGoBack}"
+                  Command="{Binding GoBackCommand}"
+                  ToolTip.Tip="返回"
+                  AutomationProperties.Name="返回"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <c:FluentIcon Icon="arrow_left" />
+          </Button>
+          <Button Name="PaneToggle"
+                  Grid.Column="1"
                   Classes="subtle icon"
                   Width="40"
                   Height="36"
@@ -225,26 +339,27 @@
             <c:FluentIcon Icon="line_horizontal_3" />
           </Button>
           <Image Name="BrandIcon"
-                 Grid.Column="1"
+                 Grid.Column="2"
                  Width="16"
                  Height="16"
                  Margin="12,0,0,0"
                  VerticalAlignment="Center"
                  RenderOptions.BitmapInterpolationMode="HighQuality"
                  Source="avares://Ais2Api.Client.UI/Assets/ais2api-64.png" />
-          <TextBlock Grid.Column="2"
+          <TextBlock Grid.Column="3"
                      Margin="12,0,0,0"
                      VerticalAlignment="Center"
                      Classes="caption"
                      Text="ais2api"
                      IsVisible="{Binding !IsMinimalMode}" />
           <Button Name="GatewaySwitcher"
-                  Grid.Column="3"
+                  Grid.Column="4"
                   Margin="8,0,0,0"
                   Classes="subtle"
                   VerticalAlignment="Center"
-                  ToolTip.Tip="切换网关"
-                  AutomationProperties.Name="切换网关"
+                  IsVisible="{Binding IsMinimalMode}"
+                  ToolTip.Tip="{Binding HealthTooltip}"
+                  AutomationProperties.Name="{Binding ActiveGatewayName}"
                   chrome:WindowDecorationProperties.ElementRole="User">
             <StackPanel Orientation="Horizontal" Spacing="8">
               <c:StatusDot Tone="{Binding HealthTone}" />
@@ -256,99 +371,10 @@
             </StackPanel>
             <Button.Flyout>
               <Flyout Placement="BottomEdgeAlignedLeft">
-                <StackPanel Width="280" Spacing="2">
-                  <TextBlock Margin="12,4,12,6" Classes="caption secondary" Text="网关" />
-                  <TextBlock Margin="12,0,12,8"
-                             Classes="caption tertiary"
-                             TextWrapping="Wrap"
-                             Text="还没有添加网关。"
-                             IsVisible="{Binding !GatewayItems.Count}" />
-                  <ItemsControl ItemsSource="{Binding GatewayItems}">
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
-                        <Button Classes="subtle menu-row"
-                                Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).SelectGatewayCommand}"
-                                CommandParameter="{Binding}">
-                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                            <c:StatusDot Tone="{Binding Tone}" />
-                            <StackPanel Grid.Column="1">
-                              <TextBlock Classes="truncate" Text="{Binding Name}" />
-                              <TextBlock Classes="caption secondary" Text="{Binding StateText}" />
-                            </StackPanel>
-                            <c:FluentIcon Grid.Column="2" Icon="checkmark" IsVisible="{Binding IsActive}" />
-                          </Grid>
-                        </Button>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                  <Border Classes="divider" Margin="0,4" />
-                  <Button Classes="subtle menu-row"
-                          Command="{Binding NavigateToCommand}"
-                          CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                      <c:FluentIcon Icon="server" />
-                      <TextBlock Text="管理工作区" />
-                    </StackPanel>
-                  </Button>
-                </StackPanel>
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GatewayFlyoutTemplate}" />
               </Flyout>
             </Button.Flyout>
           </Button>
-          <c:HealthPill Name="HealthPill"
-                        Grid.Column="5"
-                        Text="{Binding HealthText}"
-                        Tone="{Binding HealthTone}"
-                        ToolTip.Tip="{Binding HealthTooltip}"
-                        AutomationProperties.Name="{Binding HealthTooltip}"
-                        chrome:WindowDecorationProperties.ElementRole="User">
-            <c:HealthPill.Flyout>
-              <Flyout Placement="BottomEdgeAlignedRight">
-                <StackPanel Width="300" Spacing="12">
-                  <StackPanel Spacing="2">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <c:StatusDot Tone="{Binding HealthTone}" />
-                      <TextBlock Classes="body-strong" Text="{Binding HealthText}" />
-                    </StackPanel>
-                    <TextBlock Classes="caption secondary truncate" Text="{Binding ActiveGatewayName}" />
-                    <TextBlock Classes="caption tertiary" Text="{Binding ActiveGatewayKindText}" IsVisible="{Binding HasActiveGateway}" />
-                  </StackPanel>
-                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
-                    <TextBlock Classes="caption secondary" Text="版本" />
-                    <SelectableTextBlock Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayVersionText}" />
-                    <TextBlock Grid.Row="1" Classes="caption secondary" Text="运行时长" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayUptimeText}" />
-                    <TextBlock Grid.Row="2" Classes="caption secondary" Text="地址" />
-                    <SelectableTextBlock Grid.Row="2" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding GatewayAddressText}" />
-                  </Grid>
-                  <TextBlock Classes="caption critical" TextWrapping="Wrap" Text="{Binding GatewayErrorText}" IsVisible="{Binding HasGatewayError}" />
-                  <StackPanel Spacing="8" IsVisible="{Binding SupportsLocalGatewayHost}">
-                    <Border Classes="divider" Margin="0" />
-                    <TextBlock Classes="caption secondary" Text="{Binding LocalServiceStatusText}" TextWrapping="Wrap" />
-                    <WrapPanel ItemSpacing="8" LineSpacing="8">
-                      <Button Command="{Binding StartLocalServiceCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                          <c:FluentIcon Icon="play" />
-                          <TextBlock Text="启动" />
-                        </StackPanel>
-                      </Button>
-                      <Button Command="{Binding StopLocalServiceCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                          <c:FluentIcon Icon="stop" />
-                          <TextBlock Text="停止" />
-                        </StackPanel>
-                      </Button>
-                      <Button Command="{Binding RestartLocalServiceCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                          <c:FluentIcon Icon="arrow_clockwise" />
-                          <TextBlock Text="重启" />
-                        </StackPanel>
-                      </Button>
-                    </WrapPanel>
-                  </StackPanel>
-                </StackPanel>
-              </Flyout>
-            </c:HealthPill.Flyout>
-          </c:HealthPill>
         </Grid>
       </Border>
 
@@ -356,7 +382,7 @@
       <Panel Grid.Row="1">
         <Grid ColumnDefinitions="Auto,*">
           <Border Name="PaneSpacer" Width="{Binding PaneReservedWidth}" />
-          <Border Name="ContentLayer" Grid.Column="1" Classes.minimal="{Binding IsMinimalMode}">
+          <Border Name="ContentLayer" Grid.Column="1">
             <TransitioningContentControl Name="PageHost"
                                          Classes="page-host"
                                          Classes.compact="{Binding IsCompactMode}"
@@ -382,6 +408,35 @@
                 IsEnabled="{Binding !IsPasswordChangeLocked}"
                 Classes.overlay="{Binding IsPaneOverlayOpen}">
           <DockPanel Margin="0,4">
+            <Button Name="GatewayCard"
+                    DockPanel.Dock="Top"
+                    Margin="4,0,4,8"
+                    Classes="subtle"
+                    ToolTip.Tip="{Binding HealthTooltip}"
+                    AutomationProperties.Name="{Binding ActiveGatewayName}">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <Panel Width="40" Height="40">
+                  <Border Classes="gateway-avatar">
+                    <c:FluentIcon Icon="server"
+                                  Width="20"
+                                  Height="20"
+                                  Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+                  </Border>
+                  <Border Classes="gateway-badge">
+                    <c:StatusDot Width="10" Height="10" HorizontalAlignment="Center" Tone="{Binding HealthTone}" />
+                  </Border>
+                </Panel>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" IsVisible="{Binding IsPaneOpen}">
+                  <TextBlock Classes="body-strong truncate" Text="{Binding ActiveGatewayName}" />
+                  <TextBlock Classes="caption secondary truncate" Text="{Binding GatewaySummaryText}" />
+                </StackPanel>
+              </Grid>
+              <Button.Flyout>
+                <Flyout Placement="BottomEdgeAlignedLeft">
+                  <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GatewayFlyoutTemplate}" />
+                </Flyout>
+              </Button.Flyout>
+            </Button>
             <ItemsControl DockPanel.Dock="Bottom" Margin="0,4,0,0" ItemsSource="{Binding FooterItems}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>

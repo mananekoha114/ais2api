@@ -37,7 +37,7 @@ OUTPUT = REPO_ROOT / 'client' / 'src' / 'Ais2Api.Client.UI' / 'Themes' / 'Icons.
 # Icons the client uses beyond the WebUI set: language and shortcut settings, notifications,
 # the usage trend, remote gateways, and filled navigation icons for the workspace and More pages.
 CLIENT_EXTRAS: dict[str, tuple[str, ...]] = {
-    'regular': ('alert', 'arrow_trending_lines', 'cloud', 'keyboard', 'local_language'),
+    'regular': ('alert', 'arrow_left', 'arrow_trending_lines', 'cloud', 'keyboard', 'local_language'),
     'filled': ('alert', 'more_horizontal', 'server'),
 }
 

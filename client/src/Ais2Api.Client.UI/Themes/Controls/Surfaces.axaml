@@ -77,15 +77,16 @@
   </Style>
 
   <!--
-    Page column (WebUI .page): the root panel inside a page's ScrollViewer, at most 1200px wide and
-    centered, with less padding in the compact and narrow shell layouts.
+    Page column: the root panel inside a page's ScrollViewer, at most 1000px wide and centered like the
+    Windows 11 Settings app, with less padding in the compact and narrow shell layouts. Pages sit
+    straight under the title bar, so the top padding is small.
   -->
   <Style Selector=":is(Panel).page">
     <Setter Property="MaxWidth" Value="{DynamicResource Ais.ContentMaxWidth}" />
-    <Setter Property="Margin" Value="40,28,40,40" />
+    <Setter Property="Margin" Value="40,12,40,40" />
   </Style>
   <Style Selector=".page-host.compact :is(Panel).page">
-    <Setter Property="Margin" Value="24,24,24,32" />
+    <Setter Property="Margin" Value="24,12,24,32" />
   </Style>
   <Style Selector=".page-host.minimal :is(Panel).page">
     <Setter Property="Margin" Value="16,16,16,24" />

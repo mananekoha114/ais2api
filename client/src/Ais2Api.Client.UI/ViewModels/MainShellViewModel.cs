@@ -78,9 +78,10 @@ public sealed record GatewaySwitcherItemViewModel(string Id, string Name, AcpCon
 }
 
 /// <summary>
-/// Root shell: adaptive navigation (<see cref="ShellLayoutMode"/>), the title bar gateway switcher
-/// and health pill, the InfoBar stack, the in-shell ContentDialog used on every platform, forced
-/// password change, local service control and ACP push event fan-out.
+/// Root shell: adaptive navigation (<see cref="ShellLayoutMode"/>), back navigation out of page
+/// sub pages, the gateway card (pane header, or title bar in the narrow layout) with its health
+/// summary, the InfoBar stack, the in-shell ContentDialog used on every platform, forced password
+/// change, local service control and ACP push event fan-out.
 /// </summary>
 public sealed partial class MainShellViewModel : ObservableObject, IShellModalHost, IAsyncDisposable
 {
@@ -399,7 +400,47 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private bool _isPasswordChangeLocked;
 
-    partial void OnCurrentPageChanged(ModuleViewModelBase value) => UpdateSelection(value.Module);
+    partial void OnCurrentPageChanged(ModuleViewModelBase? oldValue, ModuleViewModelBase newValue)
+    {
+        if (oldValue is not null)
+        {
+            oldValue.PropertyChanged -= OnCurrentPagePropertyChanged;
+        }
+
+        newValue.PropertyChanged += OnCurrentPagePropertyChanged;
+        UpdateSelection(newValue.Module);
+        OnPropertyChanged(nameof(CanGoBack));
+    }
+
+    private void OnCurrentPagePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ModuleViewModelBase.CanGoBack))
+        {
+            OnPropertyChanged(nameof(CanGoBack));
+        }
+    }
+
+    /// <summary>Whether the current page shows a sub page; drives the title bar back button.</summary>
+    public bool CanGoBack => CurrentPage.CanGoBack;
+
+    /// <summary>Title bar back button: leaves the page's sub page.</summary>
+    [RelayCommand]
+    private void GoBack() => TryGoBack();
+
+    /// <summary>
+    /// Android back key and mouse back button: leaves the page's sub page. Returns whether anything
+    /// was handled, so the platform can fall back to its default.
+    /// </summary>
+    public bool TryGoBack()
+    {
+        if (IsModalOpen || !CurrentPage.CanGoBack)
+        {
+            return false;
+        }
+
+        CurrentPage.GoBack();
+        return true;
+    }
 
     [RelayCommand]
     public async Task NavigateToAsync(NavigationModule module)
@@ -485,6 +526,10 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     [ObservableProperty]
     private string _gatewayErrorText = string.Empty;
+
+    /// <summary>Second line of the gateway card: the health text and, when known, the listen address.</summary>
+    [ObservableProperty]
+    private string _gatewaySummaryText = "未连接";
 
     public bool HasGatewayError => GatewayErrorText.Length > 0;
 
@@ -633,6 +678,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             GatewayProfileKind.LocalIpc when ReferenceEquals(_addressSession, session) && _localAddress is not null => _localAddress,
             _ => "—",
         };
+        GatewaySummaryText = GatewayAddressText == "—" ? health.Text : $"{health.Text} · {GatewayAddressText}";
     }
 
     private static GatewayLinkState ResolveLinkState(GatewayWorkspaceEntry? entry) => entry switch
