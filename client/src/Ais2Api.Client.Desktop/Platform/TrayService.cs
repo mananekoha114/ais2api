@@ -7,6 +7,7 @@
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.ViewModels;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
@@ -82,9 +83,29 @@ public sealed class TrayService : IDisposable
             IsVisible = true,
         };
         _trayIcon.Clicked += (_, _) => ShowAndActivateWindow();
+        RegisterWithApplication(_trayIcon);
 
         // The menu is built in the current language; build it again after a switch.
         Locale.Changed += OnLanguageChanged;
+    }
+
+    /// <summary>
+    /// Since Avalonia 12 a <see cref="TrayIcon"/> creates its native icon only when it joins
+    /// the application's <see cref="TrayIcon.IconsProperty"/> collection; a standalone instance
+    /// never shows. Add it after its properties are set so the native icon starts complete.
+    /// </summary>
+    private static void RegisterWithApplication(TrayIcon trayIcon)
+    {
+        Application app = Application.Current
+            ?? throw new InvalidOperationException("The tray icon needs a running Avalonia application.");
+        TrayIcons? icons = TrayIcon.GetIcons(app);
+        if (icons is null)
+        {
+            icons = [];
+            TrayIcon.SetIcons(app, icons);
+        }
+
+        icons.Add(trayIcon);
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
@@ -201,6 +222,12 @@ public sealed class TrayService : IDisposable
     {
         Locale.Changed -= OnLanguageChanged;
         _mainWindow.Closing -= OnMainWindowClosing;
+        if (_trayIcon is not null && Application.Current is { } app)
+        {
+            // Leaving the collection removes the native icon.
+            TrayIcon.GetIcons(app)?.Remove(_trayIcon);
+        }
+
         _trayIcon?.Dispose();
         _trayIcon = null;
     }
