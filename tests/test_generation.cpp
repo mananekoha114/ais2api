@@ -1753,6 +1753,29 @@ TEST_CASE("HTTP request history covers all generation protocols and excludes aut
     REQUIRE(server.call("/api/admin/v1/usage/requests?limit=101", "", http::verb::get).result_int() == 400);
     REQUIRE(server.call("/api/admin/v1/usage/summary?from=no", "", http::verb::get).result_int() == 400);
     REQUIRE(server.call("/api/admin/v1/usage/summary?limit=1", "", http::verb::get).result_int() == 400);
+
+    const auto range = "from=" + std::to_string((unix_seconds() - 3600) * 1000) +
+                       "&to=" + std::to_string((unix_seconds() + 3600) * 1000);
+    auto timeseries = server.call("/api/admin/v1/usage/timeseries?" + range + "&bucket_seconds=900", "", http::verb::get);
+    REQUIRE(timeseries.result_int() == 200);
+    auto series = json::parse(timeseries.body()).as_object();
+    CHECK(series.at("bucket_seconds") == 900);
+    std::int64_t success = 0, failure = 0;
+    for (auto &bucket : series.at("buckets").as_array()) {
+        CHECK(bucket.at("start").as_int64() % 900'000 == 0);
+        success += bucket.at("success").as_int64();
+        failure += bucket.at("failure").as_int64();
+    }
+    CHECK(success == 6);
+    CHECK(failure == 1);
+    auto hourly = server.call("/api/admin/v1/usage/timeseries?" + range, "", http::verb::get);
+    REQUIRE(hourly.result_int() == 200);
+    CHECK(json::parse(hourly.body()).at("bucket_seconds") == 3600);
+    for (const auto &query : {std::string("from=1"), range + "&bucket_seconds=60", range + "&status=succeeded",
+                              range + "&limit=10"}) {
+        CAPTURE(query);
+        CHECK(server.call("/api/admin/v1/usage/timeseries?" + query, "", http::verb::get).result_int() == 400);
+    }
 }
 
 TEST_CASE("HTTP retries and streaming errors retain one truthful request outcome", "[generation][http][usage]") {

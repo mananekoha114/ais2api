@@ -165,6 +165,14 @@ public:
     json::object backend_events();
     void success(std::string_view account, std::string_view model);
     json::object stats(const std::optional<RequestQuery> &query = std::nullopt);
+    // Totals of the terminal requests created in [query.from, query.to), in
+    // buckets of `bucket_seconds` (900, 1800 or 3600) aligned to the Unix
+    // epoch: {bucket_seconds, from, to, since, detail_since, buckets: [{start,
+    // ...}]}, times in Unix milliseconds, non-empty buckets only, oldest
+    // first. Accounts are attributed as by a filtered stats(); only the model
+    // and account filters apply, and the range must be set and span at most
+    // 367 days.
+    json::object usage_timeseries(const RequestQuery &query, std::int64_t bucket_seconds);
     void begin_request(const json::object &record);
     // Terminal updates and lifetime aggregates commit together, exactly once.
     void save_request(const json::object &record, bool terminal);

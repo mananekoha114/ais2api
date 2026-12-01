@@ -112,6 +112,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 | POST | `/config/reload` | 重新读取配置文件与环境变量；存在需重启的差异时返回 409 |
 | GET、DELETE | `/stats` | 读取或重置用量统计 |
 | GET | `/usage/summary` | 累计或筛选范围的请求用量与估算费用 |
+| GET | `/usage/timeseries` | 按时间分桶的请求用量与估算费用，供趋势图使用 |
 | GET | `/usage/requests`、`/usage/requests/{id}` | 分页请求列表与单条详情 |
 | GET、POST | `/pricing`、`/pricing/refresh` | 价格来源状态、后台更新参考价格 |
 | GET、POST | `/quotas`、`/quotas/refresh` | 每日额度表的来源状态与生效表、后台检查更新 |
@@ -141,6 +142,8 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 请求状态为 `queued`、`running`、`finishing`、`succeeded`、`failed`、`cancelled`、`interrupted`。详情返回 `attempts` 和允许保存的 `settings`，列表仅返回 `attempt_count`。`http_status` 与 `generation_completed`、`delivery_completed` 分列，流式错误即使已发送 HTTP 200 也会标为失败或取消。`finish_reason` 保存最终上游结束原因；内容拦截（包括候选级结束原因以及输入级 `promptFeedback.blockReason`，如 `PROHIBITED_CONTENT`、`SAFETY`、`BLOCKLIST`、`IMAGE_SAFETY`、`OTHER`）均记录为 `failed`、`error=content_filter`，不会触发重试或冷却账号，生成未正常完成但传输仍可完成，已收到的正文继续按原接口协议返回。尝试的 `completed` 表示收到上游终态，不等同生成成功。详情不存在或已过期返回 `404 request_not_found`。
 
 `GET /stats` 等价于无参数的累计汇总。`GET /usage/summary` 无参数默认 `scope=lifetime`，有筛选参数默认 `scope=filtered`；可显式指定。累计支持模型和账号筛选，读取留存清理后仍保有的累计；按日期、状态或编号查询使用 filtered，统计所有匹配的已结束明细，不接受分页参数。两种汇总的账号筛选都按分组归属：请求数属于最终执行账号，用量和费用属于实际消耗账号，因此账号可能有消耗却没有最终归属请求。请求列表的账号筛选仍按最终执行账号。返回 `records`、`totals`、`since`、`detail_since` 和 `legacy_records`：后者为功能启用前的原统计，不含可还原的逐请求时间或费用。查询早于 `detail_since` 时只覆盖仍可查询的部分。
+
+`GET /usage/timeseries` 把同样的筛选汇总按请求进入时间分桶。`from`、`to` 必填，跨度不超过 367 天；`bucket_seconds` 为 900、1800 或 3600，默认 3600；只支持 `model` 和 `account` 筛选，账号归属与上面的汇总相同，其他参数返回 `400 invalid_request_query`。桶从 Unix 纪元（UTC）起按桶宽对齐，`start` 为桶起点（毫秒），只返回有记录的桶，按时间升序；同时返回 `bucket_seconds`、`from`、`to`、`since` 和 `detail_since`。数据只来自仍可查询的明细，早于 `detail_since` 的部分没有桶。按本地时间作图时，范围内各时刻的 UTC 偏移都是整小时就用 3600，都是半小时用 1800，否则用 900，再把桶合并为本地的小时或日，这样夏令时和 +5:30、+5:45 这类时区也能对齐。ACP 方法 `domain.usage.timeseries` 参数相同，`from`、`to` 也可写成 `from_ms`、`to_ms`。
 
 `totals.priced` / `unpriced` 分别表示完整计价和未完整计价请求数，`partially_priced` 是其中有已知费用的未完整计价请求数，完全未知数量为 `unpriced-partially_priced`。`amount_nano` 仍为完整计价请求的小计；新增 `known_amount_nano` 累加所有可确认的尝试金额，包含未完整计价请求的已知部分。单条 `cost.known_amount_nano` 为已知小计，无可知尝试时为 null；`unpriced_attempts` 为未完整计价的尝试数。已知零保留为零。请求失败不妨碍有依据的用量和金额入账，内部重试缺少用量也不推定免费。单条详情保留选定价表与计算分项，不因后台刷新重算。统计重置删除新旧累计及已结束请求明细；存在活动记录时返回 `409 requests_active`。
 

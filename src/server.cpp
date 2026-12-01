@@ -1775,6 +1775,14 @@ std::map<std::string, std::string> query_parameters(std::string_view target) {
     }
     return result;
 }
+// A usage query timestamp, cursor or bucket width.
+std::int64_t nonnegative_query_integer(std::string_view text) {
+    std::int64_t value = 0;
+    auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || value < 0)
+        throw Error(400, "invalid_request_query", "Request history timestamps and cursors must be nonnegative integers");
+    return value;
+}
 json::object admin_body(const http::request<http::string_body>& request) {
     if (request.body().empty()) return {};
     auto type = std::string_view(request[http::field::content_type]);
@@ -2054,14 +2062,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
             if (key != "from" && key != "to" && key != "before" && key != "snapshot" && key != "limit" &&
                 key != "model" && key != "account" && key != "status" && key != "id" && !(path == "/usage/summary" && key == "scope"))
                 throw Error(400, "invalid_request_query", "Unknown request history filter");
-        auto number = [&](const char *key) -> std::int64_t {
-            auto text = parameter(key, "0");
-            std::int64_t value = 0;
-            auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || value < 0)
-                throw Error(400, "invalid_request_query", "Request history timestamps and cursors must be nonnegative integers");
-            return value;
-        };
+        auto number = [&](const char *key) { return nonnegative_query_integer(parameter(key, "0")); };
         RequestQuery filter;
         auto scope = parameter("scope");
         if (!scope.empty() && scope != "lifetime" && scope != "filtered")
@@ -2072,6 +2073,16 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         filter.status = parameter("status"); filter.id = parameter("id");
         result = path == "/usage/requests" ? service.store().requests(filter)
             : service.store().stats(query.empty() ? std::nullopt : std::optional<RequestQuery>(filter));
+    }
+    else if (get && path == "/usage/timeseries") {
+        for (auto &[key, value] : query)
+            if (key != "from" && key != "to" && key != "model" && key != "account" && key != "bucket_seconds")
+                throw Error(400, "invalid_request_query", "Unknown time series filter");
+        RequestQuery filter;
+        filter.from = nonnegative_query_integer(parameter("from", "0"));
+        filter.to = nonnegative_query_integer(parameter("to", "0"));
+        filter.model = parameter("model"); filter.account = parameter("account");
+        result = service.store().usage_timeseries(filter, nonnegative_query_integer(parameter("bucket_seconds", "3600")));
     }
     else if (get && path.starts_with("/usage/requests/")) result = service.store().request(decode_url(path.substr(16)));
     else if (get && path == "/pricing") result = service.prices().status();

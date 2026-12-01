@@ -80,6 +80,7 @@
     "domain.usage.summary",
     "domain.usage.requests",
     "domain.usage.request",
+    "domain.usage.timeseries",
     "domain.stats.reset",
     "domain.pricing.status",
     "domain.pricing.refresh",

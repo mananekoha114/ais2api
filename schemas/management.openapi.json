@@ -2709,6 +2709,114 @@
         }
       }
     },
+    "/usage/timeseries": {
+      "get": {
+        "operationId": "get_usage_timeseries",
+        "summary": "Bucket completed retained requests by entry time",
+        "description": "Buckets start at multiples of bucket_seconds since the Unix epoch (UTC) and only non-empty buckets are returned, oldest first. Covers requests retained since detail_since. Clients pick 3600 when every UTC offset in the range is a whole hour, 1800 for half hours and 900 otherwise, then merge buckets into local hours or days.",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "description": "Inclusive request-entry time, Unix milliseconds."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "description": "Exclusive request-entry time, Unix milliseconds; at most 367 days after from."
+          },
+          {
+            "$ref": "#/components/parameters/UsageModel"
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "Account group: request counts belong to the final executor; usage and cost belong to each consuming account. :unassigned selects the group with no account."
+          },
+          {
+            "name": "bucket_seconds",
+            "in": "query",
+            "schema": {
+              "enum": [
+                900,
+                1800,
+                3600
+              ],
+              "default": 3600
+            },
+            "description": "Bucket width."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageTimeseries"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query: missing or reversed range, span over 367 days, unsupported bucket width or unknown filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid management Bearer credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management permission denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pricing": {
       "get": {
         "operationId": "get_pricing",
@@ -4004,6 +4112,73 @@
               "model"
             ]
           }
+        ]
+      },
+      "UsageBucket": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UsageTotal"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Bucket start, Unix milliseconds."
+              }
+            },
+            "required": [
+              "start"
+            ]
+          }
+        ]
+      },
+      "UsageTimeseries": {
+        "type": "object",
+        "properties": {
+          "bucket_seconds": {
+            "enum": [
+              900,
+              1800,
+              3600
+            ]
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "detail_since": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageBucket"
+            }
+          }
+        },
+        "required": [
+          "bucket_seconds",
+          "from",
+          "to",
+          "since",
+          "detail_since",
+          "buckets"
         ]
       },
       "PriceTier": {

@@ -101,7 +101,7 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     for (const char *required : {"domain.status", "domain.config.patch", "auth.change_password",
                                  "service.stop", "events.subscribe", "logs.tail", "queue.snapshot",
                                  "queue.cancel", "queue.drain", "vault.export", "vault.import",
-                                 "browser.recycle"}) {
+                                 "browser.recycle", "domain.usage.timeseries"}) {
         CAPTURE(required);
         CHECK(methods.contains(required));
     }
