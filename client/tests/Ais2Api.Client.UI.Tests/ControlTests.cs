@@ -605,6 +605,28 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         }, CancellationToken.None);
 
     [Fact]
+    public Task SegmentedListBelowTheFoldLeavesThePageScrollAlone() =>
+        fixture.Session.Dispatch(() =>
+        {
+            // The usage page has a segmented list below the first screen; selecting in it must not
+            // scroll the page there when the page opens.
+            var list = new ListBox { Classes = { "segmented" }, ItemsSource = new[] { "a", "b", "c" } };
+            var page = new ScrollViewer { Content = new StackPanel { Children = { new Border { Height = 1200 }, list } } };
+            var window = new Window { Width = 400, Height = 300, Content = page };
+            window.Show();
+            list.SelectedIndex = 2;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0, page.Offset.Y);
+
+            list.SelectedIndex = 1;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0, page.Offset.Y);
+            window.Close();
+        }, CancellationToken.None);
+
+    [Fact]
     public Task TrendChartLaysOutBarsAndTicks() =>
         fixture.Session.Dispatch(() =>
         {

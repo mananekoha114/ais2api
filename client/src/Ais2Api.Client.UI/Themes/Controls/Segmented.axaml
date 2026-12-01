@@ -73,6 +73,8 @@
     <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto" />
     <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
     <Setter Property="ItemContainerTheme" Value="{StaticResource Ais.SegmentedItemTheme}" />
+    <!-- Bringing the selected item into view bubbles up to the page and scrolls it on load. -->
+    <Setter Property="AutoScrollToSelectedItem" Value="False" />
     <Setter Property="ItemsPanel">
       <ItemsPanelTemplate>
         <StackPanel Orientation="Horizontal" Spacing="2" />
