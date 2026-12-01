@@ -436,15 +436,24 @@ class ClientPackageValidatorTests(unittest.TestCase):
         )
 
     # --- Linux .AppImage tests ---
-    def _make_appimage(self, platform: str = 'linux-x64', *, with_ai2: bool = True, with_sqfs: bool = True) -> Path:
+    def _make_appimage(self, platform: str = 'linux-x64', *, with_ai2: bool = True, with_sqfs: bool = True,
+                       magic_in_runtime: bool = False, gap: bytes = b'') -> Path:
         arch_label = 'X64' if platform == 'linux-x64' else 'ARM64'
         mach = 62 if platform == 'linux-x64' else 183
-        stub = make_elf(machine=mach, interpreter='/lib64/ld-linux-x86-64.so.2', appimage_magic=with_ai2)
+        stub = bytearray(make_elf(machine=mach, interpreter='/lib64/ld-linux-x86-64.so.2',
+                                  appimage_magic=with_ai2, mode=None))
+        # Like the type 2 runtime, the stub ends with its section header table.
+        shoff = struct.unpack_from('<Q', stub, 40)[0]
+        shentsize, shnum = struct.unpack_from('<HH', stub, 58)
+        del stub[shoff + shentsize * shnum:]
+        if magic_in_runtime:
+            # runtime-x86_64 itself contains these bytes, ahead of the real superblock.
+            stub[0x340:0x344] = b'hsqs'
         sq = bytearray(96)
         if with_sqfs:
             struct.pack_into('<4sIIIIHHHHHH', sq, 0, b'hsqs', 42, 0, 131072, 0, 4, 17, 0, 1, 4, 0)
         out = self.tmp / f'ais2api-client-0.2.0-Linux-{arch_label}.AppImage'
-        out.write_bytes(stub + bytes(sq))
+        out.write_bytes(bytes(stub) + gap + bytes(sq))
         write_sha256(out)
         return out
 
@@ -453,6 +462,16 @@ class ClientPackageValidatorTests(unittest.TestCase):
         self._run_ok(self._make_appimage('linux-arm64'))
         self._run_fail(self._make_appimage('linux-x64', with_ai2=False), 'missing_appimage_type2_magic')
         self._run_fail(self._make_appimage('linux-x64', with_sqfs=False), 'missing_appimage_squashfs_superblock')
+
+    def test_appimage_superblock_is_read_where_the_runtime_ends(self):
+        # The magic inside the runtime is not the image; the superblock right after the ELF is.
+        self._run_ok(self._make_appimage('linux-x64', magic_in_runtime=True))
+        # The runtime mounts nothing but the ELF end, so a superblock further on does not count.
+        self._run_fail(self._make_appimage('linux-x64', gap=bytes(16)), 'missing_appimage_squashfs_superblock')
+        self._run_fail(
+            self._make_appimage('linux-x64', magic_in_runtime=True, with_sqfs=False),
+            'missing_appimage_squashfs_superblock',
+        )
 
     # --- macOS .dmg and bundle dir tests ---
     def test_macos_dmg_and_bundle_validation(self):

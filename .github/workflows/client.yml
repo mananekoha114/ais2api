@@ -118,13 +118,15 @@ jobs:
         run: |
           $fpgenDir = (python scripts/build-client.py --ensure-fpgen-model).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $fpgenDir) { throw 'Failed to prepare fpgen model directory' }
+          # The developer shell points VCPKG_ROOT at Visual Studio's own vcpkg, so read it first.
+          $vcpkg = $env:VCPKG_ROOT
           . ./scripts/build-common.ps1
           Enter-BuildTools
-          Initialize-Vcpkg $PWD.Path $env:VCPKG_ROOT
+          Initialize-Vcpkg $PWD.Path $vcpkg
           Invoke-Checked cmake.exe @(
             '-S', '.', '-B', 'build/windows', '-G', 'Ninja',
             '-DCMAKE_BUILD_TYPE=Release',
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake",
+            "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake",
             "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TRIPLET",
             '-DAIS2API_BUILD_WEBUI=ON',
             '-DAIS2API_EMBED_FPGEN=ON',
