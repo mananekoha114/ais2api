@@ -583,16 +583,16 @@ def check_appimage(path: Path, platform: str, *, without_camoufox: bool) -> int:
     if head[8:11] != b'AI\x02':
         raise ValueError('missing_appimage_type2_magic')
 
-    # Locate SquashFS superblock (hsqs) after ELF header
-    sq_offset = head.find(SQUASHFS_MAGIC, 64)
-    if sq_offset < 0:
-        # Search further if runtime stub exceeds 4 MiB
-        data_full = path.read_bytes()
-        sq_offset = data_full.find(SQUASHFS_MAGIC, 64)
-        sq_buf = data_full[sq_offset:sq_offset + 96] if sq_offset >= 0 else b''
-    else:
-        sq_buf = head[sq_offset:sq_offset + 96]
-    if sq_offset < 0 or len(sq_buf) < 96:
+    # The type 2 runtime mounts the SquashFS image that starts where its own ELF image ends, right
+    # after the section header table. Searching for the magic instead can stop inside the runtime:
+    # runtime-x86_64 itself contains the bytes "hsqs".
+    shoff = struct.unpack_from('<Q', head, 40)[0]
+    shentsize, shnum = struct.unpack_from('<HH', head, 58)
+    sq_offset = shoff + shentsize * shnum
+    with path.open('rb') as handle:
+        handle.seek(sq_offset)
+        sq_buf = handle.read(96)
+    if len(sq_buf) < 96 or sq_buf[:4] != SQUASHFS_MAGIC:
         raise ValueError('missing_appimage_squashfs_superblock')
     magic, inodes, _mtime, block_size, _frag, _comp, _block_log, _flags, _id_cnt, ver_major, ver_minor = (
         struct.unpack_from('<4sIIIIHHHHHH', sq_buf, 0)
