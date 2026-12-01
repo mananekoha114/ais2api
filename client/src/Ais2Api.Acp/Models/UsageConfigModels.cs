@@ -54,6 +54,36 @@ public sealed record UsageSummaryDto
     public long DetailSince { get; init; }
 }
 
+/// <summary>
+/// A time series query: <c>[FromMs, ToMs)</c> at most 367 days apart, optional model and account
+/// filters, and the bucket width (900, 1800 or 3600 seconds; the gateway defaults to 3600).
+/// </summary>
+public sealed record UsageTimeseriesQuery
+{
+    public long FromMs { get; init; }
+    public long ToMs { get; init; }
+    public string? Model { get; init; }
+    public string? Account { get; init; }
+    public int? BucketSeconds { get; init; }
+}
+
+/// <summary>One UTC-aligned bucket of terminal requests that entered in <c>[Start, Start + bucket)</c>.</summary>
+public sealed record UsageBucketDto : UsageTotalDto
+{
+    public long Start { get; init; }
+}
+
+/// <summary>Non-empty buckets in ascending order; detail before <see cref="DetailSince"/> is not covered.</summary>
+public sealed record UsageTimeseriesDto
+{
+    public int BucketSeconds { get; init; }
+    public long From { get; init; }
+    public long To { get; init; }
+    public long Since { get; init; }
+    public long DetailSince { get; init; }
+    public List<UsageBucketDto> Buckets { get; init; } = [];
+}
+
 public sealed record PriceTierDto
 {
     public long AboveTokens { get; init; }

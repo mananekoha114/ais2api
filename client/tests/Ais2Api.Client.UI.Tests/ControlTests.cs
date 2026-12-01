@@ -604,6 +604,101 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
             }
         }, CancellationToken.None);
 
+    [Fact]
+    public Task TrendChartLaysOutBarsAndTicks() =>
+        fixture.Session.Dispatch(() =>
+        {
+            TrendPoint[] points = [new("00:00", "a", 3), new("01:00", "b", 0), new("02:00", "c", 7)];
+            TrendChartLayout layout = TrendChart.Layout(points, 340, 200, 40);
+            Assert.Equal([0d, 2, 4, 6, 8], layout.Ticks);
+            Assert.Equal((40d, 8d, 332d, 176d), (layout.PlotLeft, layout.PlotTop, layout.PlotRight, layout.PlotBottom));
+            Assert.All(layout.Bars, static bar => Assert.Equal(TrendChart.MaxBarWidth, bar.Width));
+            Assert.Equal(168 * 3 / 8d, layout.Bars[0].Height, 6);
+            Assert.Equal(0, layout.Bars[1].Height);
+            Assert.Equal(168 * 7 / 8d, layout.Bars[2].Height, 6);
+            Assert.Equal(layout.PlotBottom, layout.Bars[2].Y + layout.Bars[2].Height, 6);
+            Assert.Equal(layout.Bars[2].SlotX + (layout.Bars[2].SlotWidth / 2), layout.Bars[2].Center, 6);
+            Assert.Equal(1, layout.LabelEvery);
+            Assert.Equal(2, TrendChart.SlotAt(layout, 300));
+            Assert.Equal(-1, TrendChart.SlotAt(layout, 10));
+
+            // A year of days on a phone: bars stay at least 1px and the labels skip slots.
+            TrendChartLayout dense = TrendChart.Layout([.. Enumerable.Range(0, 366).Select(static i => new TrendPoint("x", "x", i))], 400, 200, 40);
+            Assert.All(dense.Bars, static bar => Assert.True(bar.Width >= 1));
+            Assert.True(dense.LabelEvery > 30);
+
+            // A tiny value stays visible next to a large one.
+            Assert.Equal(2, TrendChart.Layout([new("a", "a", 1), new("b", "b", 1_000_000)], 340, 200, 40).Bars[0].Height);
+
+            Assert.Equal([0d], TrendChart.NiceTicks(0));
+            Assert.Equal([0d, 1], TrendChart.NiceTicks(1));
+            Assert.Equal([0d, 25, 50, 75, 100], TrendChart.NiceTicks(95));
+            Assert.Equal([0d, 50_000, 100_000, 150_000], TrendChart.NiceTicks(110_000));
+            Assert.All(TrendChart.NiceTicks(double.MaxValue), static tick => Assert.True(double.IsFinite(tick)));
+            Assert.Equal("$0", TrendChart.FormatTick(0, TrendValueFormat.NanoDollars));
+            Assert.Equal(GatewayFormatters.FormatCompact(12_000), TrendChart.FormatTick(12_000, TrendValueFormat.Count));
+        }, CancellationToken.None);
+
+    [Fact]
+    public Task TrendChartRendersEdgeCases() =>
+        fixture.Session.Dispatch(() =>
+        {
+            IReadOnlyList<TrendPoint>?[] series =
+            [
+                null,
+                [],
+                [new("a", "a", 5)],
+                [new("a", "a", 0), new("b", "b", 0)],
+                [new("a", "a", double.MaxValue), new("b", "b", 0)],
+                [new("a", "a", double.NaN), new("b", "b", -4), new("c", "c", double.PositiveInfinity)],
+            ];
+            using var bitmap = new RenderTargetBitmap(new PixelSize(320, 200));
+            foreach (IReadOnlyList<TrendPoint>? points in series)
+            {
+                var chart = new TrendChart { Points = points, BarBrush = Brushes.Black, GridBrush = Brushes.Gray, LabelBrush = Brushes.Gray };
+                chart.Measure(new Size(320, 200));
+                chart.Arrange(new Rect(0, 0, 320, 200));
+                bitmap.Render(chart);
+            }
+
+            // Far too narrow still renders.
+            var narrow = new TrendChart { Points = [new("a", "a", 3)] };
+            narrow.Measure(new Size(10, 40));
+            narrow.Arrange(new Rect(0, 0, 10, 40));
+            bitmap.Render(narrow);
+        }, CancellationToken.None);
+
+    [Theory]
+    [MemberData(nameof(Variants))]
+    public Task TrendChartUsesTheThemeBrushesAndTipsTheHoveredSlot(string theme) =>
+        RunInWindow(theme, 480, panel =>
+        {
+            var chart = new TrendChart { Points = [new("00:00", "3 requests", 3), new("01:00", "7 requests", 7)] };
+            panel.Children.Add(chart);
+            return () =>
+            {
+                Assert.Same(Resource("Ais.AccentBrush"), chart.BarBrush);
+                Assert.Same(Resource("Ais.DividerBrush"), chart.GridBrush);
+                Assert.Same(Resource("Ais.TextSecondaryBrush"), chart.LabelBrush);
+                Assert.Same(Resource("Ais.SubtleSecondaryBrush"), chart.HoverBrush);
+                Assert.Equal(200, chart.Bounds.Height);
+                using (var bitmap = new RenderTargetBitmap(new PixelSize(480, 200)))
+                {
+                    bitmap.Render(chart);
+                }
+
+                // The gap beside a bar takes the pointer too.
+                Window window = WindowOf(chart);
+                window.MouseMove(chart.TranslatePoint(new Point(chart.Bounds.Width - 12, 40), window)!.Value);
+                Assert.Equal(1, chart.HoverIndex);
+                Assert.Equal("7 requests", ToolTip.GetTip(chart));
+
+                chart.Points = [new("00:00", "1 request", 1)];
+                Assert.Equal(-1, chart.HoverIndex);
+                Assert.Null(ToolTip.GetTip(chart));
+            };
+        });
+
     /// <summary>
     /// Shows a window whose content is a vertical panel filled by <paramref name="build"/>, lays it
     /// out in the given theme, runs the returned assertions and fails on any Avalonia warning.

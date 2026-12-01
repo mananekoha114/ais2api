@@ -49,6 +49,19 @@ public static partial class Tr
     public static string TokensColumn => T("Tokens", "Tokens");
     public static string AmountColumn => T("金额", "Cost");
 
+    // Trend
+    public static string TrendSection => T("趋势", "Trend");
+    public static string TrendMetricHeader => T("趋势指标", "Trend metric");
+    public static string TrendRequests => T("请求", "Requests");
+    public static string TrendTokens => T("Tokens", "Tokens");
+    public static string TrendCost => T("已知费用", "Known cost");
+    public static string TrendByHour => T("按小时", "By hour");
+    public static string TrendByDay => T("按天", "By day");
+    public static string TrendClipped => T("“全部”的趋势只显示最近 366 天。", "The trend for All shows the last 366 days.");
+    public static string TrendBeforeDetail => T("趋势从明细可查起点开始，更早的请求不在图里。", "The trend starts where request details begin; earlier requests aren't shown.");
+    public static string TrendTooLong => T("趋势最多显示 366 天，请缩小时间范围。", "The trend covers at most 366 days. Pick a shorter range.");
+    public static string TrendUnavailable => T("这个网关版本不提供用量趋势。", "This gateway version doesn't provide usage trends.");
+
     // Requests
     public static string RequestsSection => T("请求记录", "Requests");
     public static string TimeColumn => T("时间", "Time");
@@ -99,6 +112,16 @@ public static partial class Tr
     public static string ShareSummary(string parts) => T($"Tokens 占比：{parts}", $"Token share: {parts}");
 
     public static string TokensValue(string tokens) => T($"{tokens} Tokens", $"{tokens} tokens");
+
+    /// <summary>The caption under the trend metric: the grouping and the time zone.</summary>
+    public static string TrendCaption(bool byHour, string timeZone) => $"{(byHour ? TrendByHour : TrendByDay)} · {timeZone}";
+
+    public static string TrendRequestsValue(long count) =>
+        T($"{GatewayFormatters.FormatNumber(count)} 次请求", Locale.Plural(count, "request"));
+
+    public static string TrendSummary(string metric, int slots, string total, string peak, string period) =>
+        T($"{metric}趋势：{slots} 个时段，合计 {total}，最高 {peak}（{period}）",
+          $"{metric} trend: {Locale.Plural(slots, "period")}, {total} in total, peak {peak} ({period})");
 
     public static string RequestCount(long count) =>
         T($"{GatewayFormatters.FormatNumber(count)} 次", Locale.Plural(count, "request"));

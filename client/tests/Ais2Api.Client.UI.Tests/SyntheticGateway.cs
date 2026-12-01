@@ -108,6 +108,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         AcpMethods.ConfigGet => MockAcpServer.Ok(Config(), Json.ConfigViewDto),
         AcpMethods.UsageSummary => MockAcpServer.Ok(UsageSummary(), Json.UsageSummaryDto),
         AcpMethods.UsageRequests => MockAcpServer.Ok(RequestPage(), Json.RequestPageDto),
+        AcpMethods.UsageTimeseries => MockAcpServer.Ok(UsageTimeseries(parameters), Json.UsageTimeseriesDto),
         AcpMethods.UsageRequest => MockAcpServer.Ok(RequestDetail(ReadString(parameters, "id")), Json.RequestDetailDto),
         AcpMethods.PricingStatus => MockAcpServer.Ok(Pricing(), Json.PriceStatusDto),
         AcpMethods.QuotasStatus => MockAcpServer.Ok(Quotas(), Json.QuotaStatusDto),
@@ -127,6 +128,11 @@ internal sealed class SyntheticGateway : IAsyncDisposable
     private static string? ReadString(JsonElement? parameters, string name) =>
         parameters is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
+            : null;
+
+    private static long? ReadLong(JsonElement? parameters, string name) =>
+        parameters is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt64()
             : null;
 
     private static List<string> ReadStrings(JsonElement? parameters, string name) =>
@@ -476,6 +482,54 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         ["cachedContentTokenCount"] = cached,
         ["totalTokenCount"] = prompt + output + thoughts,
     };
+
+    /// <summary>
+    /// Deterministic buckets of the requested span up to now: busy in the local daytime, quiet at
+    /// night and a little different every slot, so "today" and "last 7 days" both look lived in.
+    /// </summary>
+    private UsageTimeseriesDto UsageTimeseries(JsonElement? parameters)
+    {
+        long from = ReadLong(parameters, "from_ms") ?? (_nowMs - 86_400_000);
+        long to = Math.Min(ReadLong(parameters, "to_ms") ?? _nowMs, _nowMs);
+        int seconds = (int)(ReadLong(parameters, "bucket_seconds") ?? 3600);
+        long step = seconds * 1000L;
+        var buckets = new List<UsageBucketDto>();
+        for (long t = from - (from % step); t < to; t += step)
+        {
+            double hour = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(t), TimeZoneInfo.Local).TimeOfDay.TotalHours;
+            double daylight = Math.Max(0, Math.Sin((hour - 7) / 15 * Math.PI)); // 07:00 to 22:00
+            int variation = (int)(t / step * 7919 % 7);
+            double weekday = 0.7 + (0.15 * (t / 86_400_000 * 3 % 5));
+            long success = (long)Math.Round(daylight * weekday * (40 + (variation * 3)) * seconds / 3600);
+            if (success == 0)
+            {
+                continue;
+            }
+
+            long failure = variation == 3 ? 1 : 0;
+            buckets.Add(new UsageBucketDto
+            {
+                Start = t,
+                Success = success,
+                Failure = failure,
+                Priced = success,
+                Unpriced = failure,
+                AmountNano = success * 2_600_000,
+                KnownAmountNano = success * 2_600_000,
+                Usage = Tokens(success * 11_600, success * 2_100),
+            });
+        }
+
+        return new UsageTimeseriesDto
+        {
+            BucketSeconds = seconds,
+            From = from,
+            To = to,
+            Since = _nowMs - (90L * 86400 * 1000),
+            DetailSince = _nowMs - (30L * 86400 * 1000),
+            Buckets = buckets,
+        };
+    }
 
     private UsageSummaryDto UsageSummary()
     {

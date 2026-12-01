@@ -20,7 +20,7 @@ using Xunit;
 
 namespace Ais2Api.Client.UI.Tests;
 
-/// <summary>The usage page: range and custom dates, the token share, the details dialog and the CSV export.</summary>
+/// <summary>The usage page: range and custom dates, the trend, the token share, the details dialog and the CSV export.</summary>
 public sealed class UsageTests
 {
     [Fact]
@@ -242,6 +242,99 @@ public sealed class UsageTests
         Assert.All(ProportionBar.Layout(segments, 0), static part => Assert.Equal(0, part.Width));
     }
 
+    [Fact]
+    public async Task Trend_AsksForTheRangeWithTheLocalBucket_AndSwitchesMetricsWithoutAsking()
+    {
+        await using Harness h = await Harness.StartAsync(SevenModels());
+        StatsViewModel stats = h.Shell.Stats;
+        UsageBounds today = GatewayFormatters.ComputeUsageBounds(UsageRange.Today);
+        h.Series = new UsageTimeseriesDto
+        {
+            BucketSeconds = 3600,
+            Buckets =
+            [
+                new UsageBucketDto { Start = today.FromMs!.Value, Success = 4, Failure = 1, Priced = 4, KnownAmountNano = 5000, Usage = new() { ["totalTokenCount"] = 900 } },
+            ],
+        };
+        await stats.RefreshAsync();
+
+        (long? from, long? to, long? bucket) = h.TrendQueries[^1];
+        Assert.Equal((today.FromMs, today.ToMs), (from, to));
+        Assert.Equal(UsageSeries.ChooseBucketSeconds(today.FromMs.Value, today.ToMs!.Value, TimeZoneInfo.Local), bucket);
+        Assert.True(stats.HasTrend);
+        Assert.False(stats.HasTrendNote);
+        Assert.Equal(TrendValueFormat.Count, stats.TrendValueFormat);
+        Assert.Equal(5, stats.TrendPoints[0].Value);
+        Assert.Equal("00:00", stats.TrendPoints[0].AxisLabel);
+        Assert.StartsWith(Tr.TrendRequestsValue(5) + "\n", stats.TrendPoints[0].TipText, StringComparison.Ordinal);
+        Assert.Contains(Tr.SucceededAndFailed(4, 1), stats.TrendPoints[0].TipText, StringComparison.Ordinal);
+        Assert.StartsWith(Tr.TrendByHour, stats.TrendCaption, StringComparison.Ordinal);
+        Assert.Contains(Tr.TrendRequests, stats.TrendSummary, StringComparison.Ordinal);
+        Assert.Equal(3, stats.TrendMetricOptions.Count);
+
+        int calls = h.TrendQueries.Count;
+        stats.TrendMetricIndex = 2;
+        Assert.Equal(TrendMetric.Cost, stats.SelectedTrendMetric);
+        Assert.Equal(TrendValueFormat.NanoDollars, stats.TrendValueFormat);
+        Assert.Equal(5000, stats.TrendPoints[0].Value);
+        stats.TrendMetricIndex = 1;
+        Assert.Equal(900, stats.TrendPoints[0].Value);
+        stats.TrendMetricIndex = -1;
+        Assert.Equal(TrendMetric.Tokens, stats.SelectedTrendMetric);
+        Assert.Equal(calls, h.TrendQueries.Count);
+    }
+
+    [Fact]
+    public async Task Trend_ForAll_StartsAtTheDetail_AndAnOldGatewayKeepsTheRestOfThePage()
+    {
+        long detailSince = DateTimeOffset.UtcNow.AddDays(-3).ToUnixTimeMilliseconds();
+        await using Harness h = await Harness.StartAsync(SevenModels() with { DetailSince = detailSince });
+        StatsViewModel stats = h.Shell.Stats;
+        stats.SelectedRange = UsageRange.All;
+        await stats.RefreshAsync();
+
+        UsageTrendWindow window = UsageSeries.Window(default, detailSince, DateTimeOffset.UtcNow, TimeZoneInfo.Local);
+        Assert.Equal((window.FromMs, window.ToMs), (h.TrendQueries[^1].From, h.TrendQueries[^1].To));
+        Assert.StartsWith(Tr.TrendByDay, stats.TrendCaption, StringComparison.Ordinal);
+        Assert.False(stats.HasTrend);
+        Assert.Equal(Tr.NoUsageInRange, stats.TrendMessage);
+
+        // A gateway from before the trend answers "method not found": the rest of the page loads.
+        h.TrendErrorCode = "acp_method_not_found";
+        await stats.RefreshAsync();
+        Assert.False(stats.HasError);
+        Assert.False(stats.HasTrend);
+        Assert.Equal(Tr.TrendUnavailable, stats.TrendMessage);
+        Assert.Equal("7", stats.TotalRequestsText);
+        Assert.Equal(7, stats.AggregateRows.Count);
+    }
+
+    [Fact]
+    public async Task Trend_NotesAClippedAllRange_AndSkipsRangesTooLongToDraw()
+    {
+        await using Harness h = await Harness.StartAsync(SevenModels());
+        StatsViewModel stats = h.Shell.Stats;
+        stats.SelectedRange = UsageRange.All;
+        UsageTrendWindow window = UsageSeries.Window(default, 0, DateTimeOffset.UtcNow, TimeZoneInfo.Local);
+        h.Series = new UsageTimeseriesDto { Buckets = [new UsageBucketDto { Start = window.FromMs, Success = 2 }] };
+        await stats.RefreshAsync();
+        Assert.True(window.Clipped);
+        Assert.True(stats.HasTrend);
+        Assert.Equal(Tr.TrendClipped, stats.TrendNote);
+        Assert.Equal(2, stats.TrendPoints[0].Value);
+
+        stats.SelectedRange = UsageRange.Custom;
+        stats.CustomStartDate = "2024-01-01";
+        stats.CustomEndDate = "2025-06-30";
+        await stats.RefreshAsync();
+        long longFrom = GatewayFormatters.ComputeUsageBounds(UsageRange.Custom, start: "2024-01-01", end: "2025-06-30").FromMs!.Value;
+        Assert.DoesNotContain(h.TrendQueries, q => q.From == longFrom);
+        Assert.All(h.TrendQueries, static q => Assert.True(q.To - q.From <= UsageSeries.MaxSpanMs));
+        Assert.False(stats.HasTrend);
+        Assert.False(stats.HasTrendNote);
+        Assert.Equal(Tr.TrendTooLong, stats.TrendMessage);
+    }
+
     /// <summary>Seven models over two accounts; tokens 4000, 2000, 1500, 1200, 1000, 300, 100.</summary>
     private static UsageSummaryDto SevenModels()
     {
@@ -281,7 +374,17 @@ public sealed class UsageTests
         /// <summary>The bounds of every usage.summary call, oldest first.</summary>
         public List<(long? From, long? To)> Queries => [.. _queries];
 
+        /// <summary>The span and bucket width of every usage.timeseries call, oldest first.</summary>
+        public List<(long? From, long? To, long? Bucket)> TrendQueries => [.. _trendQueries];
+
+        /// <summary>The usage.timeseries answer.</summary>
+        public UsageTimeseriesDto Series { get; set; } = new();
+
+        /// <summary>When set, usage.timeseries fails with this error code instead.</summary>
+        public string? TrendErrorCode { get; set; }
+
         private readonly ConcurrentQueue<(long? From, long? To)> _queries = new();
+        private readonly ConcurrentQueue<(long? From, long? To, long? Bucket)> _trendQueries = new();
 
         public static async Task<Harness> StartAsync(UsageSummaryDto summary)
         {
@@ -298,6 +401,13 @@ public sealed class UsageTests
                 else if (method == AcpMethods.UsageRequests)
                 {
                     response = MockAcpServer.Ok(new RequestPageDto(), AcpJsonContext.Default.RequestPageDto);
+                }
+                else if (method == AcpMethods.UsageTimeseries)
+                {
+                    harness._trendQueries.Enqueue((ReadLong(p, "from_ms"), ReadLong(p, "to_ms"), ReadLong(p, "bucket_seconds")));
+                    response = harness.TrendErrorCode is { } code
+                        ? new AcpRpcResponseEnvelope { Ok = false, Error = new AcpErrorPayload { Status = 404, Code = code, Message = "Unknown ACP method" } }
+                        : MockAcpServer.Ok(harness.Series, AcpJsonContext.Default.UsageTimeseriesDto);
                 }
                 else
                 {

@@ -255,6 +255,18 @@ public static class AcpSessionClientExtensions
             AcpJsonContext.Default.UsageSummaryDto,
             ct);
 
+    /// <summary>Usage of terminal requests in UTC-aligned buckets, for the trend chart.</summary>
+    public static Task<UsageTimeseriesDto> GetUsageTimeseriesAsync(
+        this AcpSessionClient client,
+        UsageTimeseriesQuery query,
+        CancellationToken ct = default) =>
+        client.CallAsync(
+            AcpMethods.UsageTimeseries,
+            query,
+            AcpJsonContext.Default.UsageTimeseriesQuery,
+            AcpJsonContext.Default.UsageTimeseriesDto,
+            ct);
+
     public static Task<RequestPageDto> GetUsageRequestsAsync(
         this AcpSessionClient client,
         UsageRequestsQuery? query = null,

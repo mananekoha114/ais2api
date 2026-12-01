@@ -30,7 +30,7 @@ internal sealed class ShotOptions
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              workspace, workspace-add, dashboard, accounts, account-details,
                              account-import, account-transfer, models, keys, key-created, usage,
-                             usage-custom, usage-request, logs, config, diagnostics,
+                             usage-week, usage-custom, usage-request, logs, config, diagnostics,
                              diagnostics-maintenance, settings, settings-licenses, password,
                              password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
@@ -82,6 +82,7 @@ internal sealed class ShotOptions
             _ = shell.Keys.CreateKeyAsync();
         }),
         new("usage", NavigationModule.Stats),
+        new("usage-week", NavigationModule.Stats, static shell => shell.Stats.SelectedRange = UsageRange.Week),
         new("usage-custom", NavigationModule.Stats, static shell =>
         {
             // Custom dates with the end before the start show the dates card and its error.

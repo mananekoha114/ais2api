@@ -1554,7 +1554,7 @@ public static class GatewayFormatters
         return date;
     }
 
-    private static long LocalMidnightUnixMs(DateOnly date, TimeZoneInfo tz)
+    internal static long LocalMidnightUnixMs(DateOnly date, TimeZoneInfo tz)
     {
         DateTime localMidnight = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
         while (tz.IsInvalidTime(localMidnight))

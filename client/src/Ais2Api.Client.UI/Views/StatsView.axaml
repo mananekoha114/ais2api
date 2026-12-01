@@ -6,12 +6,12 @@
              x:Class="Ais2Api.Client.UI.Views.StatsView"
              x:DataType="vm:StatsViewModel">
   <!--
-    Usage: the time range, totals, the token share of the top groups (proportion bar, legend and an
-    aligned table) and the request history, whose rows open the request details dialog. Below 640px
-    the tables drop their secondary columns: the share table shows the success meter on a second
-    line, and each request puts its time, account, duration and cost on a second line. The headers
-    stay visible and hide the same cells: a hidden header grid would keep its old column widths in
-    the shared size groups.
+    Usage: the time range, totals, the trend by local hour or day, the token share of the top groups
+    (proportion bar, legend and an aligned table) and the request history, whose rows open the request
+    details dialog. Below 640px the tables drop their secondary columns: the share table shows the
+    success meter on a second line, and each request puts its time, account, duration and cost on a
+    second line. The headers stay visible and hide the same cells: a hidden header grid would keep its
+    old column widths in the shared size groups.
   -->
   <UserControl.Styles>
     <!-- Table rows inside a flush card, divided by lines. -->
@@ -152,6 +152,38 @@
                     Caption="{Binding PricingCoverageText}" />
       </c:CardGrid>
       <TextBlock Classes="caption secondary" Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding QuotaSourceSummary}" />
+
+      <TextBlock Classes="section" Text="{x:Static l:Tr.TrendSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="arrow_trending_lines" Header="{x:Static l:Tr.TrendMetricHeader}" Description="{Binding TrendCaption}">
+          <ListBox Classes="segmented"
+                   ItemsSource="{Binding TrendMetricOptions}"
+                   SelectedIndex="{Binding TrendMetricIndex}"
+                   AutomationProperties.Name="{x:Static l:Tr.TrendMetricHeader}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:SegmentOption">
+                <TextBlock Text="{Binding Label}" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </c:SettingsCard>
+        <Border Classes="card flush">
+          <StackPanel>
+            <!-- Hovering a bar shows its value, period and breakdown; the summary reads the chart out. -->
+            <c:TrendChart Margin="16,14,16,8"
+                          Points="{Binding TrendPoints}"
+                          ValueFormat="{Binding TrendValueFormat}"
+                          AutomationProperties.Name="{Binding TrendSummary}"
+                          IsVisible="{Binding HasTrend}" />
+            <TextBlock Classes="caption secondary"
+                       Margin="16,0,16,12"
+                       TextWrapping="Wrap"
+                       Text="{Binding TrendNote}"
+                       IsVisible="{Binding HasTrendNote}" />
+            <TextBlock Classes="secondary" Margin="16,14" TextWrapping="Wrap" Text="{Binding TrendMessage}" IsVisible="{Binding !HasTrend}" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
 
       <TextBlock Classes="section" Text="{x:Static l:Tr.ShareSection}" />
       <StackPanel Spacing="4">

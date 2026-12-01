@@ -249,6 +249,15 @@
     <Setter Property="Fill" Value="{DynamicResource Ais.AccentTrackBrush}" />
   </ControlTheme>
 
+  <!-- TrendChart: single-series accent bars over hairline grid lines; labels in secondary text. -->
+  <ControlTheme x:Key="{x:Type c:TrendChart}" TargetType="c:TrendChart">
+    <Setter Property="MinHeight" Value="160" />
+    <Setter Property="BarBrush" Value="{DynamicResource Ais.AccentBrush}" />
+    <Setter Property="GridBrush" Value="{DynamicResource Ais.DividerBrush}" />
+    <Setter Property="LabelBrush" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="HoverBrush" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+  </ControlTheme>
+
   <!-- ProgressRing: the WebUI ring, a spinning arc whose length breathes between 33 and 262 degrees. -->
   <ControlTheme x:Key="{x:Type c:ProgressRing}" TargetType="c:ProgressRing">
     <Setter Property="Width" Value="16" />

@@ -24,6 +24,9 @@ public sealed class LiveCppGatewayInteropTests
 {
     private const string EnvVarName = "AIS2API_LIVE_SERVER_EXE";
 
+    /// <summary>The gateway's time series span limit, 367 days.</summary>
+    private const long UsageSeriesSpanLimitMs = 367L * 24 * 3_600_000;
+
     [Fact]
     public async Task LiveCppGateway_EndToEnd_Ipc_Wss_AllDomainDtos_LogsTail_AndVaultSync()
     {
@@ -163,6 +166,25 @@ public sealed class LiveCppGatewayInteropTests
                 Limit = 10,
             });
             Assert.NotNull(reqPage.Records);
+
+            // The time series echoes the span and bucket width; an empty store has no buckets.
+            UsageTimeseriesDto series = await clientA.GetUsageTimeseriesAsync(new UsageTimeseriesQuery
+            {
+                FromMs = nowMs - 86_400_000L,
+                ToMs = nowMs + 60_000L,
+                BucketSeconds = 1800,
+            });
+            Assert.Equal(1800, series.BucketSeconds);
+            Assert.Equal(nowMs - 86_400_000L, series.From);
+            Assert.Equal(nowMs + 60_000L, series.To);
+            Assert.True(series.DetailSince > 0);
+            Assert.All(series.Buckets, static b => Assert.Equal(0, b.Start % 1_800_000));
+            AcpRpcException tooLong = await Assert.ThrowsAsync<AcpRpcException>(() => clientA.GetUsageTimeseriesAsync(new UsageTimeseriesQuery
+            {
+                FromMs = 1,
+                ToMs = 1 + UsageSeriesSpanLimitMs + 1,
+            }));
+            Assert.Equal("invalid_request_query", tooLong.Code);
 
             // 7. Config get + patch (admin_http_enabled=false over IPC, then re-enable + strong admin_key for WSS).
             ConfigViewDto cfgView = await clientA.GetConfigAsync();

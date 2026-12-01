@@ -102,6 +102,18 @@ internal static class Gallery
                 },
                 300)));
 
+        // A day of hourly requests with a quiet morning and an afternoon peak.
+        long[] hourly = [3, 0, 1, 0, 0, 2, 6, 14, 23, 31, 28, 19, 33, 41, 37, 29, 18, 9];
+        root.Children.Add(Card(
+            new TrendChart
+            {
+                Points = [.. hourly.Select(static (count, hour) => new TrendPoint(
+                    $"{hour:00}:00",
+                    Locale.T($"{count} 次请求", $"{count} requests"),
+                    count))],
+            },
+            672));
+
         root.Children.Add(Section(Locale.T("提示条", "Info bars")));
         root.Children.Add(new StackPanel
         {

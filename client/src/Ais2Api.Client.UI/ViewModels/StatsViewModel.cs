@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Text;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Billing;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.UI.Controls;
@@ -95,10 +96,16 @@ public readonly record struct RequestStatusDisplay(SemanticTone Tone, string Ico
         GatewayFormatters.RequestStatusLabel(status, error));
 }
 
+/// <summary>The usage trend of one refresh: local slots, how they group, and the texts around the chart.</summary>
+internal sealed record UsageTrendState(IReadOnlyList<UsageSlot> Slots, TrendUnit Unit, TimeZoneInfo TimeZone, string Note, string Message)
+{
+    public static readonly UsageTrendState Empty = new([], TrendUnit.Hour, TimeZoneInfo.Utc, string.Empty, string.Empty);
+}
+
 /// <summary>
-/// Module 6: usage over a time range (presets or custom dates), totals, the token share of the top
-/// groups, cursor-paginated request history with a details dialog, pricing and quota refresh, and a
-/// UTF-8 BOM CSV export of the share table with raw numbers.
+/// Module 6: usage over a time range (presets or custom dates), totals, the trend by local hour or
+/// day, the token share of the top groups, cursor-paginated request history with a details dialog,
+/// pricing and quota refresh, and a UTF-8 BOM CSV export of the share table with raw numbers.
 /// </summary>
 public sealed partial class StatsViewModel : ModuleViewModelBase
 {
@@ -113,7 +120,11 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
         UsageRange.Custom,
     ];
 
+    /// <summary>Order of the trend metric switch.</summary>
+    private static readonly TrendMetric[] MetricOrder = [TrendMetric.Requests, TrendMetric.Tokens, TrendMetric.Cost];
+
     private readonly List<UsageGroupDto> _rawGroups = [];
+    private UsageTrendState _trend = UsageTrendState.Empty;
     private long? _nextCursor;
     private long? _snapshot;
     private bool _suppressAutoRefresh;
@@ -123,6 +134,7 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     {
         RangeOptions = BuildRangeOptions();
         DimensionOptions = BuildDimensionOptions();
+        TrendMetricOptions = BuildTrendMetricOptions();
     }
 
     public override string Title => Tr.UsageTitle;
@@ -131,10 +143,13 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     {
         RangeOptions = BuildRangeOptions();
         DimensionOptions = BuildDimensionOptions();
+        TrendMetricOptions = BuildTrendMetricOptions();
         OnPropertyChanged(nameof(SelectedRangeIndex));
         OnPropertyChanged(nameof(DimensionIndex));
+        OnPropertyChanged(nameof(TrendMetricIndex));
         OnPropertyChanged(nameof(GroupColumnText));
         ValidateCustomRange();
+        RebuildTrend();
     }
 
     public ObservableCollection<UsageAggregateRowViewModel> AggregateRows { get; } = [];
@@ -200,6 +215,54 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     [ObservableProperty]
     private bool _hasMoreRequests;
 
+    [ObservableProperty]
+    private IReadOnlyList<SegmentOption> _trendMetricOptions = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TrendMetricIndex), nameof(TrendValueFormat))]
+    private TrendMetric _selectedTrendMetric = TrendMetric.Requests;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrend))]
+    private IReadOnlyList<TrendPoint> _trendPoints = [];
+
+    /// <summary>"By hour · time zone" or "By day · time zone".</summary>
+    [ObservableProperty]
+    private string _trendCaption = string.Empty;
+
+    /// <summary>A line under the chart, such as "All" being cut to 366 days.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrendNote))]
+    private string _trendNote = string.Empty;
+
+    /// <summary>Shown instead of the chart: no usage, a range too long, or a gateway without trends.</summary>
+    [ObservableProperty]
+    private string _trendMessage = string.Empty;
+
+    /// <summary>The chart read out: metric, slots, total and peak.</summary>
+    [ObservableProperty]
+    private string _trendSummary = string.Empty;
+
+    /// <summary>Whether the chart has anything to draw (a slot with requests, tokens or cost).</summary>
+    public bool HasTrend => TrendPoints.Count > 0;
+
+    public bool HasTrendNote => TrendNote.Length > 0;
+
+    public TrendValueFormat TrendValueFormat => SelectedTrendMetric == TrendMetric.Cost ? TrendValueFormat.NanoDollars : TrendValueFormat.Count;
+
+    /// <summary>Position of <see cref="SelectedTrendMetric"/> in <see cref="TrendMetricOptions"/>.</summary>
+    public int TrendMetricIndex
+    {
+        get => Array.IndexOf(MetricOrder, SelectedTrendMetric);
+        set
+        {
+            if (value >= 0 && value < MetricOrder.Length)
+            {
+                SelectedTrendMetric = MetricOrder[value];
+            }
+        }
+    }
+
     /// <summary>Position of <see cref="SelectedRange"/> in <see cref="RangeOptions"/>; -1 (a combo box resetting) is ignored.</summary>
     public int SelectedRangeIndex
     {
@@ -259,6 +322,9 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
     public bool HasRequests => Requests.Count > 0;
 
     partial void OnSelectedDimensionChanged(StatsGroupingDimension value) => RebuildAggregates();
+
+    // A new metric redraws the loaded slots; it does not ask the gateway again.
+    partial void OnSelectedTrendMetricChanged(TrendMetric value) => RebuildTrend();
 
     partial void OnSelectedRangeChanged(UsageRange value)
     {
@@ -350,6 +416,8 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
             // Keep usage view functional if quota status call is unavailable.
         }
 
+        UsageTrendState trend = await LoadTrendAsync(session, bounds, summary.DetailSince).ConfigureAwait(false);
+
         Context.Dispatcher.Post(() =>
         {
             _rawGroups.Clear();
@@ -368,11 +436,124 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
             QuotaSourceSummary = Tr.QuotaTableCaption(GatewayFormatters.QuotaSourceText(quotas));
 
             RebuildAggregates();
+            _trend = trend;
+            RebuildTrend();
 
             Requests.Clear();
             AppendRequestPage(page);
         });
     });
+
+    /// <summary>
+    /// Asks for the time series of the range ("all" covers retained detail, at most 366 days) with
+    /// the widest bucket that fits the local time zone, then folds it into local hours or days. An
+    /// older gateway without the method, or a failed call, leaves a message in place of the chart and
+    /// the rest of the page as it is.
+    /// </summary>
+    private async Task<UsageTrendState> LoadTrendAsync(AcpSessionClient session, UsageBounds bounds, long detailSince)
+    {
+        TimeZoneInfo zone = Context.Time.LocalTimeZone;
+        DateTimeOffset now = Context.Time.GetUtcNow();
+        UsageTrendWindow window = UsageSeries.Window(bounds, detailSince, now, zone);
+        TrendUnit unit = UsageSeries.UnitFor(window.FromMs, window.ToMs);
+        if (window.ToMs - window.FromMs > UsageSeries.MaxSpanMs)
+        {
+            return UsageTrendState.Empty with { Unit = unit, TimeZone = zone, Message = Tr.TrendTooLong };
+        }
+
+        int bucket = UsageSeries.ChooseBucketSeconds(window.FromMs, window.ToMs, zone);
+        UsageTimeseriesDto series;
+        try
+        {
+            series = await session.GetUsageTimeseriesAsync(new UsageTimeseriesQuery
+            {
+                FromMs = window.FromMs,
+                ToMs = window.ToMs,
+                BucketSeconds = bucket,
+            }).ConfigureAwait(false);
+        }
+        catch (AcpRpcException ex)
+        {
+            string message = ex.Code == "acp_method_not_found" ? Tr.TrendUnavailable : FormatException(ex);
+            return UsageTrendState.Empty with { Unit = unit, TimeZone = zone, Message = message };
+        }
+
+        IReadOnlyList<UsageSlot> slots = UsageSeries.Merge(series.Buckets ?? [], window.FromMs, window.ToMs, bucket, unit, zone, now.ToUnixTimeMilliseconds());
+        string note = window.Clipped ? Tr.TrendClipped : bounds.FromMs is long start && detailSince > start ? Tr.TrendBeforeDetail : string.Empty;
+        return new UsageTrendState(slots, unit, zone, note, string.Empty);
+    }
+
+    /// <summary>Redraws the trend for the selected metric and language from the loaded slots.</summary>
+    private void RebuildTrend()
+    {
+        UsageTrendState trend = _trend;
+        bool any = trend.Slots.Any(static s => s.Total.Success + s.Total.Failure > 0 || UsageSeries.Value(s.Total, TrendMetric.Tokens) > 0 || s.Total.KnownAmountNano > 0);
+        TrendCaption = Tr.TrendCaption(trend.Unit == TrendUnit.Hour, UsageSeries.ZoneName(trend.TimeZone));
+        TrendNote = any ? trend.Note : string.Empty;
+        TrendMessage = trend.Message.Length > 0 ? trend.Message : Tr.NoUsageInRange;
+        if (!any)
+        {
+            TrendPoints = [];
+            TrendSummary = string.Empty;
+            return;
+        }
+
+        TrendMetric metric = SelectedTrendMetric;
+        var points = new TrendPoint[trend.Slots.Count];
+        long total = 0;
+        long peakValue = -1;
+        int peak = 0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            UsageSlot slot = trend.Slots[i];
+            long value = UsageSeries.Value(slot.Total, metric);
+            total = checked(total + value);
+            if (value > peakValue)
+            {
+                peak = i;
+                peakValue = value;
+            }
+
+            string period = UsageSeries.PeriodText(slot, trend.Unit, trend.TimeZone);
+            points[i] = new TrendPoint(
+                UsageSeries.AxisLabel(slot.StartMs, trend.Unit, trend.TimeZone),
+                string.Join('\n', TrendValueText(value, metric), period, TrendDetailText(slot.Total, metric)),
+                value);
+        }
+
+        TrendPoints = points;
+        TrendSummary = Tr.TrendSummary(
+            MetricLabel(metric),
+            points.Length,
+            TrendValueText(total, metric),
+            TrendValueText(peakValue, metric),
+            UsageSeries.PeriodText(trend.Slots[peak], trend.Unit, trend.TimeZone));
+    }
+
+    private static string TrendValueText(long value, TrendMetric metric) => metric switch
+    {
+        TrendMetric.Tokens => Tr.TokensValue(GatewayFormatters.FormatNumber(value)),
+        TrendMetric.Cost => GatewayFormatters.FormatDollars(value),
+        _ => Tr.TrendRequestsValue(value),
+    };
+
+    private static string TrendDetailText(UsageTotalDto total, TrendMetric metric)
+    {
+        if (metric == TrendMetric.Tokens)
+        {
+            TokenUsageTotals tokens = GatewayFormatters.ComputeUsageTotals(total.Usage);
+            return Tr.TokensInOut(GatewayFormatters.FormatNumber(tokens.Prompt), GatewayFormatters.FormatNumber(tokens.Output));
+        }
+
+        return metric == TrendMetric.Cost ? GatewayFormatters.PricingCoverage(total) : Tr.SucceededAndFailed(total.Success, total.Failure);
+    }
+
+    private static string MetricLabel(TrendMetric metric) => metric switch
+    {
+        TrendMetric.Tokens => Tr.TrendTokens,
+        TrendMetric.Cost => Tr.TrendCost,
+        _ => Tr.TrendRequests,
+    };
 
     [RelayCommand]
     public Task LoadMoreRequestsAsync() => RunSafelyAsync(async () =>
@@ -665,11 +846,16 @@ public sealed partial class StatsViewModel : ModuleViewModelBase
 
     private UsageBounds CurrentBounds() => GatewayFormatters.ComputeUsageBounds(
         SelectedRange,
-        start: CustomStartDate,
-        end: CustomEndDate);
+        DateOnly.FromDateTime(Context.Time.GetLocalNow().DateTime),
+        Context.Time.LocalTimeZone,
+        CustomStartDate,
+        CustomEndDate);
 
     private static IReadOnlyList<UsageRangeOption> BuildRangeOptions() =>
         [.. RangeOrder.Select(static range => new UsageRangeOption(range, GatewayFormatters.UsageRangeLabel(range)))];
+
+    private static IReadOnlyList<SegmentOption> BuildTrendMetricOptions() =>
+        [.. MetricOrder.Select(static metric => new SegmentOption(MetricLabel(metric), string.Empty))];
 
     private static IReadOnlyList<SegmentOption> BuildDimensionOptions() =>
     [
