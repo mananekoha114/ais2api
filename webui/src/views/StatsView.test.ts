@@ -9,7 +9,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import StatsView from './StatsView.vue'
 import RequestDetails from '../components/RequestDetails.vue'
 import StatTile from '../components/StatTile.vue'
-import { usageBounds } from '../utils/usage'
+import TrendChart from '../components/TrendChart.vue'
+import { chooseBucketSeconds, usageBounds } from '../utils/usage'
 
 const backend = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }))
 vi.mock('../api/client', () => ({ api: backend, describeError: (error: Error) => error.message }))
@@ -20,6 +21,7 @@ const row = { id: 'request-one', model: 'example', requested_model: 'alias', end
   cost: { status: 'unpriced', reason: 'missing_price', amount_nano: null, known_amount_nano: null, unpriced_attempts: 1, currency: 'USD' }, attempt_count: 1 }
 let wrapper: VueWrapper | undefined, router: Router
 const requestCalls = () => backend.get.mock.calls.filter(([path]) => path === '/usage/requests')
+const trendCalls = () => backend.get.mock.calls.filter(([path]) => path === '/usage/timeseries')
 const button = (text: string) => wrapper!.findAll('button').find(item => item.text() === text)!
 async function show(url = '/stats') {
   router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/stats', component: StatsView }] })
@@ -33,6 +35,8 @@ beforeEach(() => {
   backend.get.mockReset().mockImplementation((path: string) => {
     if (path === '/usage/summary') return Promise.resolve({ records: [{ ...totals, account: 'a', model: 'example' }], totals, legacy_records: [], scope: 'lifetime', since: 1, detail_since: 1 })
     if (path === '/usage/requests') return Promise.resolve({ records: [row], total: 70, snapshot: 80, next_cursor: 30, since: 1, detail_since: 1 })
+    if (path === '/usage/timeseries') return Promise.resolve({ bucket_seconds: 3600, from: 1, to: 2, since: 1, detail_since: 1,
+      buckets: [{ ...totals, start: new Date(2026, 9, 29, 10).getTime() }] })
     if (path.startsWith('/usage/requests/')) return Promise.resolve({ ...row, settings: {}, attempts: [] })
     if (path === '/accounts') return Promise.resolve({ accounts: [{ id: 'a', name: 'Account A' }] })
     return Promise.resolve({ sources: [], refreshing: false, error: '' })
@@ -102,4 +106,37 @@ it('does not overlap automatic history loads', async () => {
   await vi.advanceTimersByTimeAsync(30000)
   expect(requestCalls()).toHaveLength(count)
   finish({ records: [], total: 0, snapshot: 0, next_cursor: null, since: 1, detail_since: 1 }); await flushPromises()
+})
+it('requests the trend for the applied range and switches metrics without refetching', async () => {
+  const view = await show('/stats?range=today&model=example&account=a')
+  const bounds = usageBounds('today', new Date()) as { from: number; to: number }
+  expect(trendCalls().at(-1)![1].query).toEqual({ ...bounds, model: 'example', account: 'a', bucket_seconds: chooseBucketSeconds(bounds.from, bounds.to) })
+  const chart = view.findComponent(TrendChart)
+  expect(chart.props('unit')).toBe('hour')
+  expect(chart.props('slots')).toHaveLength(13)
+  expect(chart.props('slots')[10].total.success).toBe(1)
+  expect(view.text()).toContain('按小时')
+  await button('已知费用').trigger('click')
+  expect(view.findComponent(TrendChart).props('metric')).toBe('cost')
+  expect(trendCalls()).toHaveLength(1)
+  await router.push('/stats?range=today&status=failed'); await flushPromises()
+  expect(trendCalls()).toHaveLength(1)
+  expect(view.findComponent(TrendChart).exists()).toBe(false)
+  expect(view.text()).toContain('趋势不支持按状态或请求编号筛选')
+})
+it('draws all-time trends by day from retained detail, clipped to 366 days', async () => {
+  const view = await show()
+  expect(trendCalls().at(-1)![1].query).toMatchObject({ from: new Date(2025, 9, 29).getTime(), to: new Date(2026, 9, 30).getTime() })
+  expect(view.findComponent(TrendChart).props('unit')).toBe('day')
+  expect(view.text()).toContain('“累计”的趋势只显示最近 366 天。')
+})
+it('keeps the rest of the page when the trend fails', async () => {
+  const base = backend.get.getMockImplementation()!
+  backend.get.mockImplementation((path: string, options?: unknown) =>
+    path === '/usage/timeseries' ? Promise.reject(new Error('Not found')) : base(path, options))
+  const view = await show()
+  expect(view.text()).toContain('趋势加载失败')
+  expect(view.text()).toContain('Not found')
+  expect(view.findAllComponents(StatTile)).toHaveLength(4)
+  expect(view.text()).toContain('$0.00012')
 })

@@ -198,6 +198,16 @@ export interface UsageSummary {
   since: number
   detail_since: number
 }
+/** One UTC-aligned server bucket; only non-empty buckets are returned. */
+export interface UsageBucket extends UsageTotal { start: number }
+export interface UsageTimeseries {
+  bucket_seconds: 900 | 1800 | 3600
+  from: number
+  to: number
+  since: number
+  detail_since: number
+  buckets: UsageBucket[]
+}
 export interface PriceQuote {
   model: string
   source: string
