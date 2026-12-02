@@ -9,6 +9,7 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -146,10 +147,15 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             if (cfg is not null)
             {
                 RestartRequired = cfg.RestartRequired;
-                if (cfg.Config.Port is > 0 and <= 65535)
-                {
-                    GatewayBaseUrl = PathResolutionRules.BuildLocalBaseUrl(cfg.Config.Bind, (ushort)cfg.Config.Port.Value);
-                }
+            }
+
+            GatewayProfile? activeProfile = Context.ActiveGateway?.Profile;
+            if (activeProfile?.Kind == GatewayProfileKind.RemoteWss || cfg?.Config.Port is > 0 and <= 65535)
+            {
+                GatewayBaseUrl = PathResolutionRules.ResolveGatewayHttpBaseUrl(
+                    activeProfile,
+                    cfg?.Config.Bind,
+                    cfg?.Config.Port);
             }
 
             Keys.Clear();

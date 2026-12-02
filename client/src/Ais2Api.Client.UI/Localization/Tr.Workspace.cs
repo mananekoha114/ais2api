@@ -33,6 +33,7 @@ public static partial class Tr
     public static string CurrentGateway => T("当前", "Current");
     public static string Connect => T("连接", "Connect");
     public static string Disconnect => T("断开", "Disconnect");
+    public static string ConnectOnStartup => T("启动时自动连接", "Connect on startup");
     public static string Remove => T("移除", "Remove");
     public static string RemoveGatewayTitle(string name) => T($"移除网关“{name}”？", $"Remove the gateway “{name}”?");
     public static string RemoveGatewayMessage => T(

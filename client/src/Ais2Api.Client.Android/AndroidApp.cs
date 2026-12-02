@@ -61,6 +61,8 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
         ICredentialVault vault = new AndroidKeystoreCredentialVault(resolved.ClientStateDir);
         var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: false);
         var host = new AndroidGatewayProcessHost(this, platformPaths);
+        IClientSettingsService settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir));
+        IWorkspaceStateService workspaceState = WorkspaceStateService.ForStore(new WorkspaceStore(resolved.ClientStateDir), workspace);
 
         var ctx = new UiAppContext
         {
@@ -75,7 +77,8 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
             Notifications = new InlineNotificationService(),
             Dispatcher = new AvaloniaUiDispatcher(),
             LocalGatewayHost = host,
-            Settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir)),
+            Settings = settings,
+            WorkspaceState = workspaceState,
         };
 
         // The saved language and theme apply before the shell builds its texts and views.

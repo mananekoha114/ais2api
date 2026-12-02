@@ -169,6 +169,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         _context.Notifications.Changed += OnNotificationsChanged;
         _context.Workspace.GatewayAdded += _ => OnWorkspaceChanged();
         _context.Workspace.GatewayRemoved += _ => OnWorkspaceChanged();
+        _context.Workspace.GatewayUpdated += _ => OnWorkspaceChanged();
         _context.Workspace.GatewayStateChanged += _ => OnWorkspaceChanged();
         _context.Workspace.ActiveGatewayChanged += _ => OnWorkspaceChanged();
 
@@ -677,6 +678,10 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 {
                     _localAddress = address;
                     Volatile.Write(ref _addressSession, session);
+                    if (address is not null)
+                    {
+                        Keys.GatewayBaseUrl = address;
+                    }
                 }
 
                 UpdateHealth();
@@ -722,6 +727,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             GatewayProfileKind.LocalIpc when ReferenceEquals(_addressSession, session) && _localAddress is not null => _localAddress,
             _ => "—",
         };
+        if (entry?.Profile.Kind == GatewayProfileKind.RemoteWss)
+        {
+            Keys.GatewayBaseUrl = PathResolutionRules.ResolveGatewayHttpBaseUrl(entry.Profile, null, null);
+        }
+
         GatewaySummaryText = GatewayAddressText == "—" ? health.Text : $"{health.Text} · {GatewayAddressText}";
     }
 
@@ -739,6 +749,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     private void OnWorkspaceChanged() => _context.Dispatcher.Post(() =>
     {
+        WorkspaceConnect.RefreshProfiles();
         RefreshGatewaySwitcher();
         UpdateHealth();
         ReleasePasswordLockIfGatewayLeft();

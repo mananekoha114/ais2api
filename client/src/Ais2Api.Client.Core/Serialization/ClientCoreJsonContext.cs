@@ -20,6 +20,7 @@ namespace Ais2Api.Client.Core.Serialization;
     WriteIndented = true)]
 [JsonSerializable(typeof(GatewayProfile))]
 [JsonSerializable(typeof(WorkspaceProfilesDocument))]
+[JsonSerializable(typeof(WorkspaceDocument))]
 [JsonSerializable(typeof(ClientSettings))]
 public partial class ClientCoreJsonContext : JsonSerializerContext
 {

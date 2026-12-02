@@ -176,7 +176,11 @@ public static class Program
                         {
                             var tray = new TrayService(window, shell, desktop);
                             onTrayCreated(tray);
-                            desktop.Exit += (_, _) => shell.Context.Settings.Flush();
+                            desktop.Exit += (_, _) =>
+                            {
+                                shell.Context.Settings.Flush();
+                                shell.Context.WorkspaceState.SaveNow();
+                            };
                             singleInstance.ActivationRequested += () =>
                                 shell.Context.Dispatcher.Post(tray.ShowAndActivateWindow);
                         }
@@ -195,6 +199,8 @@ public static class Program
         IGatewayProcessHost? host = paths.SupportsLocalGatewayHost
             ? new DesktopGatewayProcessHost(paths)
             : null;
+        IClientSettingsService settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir));
+        IWorkspaceStateService workspaceState = WorkspaceStateService.ForStore(new WorkspaceStore(resolved.ClientStateDir), workspace);
 
         var ctx = new UiAppContext
         {
@@ -209,7 +215,8 @@ public static class Program
             Notifications = new InlineNotificationService(),
             Dispatcher = new AvaloniaUiDispatcher(),
             LocalGatewayHost = host,
-            Settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir)),
+            Settings = settings,
+            WorkspaceState = workspaceState,
         };
 
         // The saved language and theme apply before the shell builds its texts and views.

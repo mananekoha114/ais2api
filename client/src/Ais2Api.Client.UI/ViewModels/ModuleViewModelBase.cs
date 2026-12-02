@@ -36,6 +36,9 @@ public sealed class UiAppContext
     /// <summary>The client's preferences; in memory unless the host passes the settings file's service.</summary>
     public IClientSettingsService Settings { get; init; } = ClientSettingsService.InMemory();
 
+    /// <summary>Persisted workspace profiles and onboarding state; in memory unless the host passes a store-backed service.</summary>
+    public IWorkspaceStateService WorkspaceState { get; init; } = WorkspaceStateService.InMemory();
+
     /// <summary>Clock for polling and timeouts; tests substitute a manual one.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
 

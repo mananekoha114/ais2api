@@ -13,6 +13,13 @@
   <UserControl.Resources>
     <!-- Card menu, shared by every card; its DataContext is the card it opens from. -->
     <MenuFlyout x:Key="GatewayCardMenu" x:DataType="vm:GatewayProfileItemViewModel" Placement="BottomEdgeAlignedRight">
+      <MenuItem Header="{x:Static l:Tr.ConnectOnStartup}"
+                ToggleType="CheckBox"
+                IsChecked="{Binding AutoConnect, Mode=OneWay}"
+                IsVisible="{Binding CanToggleAutoConnect}"
+                Command="{Binding Owner.ToggleAutoConnectCommand}"
+                CommandParameter="{Binding}" />
+      <Separator IsVisible="{Binding CanToggleAutoConnect}" />
       <MenuItem Header="{x:Static l:Tr.Remove}"
                 Foreground="{DynamicResource Ais.CriticalBrush}"
                 Command="{Binding Owner.RemoveProfileCommand}"

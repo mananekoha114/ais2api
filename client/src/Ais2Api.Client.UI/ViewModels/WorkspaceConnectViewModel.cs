@@ -73,6 +73,11 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
     [ObservableProperty]
     private bool _isActive;
 
+    [ObservableProperty]
+    private bool _autoConnect;
+
+    public bool CanToggleAutoConnect => !string.Equals(Id, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal);
+
     public bool IsConnected => ConnectionState == AcpConnectionState.Connected;
     public bool HasError => LastError.Length > 0;
     public SemanticTone Tone => GatewayConnectionDisplay.Tone(ConnectionState);
@@ -83,6 +88,7 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
         ConnectionState = entry.ConnectionState;
         LastError = entry.LastError ?? string.Empty;
         IsActive = isActive;
+        AutoConnect = entry.Profile.AutoConnect;
     }
 
     /// <summary>Raises a change of the texts after the language changed.</summary>
@@ -303,6 +309,25 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
         await Context.Workspace.DisconnectAsync(item.Id).ConfigureAwait(false);
         Context.Dispatcher.Post(RefreshProfiles);
     }, Tr.Disconnected);
+
+    /// <summary>Toggles whether a remote gateway profile reconnects automatically on startup.</summary>
+    [RelayCommand]
+    public void ToggleAutoConnect(GatewayProfileItemViewModel? item)
+    {
+        if (item is null || !item.CanToggleAutoConnect)
+        {
+            return;
+        }
+
+        GatewayWorkspaceEntry? entry = Context.Workspace.GetGateway(item.Id);
+        if (entry is null)
+        {
+            return;
+        }
+
+        Context.Workspace.UpdateProfile(entry.Profile with { AutoConnect = !entry.Profile.AutoConnect });
+        RefreshProfiles();
+    }
 
     /// <summary>Removes a profile and its remembered admin key, after the user confirms.</summary>
     [RelayCommand]
