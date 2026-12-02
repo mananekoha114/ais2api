@@ -4,12 +4,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Chrome;
 using Avalonia.Media;
+using Avalonia.Platform;
 
 namespace Ais2Api.Client.UI.Views;
 
@@ -32,8 +34,11 @@ public partial class MainWindow : Window
     public const double TrafficLightsWidth = 72;
 
     private readonly IThemeService? _theme;
+    private readonly IClientSettingsService? _settings;
     private IDisposable? _solidBackground;
     private IDisposable? _solidShellBackground;
+    private WindowPlacement? _normalBounds;
+    private bool _trackingPlacement;
 
     public MainWindow()
     {
@@ -63,16 +68,45 @@ public partial class MainWindow : Window
     }
 
     public MainWindow(MainShellViewModel shell)
+        : this(shell, screenWorkAreas: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates the main window for <paramref name="shell"/> and restores its saved bounds against
+    /// <paramref name="screenWorkAreas"/> (or the live <see cref="WindowBase.Screens"/> when <c>null</c>).
+    /// </summary>
+    public MainWindow(MainShellViewModel shell, IReadOnlyList<ScreenWorkArea>? screenWorkAreas)
         : this()
     {
         ArgumentNullException.ThrowIfNull(shell);
         DataContext = shell;
         _theme = shell.Context.Theme;
+        _settings = shell.Context.Settings;
         _theme.Changed += OnThemeChanged;
         ApplyBackdrop();
+
+        ApplySavedPlacement(screenWorkAreas ?? ReadScreenWorkAreas());
+        PositionChanged += OnPositionChanged;
     }
 
     public MainShellView ShellView => Host.Shell;
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        if (_settings is null)
+        {
+            return;
+        }
+
+        if (_normalBounds is null && WindowState == WindowState.Normal)
+        {
+            _normalBounds = CaptureCurrentNormalBounds();
+        }
+
+        _trackingPlacement = true;
+    }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
@@ -85,10 +119,48 @@ public partial class MainWindow : Window
         {
             UpdateBackground();
         }
+        else if (change.Property == ClientSizeProperty || change.Property == BoundsProperty)
+        {
+            if (_trackingPlacement && IsVisible && WindowState == WindowState.Normal)
+            {
+                UpdateNormalBoundsAndPersist();
+            }
+        }
+        else if (change.Property == WindowStateProperty)
+        {
+            if (_trackingPlacement &&
+                change.NewValue is WindowState nextState &&
+                nextState is WindowState.Normal or WindowState.Maximized)
+            {
+                PersistPlacement();
+            }
+        }
+    }
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (_settings is not null && IsVisible)
+        {
+            if (WindowState == WindowState.Normal)
+            {
+                WindowPlacement? current = CaptureCurrentNormalBounds();
+                if (current is not null)
+                {
+                    _normalBounds = current;
+                }
+            }
+
+            PersistPlacement();
+        }
+
+        base.OnClosing(e);
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _trackingPlacement = false;
+        PositionChanged -= OnPositionChanged;
+
         if (_theme is not null)
         {
             _theme.Changed -= OnThemeChanged;
@@ -98,6 +170,136 @@ public partial class MainWindow : Window
     }
 
     private void OnThemeChanged() => ApplyBackdrop();
+
+    private void OnPositionChanged(object? sender, PixelPointEventArgs e)
+    {
+        if (_trackingPlacement && IsVisible && WindowState == WindowState.Normal)
+        {
+            UpdateNormalBoundsAndPersist();
+        }
+    }
+
+    private void ApplySavedPlacement(IReadOnlyList<ScreenWorkArea> areas)
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        WindowPlacement? clamped = WindowPlacementRules.Clamp(_settings.Current.Window, areas, MinWidth, MinHeight);
+        if (clamped is null)
+        {
+            return;
+        }
+
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = clamped.Width;
+        Height = clamped.Height;
+        Position = new PixelPoint(clamped.X, clamped.Y);
+        _normalBounds = clamped with { Maximized = false };
+
+        if (clamped.Maximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private IReadOnlyList<ScreenWorkArea> ReadScreenWorkAreas()
+    {
+        IReadOnlyList<Screen>? all = Screens?.All;
+        if (all is null || all.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new ScreenWorkArea[all.Count];
+        for (int i = 0; i < all.Count; i++)
+        {
+            Screen screen = all[i];
+            PixelRect work = screen.WorkingArea;
+            result[i] = new ScreenWorkArea(work.X, work.Y, work.Width, work.Height, screen.Scaling);
+        }
+
+        return result;
+    }
+
+    private void UpdateNormalBoundsAndPersist()
+    {
+        WindowPlacement? current = CaptureCurrentNormalBounds();
+        if (current is null)
+        {
+            return;
+        }
+
+        _normalBounds = current;
+        PersistPlacement();
+    }
+
+    private void PersistPlacement()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        WindowPlacement? placement = BuildPlacement();
+        if (placement is null)
+        {
+            return;
+        }
+
+        _settings.Update(s => s with { Window = placement });
+    }
+
+    private WindowPlacement? BuildPlacement()
+    {
+        WindowPlacement? bounds = _normalBounds;
+        if (bounds is null && WindowState == WindowState.Normal)
+        {
+            bounds = CaptureCurrentNormalBounds();
+        }
+
+        if (bounds is null)
+        {
+            return null;
+        }
+
+        return bounds with { Maximized = WindowState == WindowState.Maximized };
+    }
+
+    private WindowPlacement? CaptureCurrentNormalBounds()
+    {
+        (double width, double height) = ReadCurrentSize();
+        if (width <= 0 || !double.IsFinite(width) || height <= 0 || !double.IsFinite(height))
+        {
+            return null;
+        }
+
+        PixelPoint pos = Position;
+        return new WindowPlacement
+        {
+            X = pos.X,
+            Y = pos.Y,
+            Width = width,
+            Height = height,
+            Maximized = false,
+        };
+    }
+
+    private (double Width, double Height) ReadCurrentSize()
+    {
+        double width = ClientSize.Width > 0 && double.IsFinite(ClientSize.Width)
+            ? ClientSize.Width
+            : Bounds.Width > 0 && double.IsFinite(Bounds.Width)
+                ? Bounds.Width
+                : Width;
+        double height = ClientSize.Height > 0 && double.IsFinite(ClientSize.Height)
+            ? ClientSize.Height
+            : Bounds.Height > 0 && double.IsFinite(Bounds.Height)
+                ? Bounds.Height
+                : Height;
+        return (width, height);
+    }
 
     private void UpdateTitleBarInset()
     {
