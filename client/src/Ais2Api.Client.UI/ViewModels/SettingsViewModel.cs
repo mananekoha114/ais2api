@@ -63,6 +63,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
     // Set while the switch shows the platform's state, so that does not apply it again.
     private bool _showingAutoStart;
+    private bool _syncingSettings;
 
     public SettingsViewModel(UiAppContext context)
         : base(context, NavigationModule.Settings)
@@ -74,17 +75,20 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         SelectedAccentOption = AccentOptions.FirstOrDefault(option => option.Accent == context.Theme.CurrentAccent);
         BackdropEnabled = context.Theme.BackdropEnabled;
         SelectedLanguage = ClientSettingValues.ParseLanguage(settings.Language);
+        AutoStartLocalGateway = settings.AutoStartLocalGateway;
         CloseToTray = settings.CloseToTray;
 
         AddSourceOffers();
 
         AddOssNotices();
 
+        context.Settings.Changed += OnSettingsChanged;
         _initialized = true;
     }
 
     public override string Title => Tr.SettingsTitle;
 
+    public bool SupportsLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
     public bool SupportsTray => Context.SystemIntegration.SupportsTray;
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
     public bool SupportsBatteryOptimizationGuide => Context.SystemIntegration.SupportsBatteryOptimizationGuide;
@@ -152,6 +156,9 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             }
         }
     }
+
+    [ObservableProperty]
+    private bool _autoStartLocalGateway = true;
 
     [ObservableProperty]
     private bool _closeToTray = true;
@@ -274,12 +281,46 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         Context.Dispatcher.Post(() => Locale.Set(value));
     }
 
+    partial void OnAutoStartLocalGatewayChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with { AutoStartLocalGateway = value });
+        }
+    }
+
     partial void OnCloseToTrayChanged(bool value)
     {
-        if (_initialized)
+        if (_initialized && !_syncingSettings)
         {
             Context.Settings.Update(settings => settings with { CloseToTray = value });
         }
+    }
+
+    private void OnSettingsChanged()
+    {
+        bool autoStartLocal = Context.Settings.Current.AutoStartLocalGateway;
+        bool closeToTray = Context.Settings.Current.CloseToTray;
+        Context.Dispatcher.Post(() =>
+        {
+            _syncingSettings = true;
+            try
+            {
+                if (AutoStartLocalGateway != autoStartLocal)
+                {
+                    AutoStartLocalGateway = autoStartLocal;
+                }
+
+                if (CloseToTray != closeToTray)
+                {
+                    CloseToTray = closeToTray;
+                }
+            }
+            finally
+            {
+                _syncingSettings = false;
+            }
+        });
     }
 
     partial void OnAutoStartEnabledChanged(bool value)

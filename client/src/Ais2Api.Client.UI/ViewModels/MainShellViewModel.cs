@@ -119,6 +119,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private string? _lastStatusError;
     private AcpSessionClient? _addressSession;
     private string? _localAddress;
+    private int _startupStarted;
+    private Task? _startupTask;
 
     public MainShellViewModel(UiAppContext context)
     {
@@ -878,6 +880,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private bool _isModalCloseEnabled = true;
 
     private string _modalPrimaryText = Tr.Ok;
+    private bool _modalCancelVisible;
 
     public async Task<DialogResult> ShowDialogAsync(DialogRequest request)
     {
@@ -900,7 +903,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 ModalSecondaryText = request.SecondaryText ?? string.Empty;
                 IsModalSecondaryVisible = request.SecondaryText is not null;
                 ModalCancelText = request.CloseText ?? string.Empty;
-                IsModalCancelVisible = request.CloseText is not null;
+                _modalCancelVisible = request.CloseText is not null;
+                IsModalCancelVisible = _modalCancelVisible;
                 IsModalDanger = request.IsDanger;
                 HasModalMessage = request.Message.Length > 0;
                 IsModalWide = request.IsWide;
@@ -925,6 +929,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             {
                 IsModalOpen = false;
                 ModalPromptText = string.Empty;
+                _modalCancelVisible = false;
                 if (ModalContent is not null)
                 {
                     ModalContent.PropertyChanged -= OnModalContentPropertyChanged;
@@ -946,6 +951,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         IDialogContent? content = ModalContent;
         IsModalPrimaryEnabled = content?.CanSubmit ?? true;
         IsModalCloseEnabled = content?.CanClose ?? true;
+        IsModalCancelVisible = _modalCancelVisible && !(content?.HideCloseButton ?? false);
         ModalConfirmText = content?.SubmitText ?? _modalPrimaryText;
     }
 
@@ -1113,6 +1119,144 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         catch (Exception ex)
         {
             _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayRestartFailed, ex.Message);
+        }
+    }
+
+    // ---------- Startup orchestration ----------
+
+    /// <summary>
+    /// Runs first-run onboarding when no profiles exist and onboarding is incomplete, or restores and
+    /// auto-connects saved gateways. Safe to call multiple times; only the first call executes.
+    /// </summary>
+    public Task RunStartupAsync(CancellationToken cancellationToken = default)
+    {
+        if (Interlocked.CompareExchange(ref _startupStarted, 1, 0) != 0)
+        {
+            return _startupTask ?? Task.CompletedTask;
+        }
+
+        Task task = RunStartupCoreAsync(cancellationToken);
+        _startupTask = task;
+        return task;
+    }
+
+    private async Task RunStartupCoreAsync(CancellationToken cancellationToken)
+    {
+        if (!_context.WorkspaceState.OnboardingCompleted && _context.Workspace.GetGateways().Count == 0)
+        {
+            var onboarding = new OnboardingViewModel(this, ConfirmModal);
+            await _context.Dialogs.ShowAsync(new DialogRequest(Tr.OnboardingTitle, string.Empty)
+            {
+                Content = onboarding,
+                PrimaryText = Tr.StartAndConnect,
+                CloseText = Tr.Skip,
+                IsWide = true,
+            }).ConfigureAwait(false);
+
+            if (!onboarding.CompletedSetup)
+            {
+                _context.WorkspaceState.CompleteOnboarding();
+                _context.Settings.Update(static settings => settings with { AutoStartLocalGateway = false });
+                return;
+            }
+
+            switch (onboarding.FollowUp)
+            {
+                case OnboardingFollowUp.ImportAccounts:
+                    await NavigateToAsync(NavigationModule.Accounts).ConfigureAwait(false);
+                    _context.Dispatcher.Post(() => Accounts.OpenImportCommand.Execute(null));
+                    break;
+                case OnboardingFollowUp.CreateKey:
+                    await NavigateToAsync(NavigationModule.Keys).ConfigureAwait(false);
+                    break;
+            }
+
+            return;
+        }
+
+        string? savedActiveId = _context.Workspace.ActiveGatewayId;
+        string? firstConnectedId = null;
+
+        if (_context.Settings.Current.AutoStartLocalGateway &&
+            _context.LocalGatewayHost is { IsSupported: true } host &&
+            _context.Workspace.SupportsLocalGateways)
+        {
+            try
+            {
+                await host.StartOrAttachAsync(cancellationToken).ConfigureAwait(false);
+                if (_context.Workspace.GetGateway(WorkspaceConnectViewModel.LocalProfileId) is null)
+                {
+                    _context.Workspace.AddProfile(new GatewayProfile
+                    {
+                        Id = WorkspaceConnectViewModel.LocalProfileId,
+                        Name = Tr.DefaultLocalProfileName,
+                        Kind = GatewayProfileKind.LocalIpc,
+                        DataDir = host.Paths.DataDir,
+                        AutoConnect = true,
+                    });
+                }
+
+                await _context.Workspace.ConnectAsync(
+                        WorkspaceConnectViewModel.LocalProfileId,
+                        cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                firstConnectedId ??= WorkspaceConnectViewModel.LocalProfileId;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                string message = ModuleViewModelBase.FormatException(ex);
+                _context.Workspace.SetGatewayError(WorkspaceConnectViewModel.LocalProfileId, message);
+                _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayStartFailed, message);
+            }
+        }
+
+        foreach (GatewayWorkspaceEntry entry in _context.Workspace.GetGateways())
+        {
+            if (string.Equals(entry.Profile.Id, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal) ||
+                !entry.Profile.AutoConnect)
+            {
+                continue;
+            }
+
+            if (entry.Profile.Kind == GatewayProfileKind.LocalIpc && !_context.Workspace.SupportsLocalGateways)
+            {
+                continue;
+            }
+
+            try
+            {
+                await _context.Workspace.ConnectAsync(entry.Profile.Id, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                firstConnectedId ??= entry.Profile.Id;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch
+            {
+                // MultiGatewayWorkspace.ConnectAsync already records LastError on the entry.
+            }
+        }
+
+        string? targetActiveId = savedActiveId is not null && _context.Workspace.GetGateway(savedActiveId) is not null
+            ? savedActiveId
+            : firstConnectedId ?? _context.Workspace.ActiveGatewayId;
+
+        if (targetActiveId is not null &&
+            !string.Equals(_context.Workspace.ActiveGatewayId, targetActiveId, StringComparison.Ordinal))
+        {
+            _context.Workspace.SetActiveGateway(targetActiveId);
+        }
+
+        GatewayWorkspaceEntry? active = _context.Workspace.GetActiveGateway();
+        if (active?.Session is { State: AcpConnectionState.Connected } activeSession)
+        {
+            OnGatewayConnected(activeSession);
         }
     }
 

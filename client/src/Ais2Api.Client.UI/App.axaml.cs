@@ -67,6 +67,7 @@ public partial class Ais2ApiApp : Application
                     MainShellViewModel shellVm = factory();
                     var window = new MainWindow(shellVm);
                     ConfigureDesktopWindow?.Invoke(window, shellVm);
+                    window.Opened += (_, _) => _ = shellVm.RunStartupAsync();
                     desktop.MainWindow = window;
                     break;
                 }
@@ -76,13 +77,41 @@ public partial class Ais2ApiApp : Application
                     // Android (Avalonia 12): the framework may initialize for a service-only process,
                     // so the shell is created on first view request and reused when the activity is recreated.
                     MainShellViewModel? shellVm = null;
-                    activity.MainViewFactory = () => new ShellHostView { DataContext = shellVm ??= factory() };
+                    activity.MainViewFactory = () =>
+                    {
+                        bool firstView = shellVm is null;
+                        MainShellViewModel vm = shellVm ??= factory();
+                        var hostView = new ShellHostView { DataContext = vm };
+                        if (firstView)
+                        {
+                            void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
+                            {
+                                hostView.AttachedToVisualTree -= OnAttached;
+                                _ = vm.RunStartupAsync();
+                            }
+
+                            hostView.AttachedToVisualTree += OnAttached;
+                        }
+
+                        return hostView;
+                    };
                     break;
                 }
 
                 case ISingleViewApplicationLifetime singleView:
-                    singleView.MainView = new ShellHostView { DataContext = factory() };
+                {
+                    MainShellViewModel shellVm = factory();
+                    var hostView = new ShellHostView { DataContext = shellVm };
+                    void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
+                    {
+                        hostView.AttachedToVisualTree -= OnAttached;
+                        _ = shellVm.RunStartupAsync();
+                    }
+
+                    hostView.AttachedToVisualTree += OnAttached;
+                    singleView.MainView = hostView;
                     break;
+                }
             }
         }
 

@@ -110,6 +110,25 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.CancelModal();
                 await PumpUntilAsync(() => !shell.IsModalOpen, "the dialog closed");
 
+                // The onboarding dialog: local setup, remote setup, and ready next steps.
+                var onboarding = new OnboardingViewModel(shell, shell.ConfirmModal);
+                Task onboardingDialog = shell.Context.Dialogs.ShowAsync(new DialogRequest(Localization.Tr.OnboardingTitle, string.Empty)
+                {
+                    Content = onboarding,
+                    PrimaryText = Localization.Tr.StartAndConnect,
+                    CloseText = Localization.Tr.Skip,
+                    IsWide = true,
+                });
+                await PumpUntilAsync(() => shell.IsModalOpen, "the onboarding dialog opened");
+                Collect(shell, width, "onboarding dialog (local)", violations);
+                onboarding.ModeIndex = 1;
+                Collect(shell, width, "onboarding dialog (remote)", violations);
+                onboarding.ShowReadyStep("Demo gateway", "http://127.0.0.1:18451/v1");
+                Collect(shell, width, "onboarding dialog (ready)", violations);
+                shell.ConfirmModal();
+                await onboardingDialog;
+                await PumpUntilAsync(() => !shell.IsModalOpen, "the onboarding dialog closed");
+
                 // The one-time dialog of a new API key.
                 await NavigateAsync(shell, NavigationModule.Keys);
                 shell.Keys.NewKeyName = "Demo app";

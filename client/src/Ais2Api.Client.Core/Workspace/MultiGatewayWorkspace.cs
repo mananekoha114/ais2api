@@ -164,6 +164,16 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
         return entry;
     }
 
+    /// <summary>Records or clears the last error message for a gateway profile and notifies listeners.</summary>
+    public void SetGatewayError(string profileId, string? error)
+    {
+        if (_entries.TryGetValue(profileId, out GatewayWorkspaceEntry? entry))
+        {
+            entry.LastError = string.IsNullOrWhiteSpace(error) ? null : error;
+            GatewayStateChanged?.Invoke(entry);
+        }
+    }
+
     public void SetActiveGateway(string profileId)
     {
         if (!_entries.ContainsKey(profileId))

@@ -186,6 +186,8 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public PlatformPaths Paths => new FakePlatformPaths().Resolve();
     public GatewayHostState CurrentState { get; private set; } = new() { Running = false };
     public int RestartCount { get; private set; }
+    public int StartOrAttachCount { get; private set; }
+    public Exception? StartOrAttachError { get; set; }
     public string? LastSetupBackend { get; private set; } = "unset";
 
     /// <summary>Makes <see cref="StartOrAttachAsync"/> attach to an instance the client did not start.</summary>
@@ -210,6 +212,12 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 
     public Task<GatewayBootstrapResult> StartOrAttachAsync(CancellationToken cancellationToken = default)
     {
+        StartOrAttachCount++;
+        if (StartOrAttachError is not null)
+        {
+            return Task.FromException<GatewayBootstrapResult>(StartOrAttachError);
+        }
+
         CurrentState = AttachExternal
             ? new GatewayHostState { Running = true, AttachedExternal = true }
             : new GatewayHostState { Running = true, OwnedProcessId = 1234 };
@@ -485,7 +493,8 @@ internal static class TestContextFactory
         TimeProvider? time = null,
         IDialogService? dialogs = null,
         IUiDispatcher? dispatcher = null,
-        IClientSettingsService? settings = null)
+        IClientSettingsService? settings = null,
+        IWorkspaceStateService? workspaceState = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
@@ -510,6 +519,7 @@ internal static class TestContextFactory
             LocalGatewayHost = isMacOs ? null : host,
             Time = time ?? TimeProvider.System,
             Settings = settings ?? ClientSettingsService.InMemory(),
+            WorkspaceState = workspaceState ?? WorkspaceStateService.InMemory(),
         };
 
         return (ctx, fakeDialogs, files, theme, sys, host);

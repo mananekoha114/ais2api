@@ -45,6 +45,8 @@ public static partial class Tr
 
     public static string SystemSection => T("系统", "System");
     public static string LicensesSection => T("开源许可", "Open source licenses");
+    public static string AutoStartLocalGateway => T("启动客户端时自动拉起并连接本机网关", "Start and connect the local gateway on launch");
+    public static string AutoStartLocalGatewayDescription => T("打开客户端时自动启动这台设备上的网关并通过本机 IPC 连接", "Starts the gateway on this device and connects over local IPC when the client opens");
     public static string CloseToTrayDescription => T("网关在后台继续运行，从托盘菜单退出", "The gateway keeps running; quit from the tray menu");
     public static string StartAtLoginDescription => T("登录系统时自动打开客户端", "Opens the client when you sign in");
     public static string ClientStateFolder => T("客户端状态目录", "Client state folder");

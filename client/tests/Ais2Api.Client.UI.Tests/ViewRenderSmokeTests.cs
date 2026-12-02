@@ -113,11 +113,19 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
             var shell = new MainShellViewModel(ctx);
             var locator = new AotViewLocator();
 
+            var onboardingLocal = new OnboardingViewModel(shell, shell.ConfirmModal);
+            var onboardingRemote = new OnboardingViewModel(shell, shell.ConfirmModal) { IsRemote = true };
+            var onboardingReady = new OnboardingViewModel(shell, shell.ConfirmModal);
+            onboardingReady.ShowReadyStep("Local demo gateway", "http://127.0.0.1:18451/v1");
+
             object[] viewModels =
             [
                 shell,
                 shell.WorkspaceConnect,
                 shell.WorkspaceConnect.AddGateway,
+                onboardingLocal,
+                onboardingRemote,
+                onboardingReady,
                 shell.ChangePassword,
                 shell.DashboardQueue,
                 shell.Accounts,

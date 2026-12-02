@@ -7,6 +7,7 @@
 using System.Globalization;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
 
@@ -28,11 +29,11 @@ internal sealed class ShotOptions
 
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
-                             workspace, workspace-add, dashboard, accounts, account-details,
-                             account-import, account-transfer, models, keys, key-created, usage,
-                             usage-week, usage-custom, usage-request, logs, config, diagnostics,
-                             diagnostics-maintenance, settings, settings-licenses, password,
-                             password-forced, more
+                             onboarding, onboarding-ready, workspace, workspace-add, dashboard,
+                             accounts, account-details, account-import, account-transfer, models,
+                             keys, key-created, usage, usage-week, usage-custom, usage-request,
+                             logs, config, diagnostics, diagnostics-maintenance, settings,
+                             settings-licenses, password, password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -55,6 +56,29 @@ internal sealed class ShotOptions
 
     public static IReadOnlyList<ShotPage> AllPages { get; } =
     [
+        new("onboarding", NavigationModule.WorkspaceConnect, static shell =>
+        {
+            var onboarding = new OnboardingViewModel(shell, shell.ConfirmModal);
+            _ = shell.Context.Dialogs.ShowAsync(new DialogRequest(Tr.OnboardingTitle, string.Empty)
+            {
+                Content = onboarding,
+                PrimaryText = Tr.StartAndConnect,
+                CloseText = Tr.Skip,
+                IsWide = true,
+            });
+        }),
+        new("onboarding-ready", NavigationModule.DashboardQueue, static shell =>
+        {
+            var onboarding = new OnboardingViewModel(shell, shell.ConfirmModal);
+            onboarding.ShowReadyStep(Tr.DefaultLocalProfileName, "http://127.0.0.1:18451/v1");
+            _ = shell.Context.Dialogs.ShowAsync(new DialogRequest(Tr.OnboardingTitle, string.Empty)
+            {
+                Content = onboarding,
+                PrimaryText = Tr.StartAndConnect,
+                CloseText = Tr.Skip,
+                IsWide = true,
+            });
+        }),
         new("workspace", NavigationModule.WorkspaceConnect),
         new("workspace-add", NavigationModule.WorkspaceConnect, static shell => shell.WorkspaceConnect.OpenAddGatewayCommand.Execute(null)),
         new("dashboard", NavigationModule.DashboardQueue),

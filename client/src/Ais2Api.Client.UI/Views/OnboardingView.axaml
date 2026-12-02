@@ -1,0 +1,125 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.OnboardingView"
+             x:DataType="vm:OnboardingViewModel">
+  <!-- Two-step first-run onboarding content shown inside the shell modal dialog. -->
+  <UserControl.Styles>
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel Spacing="12">
+    <!-- Step 1: Choose local or remote gateway and connect. -->
+    <StackPanel Spacing="12" IsVisible="{Binding IsSetupStep}">
+      <TextBlock Classes="secondary" TextWrapping="Wrap" Text="{x:Static l:Tr.OnboardingWelcomeHint}" />
+
+      <ListBox Classes="segmented"
+               HorizontalAlignment="Left"
+               ItemsSource="{Binding Modes}"
+               SelectedIndex="{Binding ModeIndex}"
+               IsEnabled="{Binding CanEdit}"
+               IsVisible="{Binding SupportsLocal}"
+               AutomationProperties.Name="{x:Static l:Tr.GatewayKind}">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:SegmentOption">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <c:FluentIcon Width="16" Height="16" VerticalAlignment="Center" Icon="{Binding Icon}" />
+              <TextBlock VerticalAlignment="Center" Text="{Binding Label}" />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+
+      <c:InfoBar Severity="Error"
+                 Message="{Binding Error}"
+                 IsClosable="False"
+                 IsVisible="{Binding HasError}" />
+
+      <!-- Local mode -->
+      <StackPanel Spacing="12" IsVisible="{Binding IsLocal}">
+        <Border Classes="card">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="caption secondary"
+                       TextWrapping="Wrap"
+                       Text="{x:Static l:Tr.OnboardingLocalExplanation}" />
+            <CheckBox Content="{x:Static l:Tr.OnboardingAutoStartLocal}"
+                      IsChecked="{Binding AutoStartOnLaunch}"
+                      IsEnabled="{Binding CanEdit}" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+
+      <!-- Remote mode -->
+      <StackPanel Spacing="12" IsVisible="{Binding IsRemote}">
+        <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{x:Static l:Tr.RemoteGatewayHint}" />
+        <StackPanel Spacing="4">
+          <TextBlock Classes="field-label" Text="{x:Static l:Tr.GatewayNameLabel}" />
+          <TextBox MaxLength="128"
+                   Text="{Binding RemoteName}"
+                   IsEnabled="{Binding CanEdit}"
+                   AutomationProperties.Name="{x:Static l:Tr.GatewayNameLabel}" />
+        </StackPanel>
+        <StackPanel Spacing="4">
+          <TextBlock Classes="field-label" Text="{x:Static l:Tr.GatewayAddressLabel}" />
+          <TextBox Text="{Binding RemoteEndpoint}"
+                   PlaceholderText="wss://host:18451/api/acp/v1"
+                   IsEnabled="{Binding CanEdit}"
+                   AutomationProperties.Name="{x:Static l:Tr.GatewayAddressLabel}" />
+        </StackPanel>
+        <StackPanel Spacing="4">
+          <TextBlock Classes="field-label" Text="{x:Static l:Tr.AdminKeyLabel}" />
+          <TextBox Classes="revealPasswordButton"
+                   PasswordChar="●"
+                   Text="{Binding RemoteAdminKey}"
+                   IsEnabled="{Binding CanEdit}"
+                   AutomationProperties.Name="{x:Static l:Tr.AdminKeyLabel}" />
+        </StackPanel>
+        <CheckBox Content="{x:Static l:Tr.RememberAdminKey}"
+                  IsChecked="{Binding RememberCredential}"
+                  IsEnabled="{Binding CanEdit}" />
+      </StackPanel>
+
+      <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsBusy}">
+        <c:ProgressRing IsActive="{Binding IsBusy}" />
+        <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{Binding StatusText}" />
+      </StackPanel>
+    </StackPanel>
+
+    <!-- Step 2: Ready summary and next steps. -->
+    <StackPanel Spacing="12" IsVisible="{Binding IsReadyStep}">
+      <c:InfoBar Severity="Success"
+                 Title="{x:Static l:Tr.OnboardingReadyTitle}"
+                 Message="{Binding ConnectedSummaryText}"
+                 IsClosable="False" />
+
+      <TextBlock Classes="section" Margin="0,2,0,0" Text="{x:Static l:Tr.OnboardingNextSteps}" />
+
+      <StackPanel Spacing="4">
+        <c:SettingsCard IsClickEnabled="True"
+                        Icon="people"
+                        ActionIcon="chevron_right"
+                        Header="{x:Static l:Tr.OnboardingImportAccounts}"
+                        Description="{x:Static l:Tr.OnboardingImportAccountsDescription}"
+                        Command="{Binding ChooseImportAccountsCommand}" />
+        <c:SettingsCard IsClickEnabled="True"
+                        Icon="key_multiple"
+                        ActionIcon="chevron_right"
+                        Header="{x:Static l:Tr.OnboardingCreateKey}"
+                        Description="{x:Static l:Tr.OnboardingCreateKeyDescription}"
+                        Command="{Binding ChooseCreateKeyCommand}" />
+        <c:SettingsCard IsClickEnabled="True"
+                        Icon="copy"
+                        ActionIcon="{Binding CopyV1ActionIcon}"
+                        Header="{x:Static l:Tr.OnboardingCopyV1}"
+                        Description="{Binding CopyV1Description}"
+                        Command="{Binding CopyV1EndpointCommand}" />
+      </StackPanel>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

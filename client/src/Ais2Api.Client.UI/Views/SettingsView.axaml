@@ -98,6 +98,13 @@
       <!-- System -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.SystemSection}" />
       <StackPanel Spacing="4">
+        <c:SettingsCard Icon="play"
+                        Header="{x:Static l:Tr.AutoStartLocalGateway}"
+                        Description="{x:Static l:Tr.AutoStartLocalGatewayDescription}"
+                        IsVisible="{Binding SupportsLocalGatewayHost}">
+          <ToggleSwitch IsChecked="{Binding AutoStartLocalGateway}"
+                        AutomationProperties.Name="{x:Static l:Tr.AutoStartLocalGateway}" />
+        </c:SettingsCard>
         <c:SettingsCard Icon="desktop"
                         Header="{x:Static l:Tr.CloseToTray}"
                         Description="{x:Static l:Tr.CloseToTrayDescription}"

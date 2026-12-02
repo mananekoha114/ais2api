@@ -138,6 +138,9 @@ public interface IDialogContent : INotifyPropertyChanged
     /// <summary>Whether the close button and Esc may close the dialog (false while it is busy).</summary>
     bool CanClose { get; }
 
+    /// <summary>Whether the close/skip button should be hidden dynamically (for example on a completion step).</summary>
+    bool HideCloseButton => false;
+
     /// <summary>Runs for the primary button; true closes the dialog, false keeps it open (for example on an error).</summary>
     Task<bool> SubmitAsync();
 }
