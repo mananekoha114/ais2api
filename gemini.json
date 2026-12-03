@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "https://aistudio.google.com/docs/pricing",
-  "published_at": "2026-12-02T02:20:22Z",
+  "published_at": "2026-12-03T07:12:15Z",
   "currency": "USD",
   "unit": "USD per 1M tokens",
   "service_tier": "standard",
@@ -323,6 +323,22 @@
               "input": 1.5,
               "output": 7.5,
               "cache_read": 0.075
+            }
+          ]
+        }
+      ]
+    },
+    "gemini-4-live": {
+      "name": "Gemini 4 Live",
+      "periods": [
+        {
+          "from": null,
+          "tiers": [
+            {
+              "above_tokens": 0,
+              "input": 0.75,
+              "output": 4.5,
+              "cache_read": null
             }
           ]
         }
