@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Ais2Api.Client.Desktop.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
     <ProjectReference Include="..\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
     <ProjectReference Include="..\Ais2Api.Client.UI\Ais2Api.Client.UI.csproj" />

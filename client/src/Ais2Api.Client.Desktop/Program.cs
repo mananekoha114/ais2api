@@ -48,9 +48,10 @@ public static class Program
 
         // 3. Boot the Avalonia desktop shell (Fluent2Theme).
         TrayService? trayService = null;
+        using var visibilitySource = new DesktopWindowVisibilitySource();
         try
         {
-            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, ts => trayService = ts);
+            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, visibilitySource, ts => trayService = ts);
             return builder.StartWithClassicDesktopLifetime(args);
         }
         finally
@@ -162,16 +163,18 @@ public static class Program
         DesktopPlatformPaths paths,
         PlatformPaths resolved,
         SingleInstanceCoordinator singleInstance,
+        DesktopWindowVisibilitySource visibilitySource,
         Action<TrayService> onTrayCreated)
     {
         return AppBuilder.Configure(() =>
             {
                 var app = new Ais2ApiApp
                 {
-                    ShellFactory = () => CreateDesktopShell(paths, resolved),
+                    ShellFactory = () => CreateDesktopShell(paths, resolved, visibilitySource),
                     ConfigureDesktopWindow = (window, shell) =>
                     {
                         window.Icon = DesktopIcons.Load();
+                        visibilitySource.Attach(window);
                         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
                         {
                             var tray = new TrayService(window, shell, desktop);
@@ -192,7 +195,10 @@ public static class Program
             .LogToTrace();
     }
 
-    private static MainShellViewModel CreateDesktopShell(DesktopPlatformPaths paths, PlatformPaths resolved)
+    private static MainShellViewModel CreateDesktopShell(
+        DesktopPlatformPaths paths,
+        PlatformPaths resolved,
+        IClientVisibilitySource visibilitySource)
     {
         ICredentialVault vault = DesktopCredentialVaultFactory.Create(resolved.ClientStateDir);
         var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: !paths.SupportsLocalGatewayHost);
@@ -217,6 +223,7 @@ public static class Program
             LocalGatewayHost = host,
             Settings = settings,
             WorkspaceState = workspaceState,
+            Visibility = visibilitySource,
         };
 
         // The saved language and theme apply before the shell builds its texts and views.
