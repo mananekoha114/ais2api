@@ -732,10 +732,16 @@ public sealed class ClientNotificationCenter : IDisposable
         GatewayNotificationContent content)
     {
         bool delivered = false;
+        SystemNotificationSeverity systemSeverity = severity switch
+        {
+            NotificationSeverity.Error => SystemNotificationSeverity.Error,
+            NotificationSeverity.Warning => SystemNotificationSeverity.Warning,
+            _ => SystemNotificationSeverity.Info,
+        };
         try
         {
             delivered = await _context.SystemIntegration
-                .ShowNotificationAsync(content.Title, content.Body)
+                .ShowNotificationAsync(content.Title, content.Body, systemSeverity)
                 .ConfigureAwait(false);
         }
         catch

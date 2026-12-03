@@ -355,6 +355,16 @@ public sealed class GatewayForegroundService : Service
 
     private async Task StopGatewayLockedAsync(CancellationToken ct)
     {
+        // Signal intentional teardown before sending ACP service.stop so ClientNotificationCenter
+        // suppresses false ServiceDown alerts when stopped/restarted from the notification shade.
+        AndroidGatewayStateBus.Publish(new GatewayHostState
+        {
+            Running = _gatewayRunning,
+            AttachedExternal = false,
+            OwnedProcessId = _ownedProcess is { HasExited: false } activeProc ? activeProc.Id : null,
+            IntentionalStop = true,
+        });
+
         StopAcpWatcher();
 
         SysProcess? proc = _ownedProcess;
@@ -407,6 +417,7 @@ public sealed class GatewayForegroundService : Service
             Running = false,
             AttachedExternal = false,
             OwnedProcessId = null,
+            IntentionalStop = true,
         });
         UpdateNotificationSafe();
     }

@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Localization;
 using Android;
 using Android.App;
@@ -33,6 +34,27 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context.ApplicationContext ?? context;
+        EnsureAlertsChannel();
+        Locale.Changed += OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        EnsureAlertsChannel();
+    }
+
+    private void EnsureAlertsChannel()
+    {
+        if (_context.GetSystemService(AndroidContext.NotificationService) is not NotificationManager nm)
+        {
+            return;
+        }
+
+        using var channel = new NotificationChannel(AlertsChannelId, Tr.AlertsChannelName, NotificationImportance.Default)
+        {
+            Description = Tr.AlertsChannelDescription,
+        };
+        nm.CreateNotificationChannel(channel);
     }
 
     public bool SupportsTray => false;
@@ -58,14 +80,26 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
             return ValueTask.FromResult(false);
         }
 
-        var channel = new NotificationChannel(AlertsChannelId, Tr.AlertsChannelName, NotificationImportance.Default);
-        nm.CreateNotificationChannel(channel);
+        EnsureAlertsChannel();
+
+        using var launchIntent = new Intent(_context, typeof(MainActivity));
+        launchIntent.AddFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
+        using PendingIntent? contentIntent = PendingIntent.GetActivity(
+            _context,
+            0,
+            launchIntent,
+            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
 
         using var builder = new Notification.Builder(_context, AlertsChannelId)
             .SetSmallIcon(Resource.Drawable.ic_stat_gateway)
             .SetContentTitle(title)
             .SetContentText(message)
             .SetAutoCancel(true);
+
+        if (contentIntent is not null)
+        {
+            builder.SetContentIntent(contentIntent);
+        }
 
         int id = Interlocked.Increment(ref _nextNotificationId);
         nm.Notify(id, builder.Build());

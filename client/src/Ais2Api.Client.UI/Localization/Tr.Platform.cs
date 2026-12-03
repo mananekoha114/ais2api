@@ -26,6 +26,7 @@ public static partial class Tr
     public static string GatewayChannelName => T("本地网关服务", "Local gateway service");
     public static string GatewayChannelDescription => T("ais2api 本地 API 网关常驻后台运行状态", "Status of the ais2api local API gateway running in the background");
     public static string AlertsChannelName => T("客户端通知", "Client notifications");
+    public static string AlertsChannelDescription => T("账号额度、登录失效、后端切换与网关异常提醒", "Alerts for account quota, sign-in expiry, backend switches, and gateway issues");
     public static string AndroidNoAutoStart => T("Android 不支持桌面式随登录自启配置。", "Android doesn't support starting at sign-in like a desktop.");
     public static string AndroidCannotOpenPrivateFolder => T("Android 应用私有目录无法直接通过外部文件管理器打开。", "Android can't open the app's private folder in a file manager.");
 }

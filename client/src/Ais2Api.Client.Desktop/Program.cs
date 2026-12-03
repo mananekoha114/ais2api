@@ -48,10 +48,11 @@ public static class Program
 
         // 3. Boot the Avalonia desktop shell (Fluent2Theme).
         TrayService? trayService = null;
+        using var systemIntegration = new DesktopSystemIntegration();
         using var visibilitySource = new DesktopWindowVisibilitySource();
         try
         {
-            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, visibilitySource, ts => trayService = ts);
+            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, systemIntegration, visibilitySource, ts => trayService = ts);
             return builder.StartWithClassicDesktopLifetime(args);
         }
         finally
@@ -163,6 +164,7 @@ public static class Program
         DesktopPlatformPaths paths,
         PlatformPaths resolved,
         SingleInstanceCoordinator singleInstance,
+        DesktopSystemIntegration systemIntegration,
         DesktopWindowVisibilitySource visibilitySource,
         Action<TrayService> onTrayCreated)
     {
@@ -170,7 +172,7 @@ public static class Program
             {
                 var app = new Ais2ApiApp
                 {
-                    ShellFactory = () => CreateDesktopShell(paths, resolved, visibilitySource),
+                    ShellFactory = () => CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource),
                     ConfigureDesktopWindow = (window, shell) =>
                     {
                         window.Icon = DesktopIcons.Load();
@@ -198,6 +200,7 @@ public static class Program
     private static MainShellViewModel CreateDesktopShell(
         DesktopPlatformPaths paths,
         PlatformPaths resolved,
+        DesktopSystemIntegration systemIntegration,
         IClientVisibilitySource visibilitySource)
     {
         ICredentialVault vault = DesktopCredentialVaultFactory.Create(resolved.ClientStateDir);
@@ -213,7 +216,7 @@ public static class Program
             Workspace = workspace,
             CredentialVault = vault,
             PlatformPaths = paths,
-            SystemIntegration = new DesktopSystemIntegration(),
+            SystemIntegration = systemIntegration,
             VaultSync = new VaultSyncService(),
             Dialogs = new AvaloniaDialogService(),
             Files = new AvaloniaFileTransferService(),

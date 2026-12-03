@@ -207,6 +207,54 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
             return Task.FromResult(true);
         }, CancellationToken.None);
 
+    [Fact]
+    public Task WindowsDefaultTrayService_UsesWin32PeerWithoutRegisteringAvaloniaTrayIcon() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return true;
+            }
+
+            Application app = Application.Current!;
+            var vault = new InMemoryCredentialVault();
+            var paths = new DesktopPlatformPaths();
+            using var systemIntegration = new DesktopSystemIntegration();
+            var ctx = new UiAppContext
+            {
+                Workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: false),
+                CredentialVault = vault,
+                PlatformPaths = paths,
+                SystemIntegration = systemIntegration,
+                VaultSync = new VaultSyncService(),
+                Dialogs = new AvaloniaDialogService(),
+                Files = new AvaloniaFileTransferService(),
+                Theme = new InMemoryThemeService(),
+                Notifications = new InlineNotificationService(),
+                Dispatcher = new AvaloniaUiDispatcher(),
+                LocalGatewayHost = null,
+            };
+            var shell = new MainShellViewModel(ctx);
+            try
+            {
+                // Default TrayService on Windows creates Win32TrayPeer and must NOT add an
+                // Avalonia TrayIcon to TrayIcon.Icons (preventing duplicate tray icons).
+                using (new TrayService(new Window(), shell, new ClassicDesktopStyleApplicationLifetime()))
+                {
+                    Assert.Empty(TrayIcon.GetIcons(app) ?? []);
+                }
+
+                // After TrayService is disposed, Windows notification routing detaches cleanly.
+                Assert.False(await systemIntegration.ShowNotificationAsync("title", "body", SystemNotificationSeverity.Warning));
+            }
+            finally
+            {
+                await shell.DisposeAsync();
+            }
+
+            return true;
+        }, CancellationToken.None);
+
     private static List<NativeMenuItem> GetMenuItems(TrayIcon icon) =>
         icon.Menu?.Items.OfType<NativeMenuItem>().ToList() ?? [];
 

@@ -79,6 +79,7 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
             LocalGatewayHost = host,
             Settings = settings,
             WorkspaceState = workspaceState,
+            Visibility = AndroidVisibilityTracker.Shared,
         };
 
         // The saved language and theme apply before the shell builds its texts and views.

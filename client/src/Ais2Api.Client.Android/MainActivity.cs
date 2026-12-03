@@ -34,4 +34,16 @@ public sealed class MainActivity : AvaloniaMainActivity
         base.OnCreate(savedInstanceState);
         AndroidSystemIntegration.RequestNotificationPermissionIfNeeded(this);
     }
+
+    protected override void OnStart()
+    {
+        base.OnStart();
+        AndroidVisibilityTracker.Shared.OnActivityStarted();
+    }
+
+    protected override void OnStop()
+    {
+        AndroidVisibilityTracker.Shared.OnActivityStopped();
+        base.OnStop();
+    }
 }

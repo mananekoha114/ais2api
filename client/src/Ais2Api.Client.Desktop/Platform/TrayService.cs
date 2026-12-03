@@ -5,13 +5,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.ComponentModel;
+using System.Runtime.Versioning;
 using Ais2Api.Acp.Client;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.Desktop.Platform.Windows;
 using Ais2Api.Client.UI.Localization;
-using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.Themes;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
@@ -42,7 +43,7 @@ internal interface ITrayPeer : IDisposable
 {
     void UpdateState(TrayStatusSnapshot snapshot);
     void RebuildMenu(TrayMenuState menuState);
-    bool ShowNotification(NotificationSeverity severity, string title, string message);
+    bool ShowNotification(SystemNotificationSeverity severity, string title, string message);
 }
 
 /// <summary>
@@ -97,7 +98,7 @@ internal sealed class AvaloniaTrayPeer : ITrayPeer
         _trayIcon.Menu = BuildNativeMenu(menuState);
     }
 
-    public bool ShowNotification(NotificationSeverity severity, string title, string message) => false;
+    public bool ShowNotification(SystemNotificationSeverity severity, string title, string message) => false;
 
     public void Dispose()
     {
@@ -198,6 +199,175 @@ internal sealed class AvaloniaTrayPeer : ITrayPeer
 }
 
 /// <summary>
+/// Windows native Win32 <see cref="Win32TrayIcon"/> peer supporting <c>NOTIFYICON_VERSION_4</c>,
+/// per-monitor DPI badged <c>HICON</c> icons, <c>TaskbarCreated</c> recovery, native <c>HMENU</c>
+/// context menus, and portable AUMID-free <c>NIF_INFO</c> system notifications without registering
+/// a duplicate Avalonia <see cref="TrayIcon"/>.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class Win32TrayPeer : ITrayPeer
+{
+    private const uint MenuIdShowHide = 1001;
+    private const uint MenuIdStartLocal = 1002;
+    private const uint MenuIdStopLocal = 1003;
+    private const uint MenuIdRestartLocal = 1004;
+    private const uint MenuIdNextAccount = 1005;
+    private const uint MenuIdCopyV1 = 1006;
+    private const uint MenuIdExit = 1007;
+
+    private readonly TrayPeerCallbacks _callbacks;
+    private readonly Action<Action> _dispatchToUi;
+    private readonly Win32TrayIcon _icon;
+    private TrayVisualState _currentState;
+    private TrayMenuState _menuState;
+    private bool _disposed;
+
+    public Win32TrayPeer(
+        TrayPeerCallbacks callbacks,
+        TrayStatusSnapshot initialSnapshot,
+        TrayMenuState initialMenuState,
+        Action<Action> dispatchToUi)
+    {
+        _callbacks = callbacks ?? throw new ArgumentNullException(nameof(callbacks));
+        _dispatchToUi = dispatchToUi ?? throw new ArgumentNullException(nameof(dispatchToUi));
+        _currentState = initialSnapshot.State;
+        _menuState = initialMenuState;
+
+        _icon = new Win32TrayIcon(
+            onActivateWindow: () => _dispatchToUi(_callbacks.OnActivateWindow),
+            menuProvider: () => BuildWin32MenuItems(_menuState),
+            iconPngProvider: iconSize => TrayIconBadgeRenderer.TryRenderPng(_currentState, iconSize),
+            initialTooltip: NormalizeTooltip(initialSnapshot.Tooltip));
+
+        _icon.SetMenuItems(BuildWin32MenuItems(initialMenuState));
+    }
+
+    public void UpdateState(TrayStatusSnapshot snapshot)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        string tooltip = NormalizeTooltip(snapshot.Tooltip);
+        bool stateChanged = _currentState != snapshot.State;
+        _currentState = snapshot.State;
+
+        if (stateChanged)
+        {
+            byte[]? pngBytes = TrayIconBadgeRenderer.TryRenderPng(snapshot.State, _icon.CurrentIconSize);
+            if (pngBytes is { Length: > 0 })
+            {
+                _icon.UpdateIconAndTooltip(pngBytes, tooltip);
+                return;
+            }
+        }
+
+        _icon.UpdateTooltip(tooltip);
+    }
+
+    public void RebuildMenu(TrayMenuState menuState)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _menuState = menuState;
+        _icon.SetMenuItems(BuildWin32MenuItems(menuState));
+    }
+
+    public bool ShowNotification(SystemNotificationSeverity severity, string title, string message)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        Win32BalloonIcon balloonIcon = severity switch
+        {
+            SystemNotificationSeverity.Error => Win32BalloonIcon.Error,
+            SystemNotificationSeverity.Warning => Win32BalloonIcon.Warning,
+            _ => Win32BalloonIcon.Info,
+        };
+
+        return _icon.ShowNotification(title, message, balloonIcon);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _icon.Dispose();
+    }
+
+    private IReadOnlyList<Win32TrayMenuItem> BuildWin32MenuItems(TrayMenuState menuState)
+    {
+        var items = new List<Win32TrayMenuItem>(10)
+        {
+            new(
+                MenuIdShowHide,
+                Tr.TrayShowHide,
+                Enabled: true,
+                IsDefault: true,
+                OnClick: () => _dispatchToUi(_callbacks.OnToggleWindowVisibility)),
+        };
+
+        if (menuState.SupportsLocalGatewayHost)
+        {
+            items.Add(new Win32TrayMenuItem(0, string.Empty, IsSeparator: true));
+            items.Add(new Win32TrayMenuItem(
+                MenuIdStartLocal,
+                Tr.TrayStartLocalService,
+                Enabled: menuState.CanStartLocalService,
+                OnClick: () => _dispatchToUi(_callbacks.OnStartLocalService)));
+            items.Add(new Win32TrayMenuItem(
+                MenuIdStopLocal,
+                Tr.TrayStopLocalService,
+                Enabled: menuState.CanStopLocalService,
+                OnClick: () => _dispatchToUi(_callbacks.OnStopLocalService)));
+            items.Add(new Win32TrayMenuItem(
+                MenuIdRestartLocal,
+                Tr.TrayRestartLocalService,
+                Enabled: menuState.CanRestartLocalService,
+                OnClick: () => _dispatchToUi(_callbacks.OnRestartLocalService)));
+        }
+
+        items.Add(new Win32TrayMenuItem(0, string.Empty, IsSeparator: true));
+        items.Add(new Win32TrayMenuItem(
+            MenuIdNextAccount,
+            Tr.NextAccount,
+            Enabled: menuState.CanRotateNextAccount,
+            OnClick: () => _dispatchToUi(_callbacks.OnRotateNextAccount)));
+        items.Add(new Win32TrayMenuItem(
+            MenuIdCopyV1,
+            Tr.TrayCopyV1Address,
+            Enabled: true,
+            OnClick: () => _dispatchToUi(_callbacks.OnCopyV1Address)));
+        items.Add(new Win32TrayMenuItem(0, string.Empty, IsSeparator: true));
+        items.Add(new Win32TrayMenuItem(
+            MenuIdExit,
+            Tr.TrayExit,
+            Enabled: true,
+            OnClick: () => _dispatchToUi(_callbacks.OnExit)));
+
+        return items;
+    }
+
+    private static string NormalizeTooltip(string? tooltip)
+    {
+        string normalized = GatewayNotificationFormatter.TruncateUtf16(
+            tooltip,
+            GatewayNotificationFormatter.MaxTrayTooltipLength);
+        return string.IsNullOrEmpty(normalized) ? "ais2api" : normalized;
+    }
+}
+
+/// <summary>
 /// Manages desktop system tray / macOS MenuBar icon, four-state icon and tooltip updates,
 /// window close-to-tray behavior, and anti-ghost-process lifecycle handling across Windows, Linux, and macOS.
 /// </summary>
@@ -247,7 +417,7 @@ public sealed class TrayService : IDisposable
         _mainWindow.Activate();
     }
 
-    public bool ShowNotification(NotificationSeverity severity, string title, string message) =>
+    public bool ShowNotification(SystemNotificationSeverity severity, string title, string message) =>
         _peer?.ShowNotification(severity, title, message) ?? false;
 
     public async Task RequestCleanExitAsync()
@@ -320,9 +490,25 @@ public sealed class TrayService : IDisposable
 
         TrayStatusSnapshot initialStatus = _shell.TrayStatus;
         TrayMenuState initialMenu = BuildMenuState();
-        _peer = peerFactory is not null
-            ? peerFactory(callbacks, initialStatus, initialMenu)
-            : new AvaloniaTrayPeer(callbacks, initialStatus, initialMenu);
+        if (peerFactory is not null)
+        {
+            _peer = peerFactory(callbacks, initialStatus, initialMenu);
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            // Windows uses the native Win32 Shell_NotifyIconW peer and intentionally does NOT
+            // register an Avalonia TrayIcon in TrayIcon.Icons (preventing duplicate tray icons).
+            _peer = new Win32TrayPeer(callbacks, initialStatus, initialMenu, PostOnUiThread);
+        }
+        else
+        {
+            _peer = new AvaloniaTrayPeer(callbacks, initialStatus, initialMenu);
+        }
+
+        if (_shell.Context.SystemIntegration is DesktopSystemIntegration desktopIntegration)
+        {
+            desktopIntegration.SetWindowsNotificationHandler(ShowNotification);
+        }
 
         _shell.TrayStatusChanged += OnTrayStatusChanged;
         _shell.PropertyChanged += OnShellPropertyChanged;
@@ -456,6 +642,11 @@ public sealed class TrayService : IDisposable
         _shell.PropertyChanged -= OnShellPropertyChanged;
         _shell.TrayStatusChanged -= OnTrayStatusChanged;
         _mainWindow.Closing -= OnMainWindowClosing;
+        if (_shell.Context.SystemIntegration is DesktopSystemIntegration desktopIntegration)
+        {
+            desktopIntegration.SetWindowsNotificationHandler(null);
+        }
+
         _peer?.Dispose();
         _peer = null;
     }
