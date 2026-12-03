@@ -323,8 +323,8 @@ public sealed class AndroidPlatformAndMobileUiTests
         public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
             throw new PlatformNotSupportedException();
 
-        public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) =>
-            ValueTask.CompletedTask;
+        public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(false);
 
         public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) =>
             throw new PlatformNotSupportedException("Android internal storage cannot be opened externally.");

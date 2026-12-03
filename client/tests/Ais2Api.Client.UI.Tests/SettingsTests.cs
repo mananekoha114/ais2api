@@ -140,6 +140,44 @@ public sealed partial class SettingsTests
         Assert.Equal(first, settings.OssNotices[0]);
     }
 
+    [Fact]
+    public void NotificationSwitches_PersistImmediately_AndSyncExternalSettingsChanges()
+    {
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        var settings = new SettingsViewModel(ctx);
+
+        Assert.True(settings.SupportsLocalGatewayHost);
+        Assert.True(settings.NotifyQuotaExhausted);
+        Assert.True(settings.NotifyAccountInvalid);
+        Assert.True(settings.NotifyBackendSwitched);
+        Assert.True(settings.NotifyServiceDown);
+        Assert.True(settings.NotifyLocalGatewayFailed);
+
+        settings.NotifyQuotaExhausted = false;
+        settings.NotifyAccountInvalid = false;
+        settings.NotifyBackendSwitched = false;
+        settings.NotifyServiceDown = false;
+        settings.NotifyLocalGatewayFailed = false;
+
+        Assert.False(ctx.Settings.Current.Notifications.QuotaExhausted);
+        Assert.False(ctx.Settings.Current.Notifications.AccountInvalid);
+        Assert.False(ctx.Settings.Current.Notifications.BackendSwitched);
+        Assert.False(ctx.Settings.Current.Notifications.ServiceDown);
+        Assert.False(ctx.Settings.Current.Notifications.LocalGatewayFailed);
+
+        ctx.Settings.Update(static s => s with
+        {
+            Notifications = s.Notifications with { QuotaExhausted = true, ServiceDown = true },
+        });
+        Assert.True(settings.NotifyQuotaExhausted);
+        Assert.False(settings.NotifyAccountInvalid);
+        Assert.True(settings.NotifyServiceDown);
+
+        var (macCtx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException(), isMacOs: true);
+        var macSettings = new SettingsViewModel(macCtx);
+        Assert.False(macSettings.SupportsLocalGatewayHost);
+    }
+
     private static string? FindRepositoryFile(string name)
     {
         for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

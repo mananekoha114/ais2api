@@ -77,6 +77,12 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         SelectedLanguage = ClientSettingValues.ParseLanguage(settings.Language);
         AutoStartLocalGateway = settings.AutoStartLocalGateway;
         CloseToTray = settings.CloseToTray;
+        NotificationSettings notifications = settings.Notifications ?? new NotificationSettings();
+        NotifyQuotaExhausted = notifications.QuotaExhausted;
+        NotifyAccountInvalid = notifications.AccountInvalid;
+        NotifyBackendSwitched = notifications.BackendSwitched;
+        NotifyServiceDown = notifications.ServiceDown;
+        NotifyLocalGatewayFailed = notifications.LocalGatewayFailed;
 
         AddSourceOffers();
 
@@ -162,6 +168,21 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
     [ObservableProperty]
     private bool _closeToTray = true;
+
+    [ObservableProperty]
+    private bool _notifyQuotaExhausted = true;
+
+    [ObservableProperty]
+    private bool _notifyAccountInvalid = true;
+
+    [ObservableProperty]
+    private bool _notifyBackendSwitched = true;
+
+    [ObservableProperty]
+    private bool _notifyServiceDown = true;
+
+    [ObservableProperty]
+    private bool _notifyLocalGatewayFailed = true;
 
     /// <summary>Whether the MPL-2.0 source code expander is open.</summary>
     [ObservableProperty]
@@ -297,10 +318,67 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         }
     }
 
+    partial void OnNotifyQuotaExhaustedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { QuotaExhausted = value },
+            });
+        }
+    }
+
+    partial void OnNotifyAccountInvalidChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { AccountInvalid = value },
+            });
+        }
+    }
+
+    partial void OnNotifyBackendSwitchedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { BackendSwitched = value },
+            });
+        }
+    }
+
+    partial void OnNotifyServiceDownChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { ServiceDown = value },
+            });
+        }
+    }
+
+    partial void OnNotifyLocalGatewayFailedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { LocalGatewayFailed = value },
+            });
+        }
+    }
+
     private void OnSettingsChanged()
     {
-        bool autoStartLocal = Context.Settings.Current.AutoStartLocalGateway;
-        bool closeToTray = Context.Settings.Current.CloseToTray;
+        ClientSettings current = Context.Settings.Current;
+        bool autoStartLocal = current.AutoStartLocalGateway;
+        bool closeToTray = current.CloseToTray;
+        NotificationSettings notifications = current.Notifications ?? new NotificationSettings();
         Context.Dispatcher.Post(() =>
         {
             _syncingSettings = true;
@@ -314,6 +392,31 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
                 if (CloseToTray != closeToTray)
                 {
                     CloseToTray = closeToTray;
+                }
+
+                if (NotifyQuotaExhausted != notifications.QuotaExhausted)
+                {
+                    NotifyQuotaExhausted = notifications.QuotaExhausted;
+                }
+
+                if (NotifyAccountInvalid != notifications.AccountInvalid)
+                {
+                    NotifyAccountInvalid = notifications.AccountInvalid;
+                }
+
+                if (NotifyBackendSwitched != notifications.BackendSwitched)
+                {
+                    NotifyBackendSwitched = notifications.BackendSwitched;
+                }
+
+                if (NotifyServiceDown != notifications.ServiceDown)
+                {
+                    NotifyServiceDown = notifications.ServiceDown;
+                }
+
+                if (NotifyLocalGatewayFailed != notifications.LocalGatewayFailed)
+                {
+                    NotifyLocalGatewayFailed = notifications.LocalGatewayFailed;
                 }
             }
             finally

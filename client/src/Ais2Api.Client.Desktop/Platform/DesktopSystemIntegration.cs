@@ -99,10 +99,10 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration
         throw new PlatformNotSupportedException("Auto-start toggle is supported on Windows and Linux.");
     }
 
-    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
     {
-        // Non-blocking notifications are rendered via MainShellView's InfoBar banner.
-        return ValueTask.CompletedTask;
+        // Native desktop notifications are wired in platform backends; return false so callers fall back to InfoBar.
+        return ValueTask.FromResult(false);
     }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)

@@ -428,7 +428,11 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase
     {
         if (Context.LocalGatewayHost is { IsSupported: true } host && IsLocalGateway)
         {
-            await host.RestartAsync().ConfigureAwait(false);
+            using (Context.BeginIntentionalLocalLifecycle())
+            {
+                await host.RestartAsync().ConfigureAwait(false);
+            }
+
             Context.Dispatcher.Post(() => RestartRequired = false);
             Context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalServiceRestarted, Tr.AllNewSettingsApplied);
         }

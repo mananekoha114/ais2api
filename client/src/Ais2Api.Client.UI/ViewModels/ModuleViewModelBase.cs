@@ -21,6 +21,8 @@ namespace Ais2Api.Client.UI.ViewModels;
 /// </summary>
 public sealed class UiAppContext
 {
+    private Func<IDisposable>? _intentionalLocalLifecycleFactory;
+
     public required MultiGatewayWorkspace Workspace { get; init; }
     public required ICredentialVault CredentialVault { get; init; }
     public required IPlatformPaths PlatformPaths { get; init; }
@@ -42,8 +44,27 @@ public sealed class UiAppContext
     /// <summary>Clock for polling and timeouts; tests substitute a manual one.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
+    /// <summary>Reports whether the main window or activity is visible in the foreground.</summary>
+    public IClientVisibilitySource Visibility { get; init; } = AlwaysVisibleClientVisibility.Instance;
+
     public AcpSessionClient? ActiveSession => Workspace.GetActiveGateway()?.Session;
     public GatewayWorkspaceEntry? ActiveGateway => Workspace.GetActiveGateway();
+
+    internal void RegisterIntentionalLocalLifecycle(Func<IDisposable>? factory) =>
+        Volatile.Write(ref _intentionalLocalLifecycleFactory, factory);
+
+    /// <summary>
+    /// Suppresses false local <c>ServiceDown</c> alerts during user-initiated local setup,
+    /// restart, stop, or exit operations when a <see cref="ClientNotificationCenter"/> is active.
+    /// </summary>
+    public IDisposable BeginIntentionalLocalLifecycle() =>
+        Volatile.Read(ref _intentionalLocalLifecycleFactory)?.Invoke() ?? NoOpDisposable.Instance;
+
+    private sealed class NoOpDisposable : IDisposable
+    {
+        public static readonly NoOpDisposable Instance = new();
+        public void Dispose() { }
+    }
 }
 
 /// <summary>

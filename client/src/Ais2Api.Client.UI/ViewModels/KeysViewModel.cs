@@ -314,7 +314,11 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             throw new PlatformNotSupportedException(Tr.HotRestartUnsupported);
         }
 
-        await host.RestartAsync().ConfigureAwait(false);
+        using (Context.BeginIntentionalLocalLifecycle())
+        {
+            await host.RestartAsync().ConfigureAwait(false);
+        }
+
         RestartRequired = false;
     }, Tr.LocalServiceRestartedApplied);
 

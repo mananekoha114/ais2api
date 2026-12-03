@@ -18,7 +18,7 @@ public interface ISystemIntegration
 
     ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default);
     ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
-    ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default);
+    ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default);
     ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default);
     ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default);
 

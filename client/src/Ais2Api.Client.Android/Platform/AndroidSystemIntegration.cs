@@ -45,17 +45,17 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
     public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
         throw new PlatformNotSupportedException(Tr.AndroidNoAutoStart);
 
-    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
             _context.CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(false);
         }
 
         if (_context.GetSystemService(AndroidContext.NotificationService) is not NotificationManager nm)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(false);
         }
 
         var channel = new NotificationChannel(AlertsChannelId, Tr.AlertsChannelName, NotificationImportance.Default);
@@ -69,7 +69,7 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
 
         int id = Interlocked.Increment(ref _nextNotificationId);
         nm.Notify(id, builder.Build());
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(true);
     }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) =>

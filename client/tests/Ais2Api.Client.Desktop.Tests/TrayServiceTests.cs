@@ -87,7 +87,7 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
         public bool SupportsAutoStart => false;
         public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
         public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
-        public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
         public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
         public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }

@@ -128,6 +128,42 @@
         </c:SettingsCard>
       </StackPanel>
 
+      <!-- Notifications -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.NotificationsSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="alert"
+                        Header="{x:Static l:Tr.NotifyQuotaExhausted}"
+                        Description="{x:Static l:Tr.NotifyQuotaExhaustedDescription}">
+          <ToggleSwitch IsChecked="{Binding NotifyQuotaExhausted}"
+                        AutomationProperties.Name="{x:Static l:Tr.NotifyQuotaExhausted}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="person_prohibited"
+                        Header="{x:Static l:Tr.NotifyAccountInvalid}"
+                        Description="{x:Static l:Tr.NotifyAccountInvalidDescription}">
+          <ToggleSwitch IsChecked="{Binding NotifyAccountInvalid}"
+                        AutomationProperties.Name="{x:Static l:Tr.NotifyAccountInvalid}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_sync"
+                        Header="{x:Static l:Tr.NotifyBackendSwitched}"
+                        Description="{x:Static l:Tr.NotifyBackendSwitchedDescription}">
+          <ToggleSwitch IsChecked="{Binding NotifyBackendSwitched}"
+                        AutomationProperties.Name="{x:Static l:Tr.NotifyBackendSwitched}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="plug_disconnected"
+                        Header="{x:Static l:Tr.NotifyServiceDown}"
+                        Description="{x:Static l:Tr.NotifyServiceDownDescription}">
+          <ToggleSwitch IsChecked="{Binding NotifyServiceDown}"
+                        AutomationProperties.Name="{x:Static l:Tr.NotifyServiceDown}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="error_circle"
+                        Header="{x:Static l:Tr.NotifyLocalGatewayFailed}"
+                        Description="{x:Static l:Tr.NotifyLocalGatewayFailedDescription}"
+                        IsVisible="{Binding SupportsLocalGatewayHost}">
+          <ToggleSwitch IsChecked="{Binding NotifyLocalGatewayFailed}"
+                        AutomationProperties.Name="{x:Static l:Tr.NotifyLocalGatewayFailed}" />
+        </c:SettingsCard>
+      </StackPanel>
+
       <!-- Data -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.DataSection}" />
       <StackPanel Spacing="4">

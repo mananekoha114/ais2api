@@ -114,11 +114,20 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private AcpSessionClient? _lockedSession;
     private bool _healthRefreshRunning;
     private bool _healthRefreshPending;
+    private Task? _healthRefreshTask;
     private AcpSessionClient? _statusSession;
     private StatusDto? _lastStatus;
     private string? _lastStatusError;
     private AcpSessionClient? _addressSession;
     private string? _localAddress;
+    private AcpSessionClient? _rotationSession;
+    private string? _activeAccountLabel;
+    private TrayStatusSnapshot _trayStatus = GatewayNotificationFormatter.FormatTrayStatus(
+        GatewayLinkState.NotConnected,
+        status: null,
+        passwordChangeRequired: false,
+        httpBaseUrl: null,
+        activeAccountLabel: null);
     private int _startupStarted;
     private Task? _startupTask;
 
@@ -199,11 +208,22 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             HealthPollInterval,
             HealthPollInterval);
 
+        NotificationCenter = new ClientNotificationCenter(_context);
+
         OnWorkspaceChanged();
         SyncNotifications();
     }
 
     public UiAppContext Context => _context;
+
+    /// <summary>Central alert router for ACP events, unexpected disconnects, and local host failures.</summary>
+    public ClientNotificationCenter NotificationCenter { get; }
+
+    /// <summary>Current visual state, localized tooltip (&lt;= 127 UTF-16 chars), and HTTP base URL for the tray.</summary>
+    public TrayStatusSnapshot TrayStatus => _trayStatus;
+
+    /// <summary>Raised on the UI thread whenever <see cref="TrayStatus"/> changes (health, account, address, or language).</summary>
+    public event Action<TrayStatusSnapshot>? TrayStatusChanged;
 
     public WorkspaceConnectViewModel WorkspaceConnect { get; }
     public ChangePasswordViewModel ChangePassword { get; }
@@ -610,32 +630,52 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     }
 
     /// <summary>Reads <c>domain.status</c> of the active gateway and updates the health pill.</summary>
-    public async Task RefreshHealthAsync()
+    public Task RefreshHealthAsync()
     {
         lock (_healthGate)
         {
             if (_healthRefreshRunning)
             {
                 _healthRefreshPending = true;
-                return;
+                return _healthRefreshTask ?? Task.CompletedTask;
             }
 
             _healthRefreshRunning = true;
+            _healthRefreshTask = RefreshHealthLoopAsync();
+            return _healthRefreshTask;
         }
+    }
 
-        while (true)
+    private async Task RefreshHealthLoopAsync()
+    {
+        try
         {
-            await RefreshHealthCoreAsync().ConfigureAwait(false);
+            while (true)
+            {
+                await RefreshHealthCoreAsync().ConfigureAwait(false);
+                lock (_healthGate)
+                {
+                    if (!_healthRefreshPending)
+                    {
+                        _healthRefreshRunning = false;
+                        _healthRefreshTask = null;
+                        return;
+                    }
+
+                    _healthRefreshPending = false;
+                }
+            }
+        }
+        catch
+        {
             lock (_healthGate)
             {
-                if (!_healthRefreshPending)
-                {
-                    _healthRefreshRunning = false;
-                    return;
-                }
-
+                _healthRefreshRunning = false;
+                _healthRefreshTask = null;
                 _healthRefreshPending = false;
             }
+
+            throw;
         }
     }
 
@@ -645,6 +685,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         if (entry?.Session is { State: AcpConnectionState.Connected, PasswordChangeRequired: false } session)
         {
             StatusDto? status = null;
+            RotationDto? rotation = null;
             string? address = null;
             string? error = null;
             bool needsAddress = entry.Profile.Kind == GatewayProfileKind.LocalIpc && !ReferenceEquals(Volatile.Read(ref _addressSession), session);
@@ -666,16 +707,44 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 needsAddress = false;
             }
 
+            if (status is not null)
+            {
+                try
+                {
+                    rotation = await session.GetActiveRotationAsync().ConfigureAwait(false);
+                    if (rotation.Accounts is not null)
+                    {
+                        NotificationCenter.UpdateAccountLabels(entry.Profile.Id, rotation.Accounts);
+                    }
+                }
+                catch
+                {
+                    // Rotation lookup is best-effort for minimal mock servers or transient errors.
+                }
+            }
+
+            string? activeAccountLabel = rotation is not null
+                ? ResolveActiveAccountLabel(status, rotation)
+                : null;
+
             _context.Dispatcher.Post(() =>
             {
                 if (!ReferenceEquals(_statusSession, session))
                 {
                     _statusSession = session;
                     _lastStatus = null;
+                    _rotationSession = null;
+                    _activeAccountLabel = null;
                 }
 
                 _lastStatus = status ?? _lastStatus;
                 _lastStatusError = error;
+                if (rotation is not null)
+                {
+                    _rotationSession = session;
+                    _activeAccountLabel = activeAccountLabel;
+                }
+
                 if (needsAddress)
                 {
                     _localAddress = address;
@@ -735,6 +804,68 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
 
         GatewaySummaryText = GatewayAddressText == "—" ? health.Text : $"{health.Text} · {GatewayAddressText}";
+
+        string? httpBaseUrl = entry?.Profile.Kind switch
+        {
+            GatewayProfileKind.RemoteWss => PathResolutionRules.ResolveGatewayHttpBaseUrl(entry.Profile, null, null),
+            GatewayProfileKind.LocalIpc when ReferenceEquals(_addressSession, session) && !string.IsNullOrWhiteSpace(_localAddress) => _localAddress,
+            GatewayProfileKind.LocalIpc => PathResolutionRules.ResolveGatewayHttpBaseUrl(entry.Profile, null, null),
+            _ => null,
+        };
+        string? activeAccountLabel = session is not null && ReferenceEquals(_rotationSession, session)
+            ? _activeAccountLabel
+            : null;
+        TrayStatusSnapshot nextTray = GatewayNotificationFormatter.FormatTrayStatus(
+            link,
+            status,
+            session?.PasswordChangeRequired == true,
+            httpBaseUrl,
+            activeAccountLabel);
+        if (nextTray != _trayStatus)
+        {
+            _trayStatus = nextTray;
+            OnPropertyChanged(nameof(TrayStatus));
+            TrayStatusChanged?.Invoke(nextTray);
+        }
+    }
+
+    private static string? ResolveActiveAccountLabel(StatusDto? status, RotationDto rotation)
+    {
+        string? targetId = FirstNonEmpty(
+            status?.ActiveGenerationAccountId,
+            rotation.ActiveGenerationAccountId,
+            rotation.PreferredAccountId,
+            rotation.NextAccountId);
+        if (string.IsNullOrEmpty(targetId))
+        {
+            return null;
+        }
+
+        if (rotation.Accounts is not null)
+        {
+            foreach (AccountDto account in rotation.Accounts)
+            {
+                if (string.Equals(account.Id, targetId, StringComparison.Ordinal))
+                {
+                    return !string.IsNullOrWhiteSpace(account.Name) ? account.Name.Trim() : account.Id.Trim();
+                }
+            }
+        }
+
+        return targetId;
+    }
+
+    private static string? FirstNonEmpty(params ReadOnlySpan<string?> candidates)
+    {
+        foreach (string? candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                return candidate.Trim();
+            }
+        }
+
+        return null;
     }
 
     private static GatewayLinkState ResolveLinkState(GatewayWorkspaceEntry? entry) => entry switch
@@ -1059,7 +1190,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
         catch (Exception ex)
         {
-            _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayStartFailed, ex.Message);
+            await NotificationCenter.ReportLocalGatewayFailed(ex.Message).ConfigureAwait(false);
         }
     }
 
@@ -1088,11 +1219,17 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                     return;
                 }
 
-                await host.StopExternalAsync().ConfigureAwait(false);
+                using (NotificationCenter.BeginIntentionalLocalLifecycle())
+                {
+                    await host.StopExternalAsync().ConfigureAwait(false);
+                }
             }
             else
             {
-                await host.StopOwnedAsync().ConfigureAwait(false);
+                using (NotificationCenter.BeginIntentionalLocalLifecycle())
+                {
+                    await host.StopOwnedAsync().ConfigureAwait(false);
+                }
             }
 
             _context.Notifications.Notify(NotificationSeverity.Info, Tr.LocalGatewayStopped);
@@ -1113,12 +1250,16 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         try
         {
-            await host.RestartAsync().ConfigureAwait(false);
+            using (NotificationCenter.BeginIntentionalLocalLifecycle())
+            {
+                await host.RestartAsync().ConfigureAwait(false);
+            }
+
             _context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalGatewayRestarted);
         }
         catch (Exception ex)
         {
-            _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayRestartFailed, ex.Message);
+            await NotificationCenter.ReportLocalGatewayFailed(ex.Message).ConfigureAwait(false);
         }
     }
 
@@ -1210,7 +1351,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             {
                 string message = ModuleViewModelBase.FormatException(ex);
                 _context.Workspace.SetGatewayError(WorkspaceConnectViewModel.LocalProfileId, message);
-                _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayStartFailed, message);
+                await NotificationCenter.ReportLocalGatewayFailed(message).ConfigureAwait(false);
             }
         }
 
@@ -1284,6 +1425,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     private void OnPasswordChanged(bool wasForced)
     {
+        if (_context.ActiveSession is { } session)
+        {
+            NotificationCenter.EnsureStandardTopicsSubscribed(session);
+        }
+
         _ = RefreshHealthAsync();
 
         // Unlock before navigating, on the UI thread, so the lock does not turn the navigation back.
@@ -1369,6 +1515,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 break;
 
             case AcpTopics.AccountState:
+                _ = RefreshHealthAsync();
                 if (ReferenceEquals(CurrentPage, Accounts))
                 {
                     _ = Accounts.RefreshAsync();
@@ -1449,6 +1596,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         _context.Notifications.Changed -= OnNotificationsChanged;
         _activeEventSubscription?.Dispose();
+        NotificationCenter.Dispose();
         await Logs.DisposeAsync().ConfigureAwait(false);
         await _context.Workspace.DisposeAsync().ConfigureAwait(false);
     }

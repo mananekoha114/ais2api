@@ -149,8 +149,20 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) =>
-        ValueTask.CompletedTask;
+    public List<(string Title, string Message)> Notifications { get; } = [];
+    public bool NotificationResult { get; set; } = true;
+    public Exception? NotificationException { get; set; }
+
+    public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    {
+        if (NotificationException is not null)
+        {
+            throw NotificationException;
+        }
+
+        Notifications.Add((title, message));
+        return ValueTask.FromResult(NotificationResult);
+    }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
     {
@@ -188,10 +200,14 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public int RestartCount { get; private set; }
     public int StartOrAttachCount { get; private set; }
     public Exception? StartOrAttachError { get; set; }
+    public Exception? RestartError { get; set; }
     public string? LastSetupBackend { get; private set; } = "unset";
 
     /// <summary>Makes <see cref="StartOrAttachAsync"/> attach to an instance the client did not start.</summary>
     public bool AttachExternal { get; set; }
+
+    /// <summary>When true, <see cref="RunSetupAsync"/> and <see cref="RestartAsync"/> emit <c>Running: false -&gt; true</c> transitions.</summary>
+    public bool SimulateStopAndStartTransitions { get; set; }
 
     public int StopExternalCount { get; private set; }
 
@@ -206,6 +222,12 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default)
     {
         LastSetupBackend = backend;
+        if (SimulateStopAndStartTransitions && CurrentState.Running)
+        {
+            EmitState(new GatewayHostState { Running = false });
+            EmitState(new GatewayHostState { Running = true, OwnedProcessId = 1235 });
+        }
+
         onProgressLine?.Invoke($"setup stage: {backend ?? "auto"}");
         return Task.FromResult(JsonDocument.Parse("{\"ok\":true}").RootElement.Clone());
     }
@@ -245,10 +267,32 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public Task RestartAsync(CancellationToken cancellationToken = default)
     {
         RestartCount++;
+        if (RestartError is not null)
+        {
+            return Task.FromException(RestartError);
+        }
+
+        if (SimulateStopAndStartTransitions && CurrentState.Running)
+        {
+            EmitState(new GatewayHostState { Running = false });
+            EmitState(new GatewayHostState { Running = true, OwnedProcessId = 1236 });
+        }
+
         return Task.CompletedTask;
     }
 
+    public void EmitState(GatewayHostState state)
+    {
+        CurrentState = state;
+        StateChanged?.Invoke(state);
+    }
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal sealed class MutableVisibilitySource(bool isVisible = true) : IClientVisibilitySource
+{
+    public bool IsVisibleInForeground { get; set; } = isVisible;
 }
 
 /// <summary>
@@ -494,7 +538,8 @@ internal static class TestContextFactory
         IDialogService? dialogs = null,
         IUiDispatcher? dispatcher = null,
         IClientSettingsService? settings = null,
-        IWorkspaceStateService? workspaceState = null)
+        IWorkspaceStateService? workspaceState = null,
+        IClientVisibilitySource? visibility = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
@@ -518,6 +563,7 @@ internal static class TestContextFactory
             Dispatcher = dispatcher ?? new SyncUiDispatcher(),
             LocalGatewayHost = isMacOs ? null : host,
             Time = time ?? TimeProvider.System,
+            Visibility = visibility ?? AlwaysVisibleClientVisibility.Instance,
             Settings = settings ?? ClientSettingsService.InMemory(),
             WorkspaceState = workspaceState ?? WorkspaceStateService.InMemory(),
         };

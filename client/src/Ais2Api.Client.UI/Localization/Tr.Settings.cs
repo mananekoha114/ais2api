@@ -44,6 +44,17 @@ public static partial class Tr
     public static string LanguageEnglish => "English";
 
     public static string SystemSection => T("系统", "System");
+    public static string NotificationsSection => T("通知", "Notifications");
+    public static string NotifyQuotaExhausted => T("账号每日额度耗尽", "Account daily quota exhausted");
+    public static string NotifyQuotaExhaustedDescription => T("账号触发每日限额冷却时提醒", "Notify when an account enters daily quota cooldown");
+    public static string NotifyAccountInvalid => T("账号失效或需要重新登录", "Account expired or needs sign-in");
+    public static string NotifyAccountInvalidDescription => T("账号登录过期、认证失败或需同意条款时提醒", "Notify when sign-in expires, authentication fails, or terms acceptance is required");
+    public static string NotifyBackendSwitched => T("浏览器后端自动切换", "Browser backend switched");
+    public static string NotifyBackendSwitchedDescription => T("账号临时切换浏览器后端时提醒", "Notify when an account temporarily switches browser backends");
+    public static string NotifyServiceDown => T("网关停止或连接中断", "Gateway stopped or disconnected");
+    public static string NotifyServiceDownDescription => T("网关意外停止或与客户端断开连接时提醒", "Notify when a gateway stops or disconnects unexpectedly");
+    public static string NotifyLocalGatewayFailed => T("本机网关启动失败", "Local gateway failed to start");
+    public static string NotifyLocalGatewayFailedDescription => T("本机网关启动或重启失败时提醒", "Notify when starting or restarting the local gateway fails");
     public static string LicensesSection => T("开源许可", "Open source licenses");
     public static string AutoStartLocalGateway => T("启动客户端时自动拉起并连接本机网关", "Start and connect the local gateway on launch");
     public static string AutoStartLocalGatewayDescription => T("打开客户端时自动启动这台设备上的网关并通过本机 IPC 连接", "Starts the gateway on this device and connects over local IPC when the client opens");

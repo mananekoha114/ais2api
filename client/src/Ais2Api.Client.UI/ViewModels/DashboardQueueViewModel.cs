@@ -873,15 +873,18 @@ public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
         Context.Dispatcher.Post(() => SetupProgressLines.Clear());
         try
         {
-            await host.InitAsync().ConfigureAwait(false);
-            string? backendArg = string.IsNullOrWhiteSpace(SetupBackend)
-                || string.Equals(SetupBackend, "auto", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : SetupBackend;
-            await host.RunSetupAsync(
-                backendArg,
-                line => Context.Dispatcher.Post(() => SetupProgressLines.Add(GatewayFormatters.StripAnsi(line))))
-                .ConfigureAwait(false);
+            using (Context.BeginIntentionalLocalLifecycle())
+            {
+                await host.InitAsync().ConfigureAwait(false);
+                string? backendArg = string.IsNullOrWhiteSpace(SetupBackend)
+                    || string.Equals(SetupBackend, "auto", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : SetupBackend;
+                await host.RunSetupAsync(
+                    backendArg,
+                    line => Context.Dispatcher.Post(() => SetupProgressLines.Add(GatewayFormatters.StripAnsi(line))))
+                    .ConfigureAwait(false);
+            }
         }
         finally
         {

@@ -370,10 +370,13 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
         });
         try
         {
-            await host.RunSetupAsync(
-                "camoufox",
-                line => Context.Dispatcher.Post(() => MaintenanceLogLines.Add(GatewayFormatters.StripAnsi(line))))
-                .ConfigureAwait(false);
+            using (Context.BeginIntentionalLocalLifecycle())
+            {
+                await host.RunSetupAsync(
+                    "camoufox",
+                    line => Context.Dispatcher.Post(() => MaintenanceLogLines.Add(GatewayFormatters.StripAnsi(line))))
+                    .ConfigureAwait(false);
+            }
         }
         finally
         {
