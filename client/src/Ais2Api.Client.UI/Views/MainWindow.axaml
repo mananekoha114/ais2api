@@ -1,0 +1,12 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="using:Ais2Api.Client.UI.Views"
+        x:Class="Ais2Api.Client.UI.Views.MainWindow"
+        Title="ais2api"
+        Width="1180"
+        Height="760"
+        MinWidth="420"
+        MinHeight="520"
+        WindowStartupLocation="CenterScreen">
+  <v:ShellHostView Name="Host" />
+</Window>

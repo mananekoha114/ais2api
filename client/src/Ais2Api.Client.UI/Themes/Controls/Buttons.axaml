@@ -1,0 +1,137 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:Ais2Api.Client.UI.Controls">
+  <!--
+    Button variants from webui/src/styles/controls.css. The default and accent buttons come from
+    Fluent2Theme (WinUI 3 fills and elevation borders). These styles outrank the theme's control
+    theme, so every variant that changes the template part also restyles each visual state.
+  -->
+
+  <!-- subtle: transparent until hovered, for toolbars and row actions. -->
+  <Style Selector="Button.subtle /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleTertiaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+  </Style>
+  <Style Selector="Button.subtle:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextDisabledBrush}" />
+  </Style>
+
+  <!-- danger: destructive confirmations, the same solid red in both themes. -->
+  <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.CriticalSolidBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentButtonBorderBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.DangerForegroundBrush}" />
+  </Style>
+  <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.DangerHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.DangerForegroundBrush}" />
+  </Style>
+  <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.DangerPressedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.DangerForegroundPressedBrush}" />
+  </Style>
+  <Style Selector="Button.danger:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ButtonBackgroundDisabled}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrushDisabled}" />
+    <Setter Property="Foreground" Value="{DynamicResource ButtonForegroundDisabled}" />
+  </Style>
+
+  <!-- link: inline text command in accent text (WinUI HyperlinkButton), such as "manage accounts". -->
+  <Style Selector="Button.link">
+    <Setter Property="Padding" Value="4,2" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+  </Style>
+  <Style Selector="Button.link /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+  </Style>
+  <Style Selector="Button.link:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+  </Style>
+  <Style Selector="Button.link:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleTertiaryBrush}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+  </Style>
+  <Style Selector="Button.link:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextDisabledBrush}" />
+  </Style>
+
+  <!-- Size and layout modifiers; they combine with any variant. -->
+  <Style Selector="Button.icon">
+    <Setter Property="Width" Value="32" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.lg">
+    <Setter Property="MinHeight" Value="40" />
+    <Setter Property="Padding" Value="16,8" />
+  </Style>
+  <Style Selector="Button.icon.lg">
+    <Setter Property="Width" Value="40" />
+    <Setter Property="Height" Value="40" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="Button.block">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button c|FluentIcon">
+    <Setter Property="Width" Value="16" />
+    <Setter Property="Height" Value="16" />
+  </Style>
+
+  <!-- quick: a full-width command with an icon, a label and a trailing hint (WebUI .btn.quick). -->
+  <Style Selector="Button.quick">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="MinHeight" Value="40" />
+  </Style>
+
+  <!-- list-row: a clickable card row (WebUI .list-item used as a link), such as the More page entries. -->
+  <Style Selector="Button.list-row">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="MinHeight" Value="56" />
+    <Setter Property="Padding" Value="16,12" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+  </Style>
+  <Style Selector="Button.list-row /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+  </Style>
+  <Style Selector="Button.list-row:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.ControlSecondaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="Button.list-row:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Ais.ControlTertiaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+  </Style>
+
+  <!-- Toggle switch: "On" and "Off" follow the app's language (UiStringResources). -->
+  <Style Selector="ToggleSwitch">
+    <Setter Property="OnContent" Value="{DynamicResource Ais.Str.On}" />
+    <Setter Property="OffContent" Value="{DynamicResource Ais.Str.Off}" />
+  </Style>
+</Styles>

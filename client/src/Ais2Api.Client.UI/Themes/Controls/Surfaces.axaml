@@ -1,0 +1,95 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:Ais2Api.Client.UI.Controls">
+  <!--
+    Surfaces from webui/src/styles/controls.css. Unlike the WebUI .card, Border.card carries the
+    usual 16px padding; add "flush" for cards that host edge-to-edge lists.
+  -->
+  <Style Selector="Border.card">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="BackgroundSizing" Value="InnerBorderEdge" />
+    <Setter Property="Padding" Value="16" />
+  </Style>
+  <Style Selector="Border.card.flush">
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="Border.card.secondary">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardSecondaryBrush}" />
+  </Style>
+
+  <!-- One row of a card list (WebUI .list-item). -->
+  <Style Selector="Border.list-item">
+    <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="BackgroundSizing" Value="InnerBorderEdge" />
+    <Setter Property="Padding" Value="16,12" />
+    <Setter Property="MinHeight" Value="56" />
+  </Style>
+
+  <Style Selector="Border.divider">
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Margin" Value="0,8" />
+    <Setter Property="Background" Value="{DynamicResource Ais.DividerBrush}" />
+  </Style>
+  <Style Selector="Border.divider.vertical">
+    <Setter Property="Width" Value="1" />
+    <Setter Property="Height" Value="NaN" />
+    <Setter Property="Margin" Value="8,0" />
+  </Style>
+
+  <!-- Preformatted text: snippets, JSON and log lines (WebUI .code-block). -->
+  <Style Selector="Border.code-block">
+    <Setter Property="Background" Value="{DynamicResource Ais.ControlAltSecondaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+  <Style Selector="Border.code-block :is(TextBlock)">
+    <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="LineHeight" Value="19.5" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
+  <!-- Loading placeholder; pulses instead of the WebUI gradient shimmer. -->
+  <Style Selector="Border.skeleton">
+    <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="MinHeight" Value="12" />
+    <Style.Animations>
+      <Animation Duration="0:0:1.5" IterationCount="Infinite">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="0.45" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+
+  <!--
+    Page column: the root panel inside a page's ScrollViewer, at most 1000px wide and centered like the
+    Windows 11 Settings app, with less padding in the compact and narrow shell layouts. Pages sit
+    straight under the title bar, so the top padding is small.
+  -->
+  <Style Selector=":is(Panel).page">
+    <Setter Property="MaxWidth" Value="{DynamicResource Ais.ContentMaxWidth}" />
+    <Setter Property="Margin" Value="40,12,40,40" />
+  </Style>
+  <Style Selector="c|PageHost.compact :is(Panel).page">
+    <Setter Property="Margin" Value="24,12,24,32" />
+  </Style>
+  <Style Selector="c|PageHost.minimal :is(Panel).page">
+    <Setter Property="Margin" Value="16,16,16,24" />
+  </Style>
+</Styles>

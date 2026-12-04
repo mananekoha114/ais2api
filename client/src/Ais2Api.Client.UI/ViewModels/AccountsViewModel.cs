@@ -5,133 +5,492 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
+/// <summary>Today's usage of one model by an account.</summary>
 public sealed record DailyQuotaRowViewModel(
     string Model,
     string RequestsCell,
     string TokensCell,
-    bool Exhausted);
+    bool Exhausted,
+    bool HasLimits)
+{
+    public string StatusText => Exhausted ? Tr.UsedUp : HasLimits ? Tr.QuotaAvailable : Tr.NoKnownLimit;
+
+    public string UsageText => Tr.RequestsAndTokens(RequestsCell, TokensCell);
+}
+
+/// <summary>One cooldown of an account (WebUI cooldown table row).</summary>
+public sealed record CooldownRowViewModel(
+    string AccountId,
+    string Model,
+    string ModelText,
+    string Reason,
+    int Count,
+    bool Indefinite,
+    bool Ended,
+    string UntilText,
+    string UntilTitle)
+{
+    public string DetailText => Tr.ReasonAndCount(Reason, Count);
+}
+
+/// <summary>A segment of the account status filter with its live count.</summary>
+public sealed partial class AccountFilterOption : ObservableObject
+{
+    private readonly Func<string> _label;
+    private int? _count;
+
+    /// <param name="label">Reads the label in the current language.</param>
+    public AccountFilterOption(string key, Func<string> label)
+    {
+        Key = key;
+        _label = label ?? throw new ArgumentNullException(nameof(label));
+        _text = label();
+    }
+
+    public string Key { get; }
+
+    public string Label => _label();
+
+    [ObservableProperty]
+    private string _text;
+
+    public void SetCount(int count)
+    {
+        _count = count;
+        Text = $"{Label} {count.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>Reads the label again after the language changed.</summary>
+    public void RefreshLabel()
+    {
+        OnPropertyChanged(nameof(Label));
+        if (_count is int count)
+        {
+            SetCount(count);
+        }
+        else
+        {
+            Text = Label;
+        }
+    }
+}
+
+/// <summary>A segment with an icon, such as an import mode.</summary>
+public sealed record SegmentOption(string Label, string Icon);
+
+/// <summary>Another connected gateway that accounts can be synchronized to.</summary>
+public sealed record SyncTargetOption(string Id, string Name);
+
+/// <summary>One account that failed during a batch operation.</summary>
+public sealed record AccountBatchFailure(string AccountId, string DisplayName, string Error);
+
+/// <summary>The sub page the accounts page shows over its list.</summary>
+public enum AccountsSubPage
+{
+    None,
+    Details,
+    Transfer,
+}
 
 public sealed partial class AccountRowViewModel : ObservableObject
 {
-    public AccountRowViewModel(AccountDto dto, bool isPreferred, bool isActiveGeneration)
+    public AccountRowViewModel(AccountsViewModel owner, AccountDto dto, bool isPreferred, bool isActiveGeneration, long nowSeconds)
     {
+        Owner = owner;
         Dto = dto;
         Id = dto.Id;
         DisplayName = GatewayFormatters.AccountLabel(dto, dto.Id);
+        Initial = GatewayFormatters.AccountInitial(DisplayName);
         Email = dto.Email ?? string.Empty;
+        AuthUser = dto.AuthUser ?? string.Empty;
+        Caption = Email.Length > 0 ? Email : Id;
         Disabled = dto.Disabled;
         IsPreferred = isPreferred;
         IsActiveGeneration = isActiveGeneration;
 
-        AccountStateDisplay state = GatewayFormatters.GetAccountState(dto);
+        AccountStateDisplay state = GatewayFormatters.GetAccountState(dto, nowSeconds);
         StateText = state.Text;
         StateTone = state.Tone;
+        StateIcon = state.Icon;
         IsAvailable = state.Available;
 
         TierBadgeDisplay tier = GatewayFormatters.GetTierBadge(dto);
         TierText = tier.Text;
+        TierKnown = tier.Known;
         TierTitle = tier.Title;
 
-        AccountBackendSummary backend = GatewayFormatters.GetAccountBackendSummary(dto);
+        AccountBackendSummary backend = GatewayFormatters.GetAccountBackendSummary(dto, nowSeconds);
         BackendText = backend.Text;
-        BackendTitle = backend.Title;
+        BackendTitle = dto.BackendSwitchedUntil is long until && until > nowSeconds
+            ? Tr.UntilTime(backend.Title, GatewayFormatters.FormatTimestamp(until))
+            : backend.Title;
 
-        if (dto.DailyUsage is not null)
+        if (dto.Fingerprint is AccountFingerprintSummaryDto fingerprint)
         {
-            foreach (DailyUsageDto row in dto.DailyUsage)
+            string seed = fingerprint.Seed.ToString(CultureInfo.InvariantCulture);
+            SeedText = $"#{seed}";
+            FingerprintTitle = Tr.FingerprintSummary(seed, OrHost(fingerprint.Timezone), OrHost(fingerprint.Locale));
+        }
+
+        DailyQuotaSummary quota = GatewayFormatters.GetDailyQuotaSummary(dto);
+        QuotaRatio = quota.Ratio;
+        QuotaText = quota.Text;
+        QuotaTitle = quota.Title.Length > 0 ? quota.Title : Tr.NotUsedThroughServiceToday;
+        ExhaustedCount = quota.ExhaustedCount;
+
+        List<string> exhaustedModels = [];
+        foreach (DailyUsageDto row in dto.DailyUsage ?? [])
+        {
+            string model = GatewayFormatters.ModelId(row.Model);
+            DailyQuotas.Add(new DailyQuotaRowViewModel(
+                model,
+                GatewayFormatters.QuotaRequestsCell(row.Requests, row.RequestLimit),
+                GatewayFormatters.QuotaTokensCell(row.Tokens, row.TokenLimit),
+                row.Exhausted,
+                row.RequestLimit is > 0 || row.TokenLimit is > 0));
+            if (row.Exhausted)
             {
-                DailyQuotas.Add(new DailyQuotaRowViewModel(
-                    GatewayFormatters.ModelId(row.Model),
-                    GatewayFormatters.QuotaRequestsCell(row.Requests, row.RequestLimit),
-                    GatewayFormatters.QuotaTokensCell(row.Tokens, row.TokenLimit),
-                    row.Exhausted));
+                exhaustedModels.Add(model);
             }
         }
+
+        ExhaustedTitle = Tr.QuotaUsedUpFor(exhaustedModels);
+
+        foreach (CooldownDto failure in dto.Failures ?? [])
+        {
+            bool indefinite = GatewayFormatters.IsIndefinite(failure.Until);
+            bool ended = !indefinite && failure.Until <= nowSeconds;
+            Cooldowns.Add(new CooldownRowViewModel(
+                dto.Id,
+                failure.Model,
+                failure.Model == "*" ? Tr.GlobalAllModels : failure.Model,
+                GatewayFormatters.CooldownReason(failure.Kind),
+                failure.Count,
+                indefinite,
+                ended,
+                indefinite ? Tr.ClearManually : ended ? Tr.Ended : GatewayFormatters.FormatRelative(failure.Until, nowSeconds),
+                indefinite ? Tr.PermissionFailuresStay : GatewayFormatters.FormatTimestamp(failure.Until)));
+        }
+
+        CanClearCooldowns = Cooldowns.Count > 0 || dto.BackendSwitchedUntil > nowSeconds;
     }
+
+    /// <summary>The page, for the row menu commands.</summary>
+    public AccountsViewModel Owner { get; }
 
     public AccountDto Dto { get; }
     public string Id { get; }
     public string DisplayName { get; }
+    public string Initial { get; }
     public string Email { get; }
+    public string AuthUser { get; }
+
+    /// <summary>The email, or the ID when the email is unknown.</summary>
+    public string Caption { get; }
+
     public bool Disabled { get; }
     public bool IsPreferred { get; }
     public bool IsActiveGeneration { get; }
     public string StateText { get; }
     public SemanticTone StateTone { get; }
+    public string StateIcon { get; }
     public bool IsAvailable { get; }
     public string TierText { get; }
+    public bool TierKnown { get; }
     public string TierTitle { get; }
     public string BackendText { get; }
     public string BackendTitle { get; }
+    public string SeedText { get; } = "—";
+    public string FingerprintTitle { get; } = string.Empty;
+    public double QuotaRatio { get; }
+    public string QuotaText { get; }
+    public string QuotaTitle { get; }
+    public int ExhaustedCount { get; }
+    public bool HasExhausted => ExhaustedCount > 0;
+    public string ExhaustedText => Tr.ModelsUsedUp(ExhaustedCount);
+    public string ExhaustedTitle { get; }
+    public bool CanClearCooldowns { get; }
 
-    [ObservableProperty]
-    private bool _isSelectedForSync;
-
-    [ObservableProperty]
-    private bool _isQuotaExpanded;
+    public bool CanPrefer => !IsPreferred && !Disabled;
+    public string ToggleDisableText => Disabled ? Tr.EnableAccount : Tr.DisableAccount;
+    public string ToggleDisableIcon => Disabled ? "person_available" : "person_prohibited";
+    public string EmailText => Email.Length > 0 ? Email : "—";
+    public string AuthUserText => AuthUser.Length > 0 ? AuthUser : "—";
 
     public ObservableCollection<DailyQuotaRowViewModel> DailyQuotas { get; } = [];
     public bool HasDailyQuotas => DailyQuotas.Count > 0;
+
+    public ObservableCollection<CooldownRowViewModel> Cooldowns { get; } = [];
+    public bool HasCooldowns => Cooldowns.Count > 0;
+
+    /// <summary>Checked on the backup and sync page to export or sync only some accounts.</summary>
+    [ObservableProperty]
+    private bool _isSelectedForSync;
+
+    partial void OnIsSelectedForSyncChanged(bool value) => Owner.NotifySyncSelectionChanged();
+
+    /// <summary>Checked on the accounts list for batch operations.</summary>
+    [ObservableProperty]
+    private bool _isSelectedForBatch;
+
+    partial void OnIsSelectedForBatchChanged(bool value) => Owner.NotifyBatchSelectionChanged(this);
+
+    private static string OrHost(string? value) => string.IsNullOrEmpty(value) ? Tr.FollowHost : value;
 }
 
 /// <summary>
-/// Module 3: Account pool, Pacific daily quotas, fingerprint/backend controls, Cookie import,
-/// <c>.ais2vault</c> encrypted export/import, and cross-gateway one-click account sync.
+/// Accounts page: the account list with search and status filter; drill-in sub pages for the details
+/// of an account (fingerprint, backend, quotas, cooldowns, maintenance) and for encrypted
+/// <c>.ais2vault</c> backup and sync to other connected gateways; Cookie import in direct or verified
+/// mode as a dialog (<see cref="AccountImportViewModel"/>).
 /// </summary>
-public sealed partial class AccountsViewModel : ModuleViewModelBase
+public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshable
 {
-    private readonly List<AccountRowViewModel> _allAccounts = [];
+    private const int OperationTimeoutMinutes = 10;
+
+    private readonly ObservableCollection<AccountRowViewModel> _allAccounts = [];
+    private FingerprintViewDto? _fingerprint;
+    private QuotaStatusDto? _quotas;
+    private bool _selectionGuard;
+    private bool _batchSelectionGuard;
+    private string? _lastBatchAnchorId;
+    private int _fingerprintRequest;
+    private long? _serverQuotaResetsAt;
 
     public AccountsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Accounts, "账号池")
+        : base(context, NavigationModule.Accounts)
     {
+        FilterOptions = [new("all", static () => Tr.FilterAll), new("available", static () => Tr.FilterAvailable), new("unavailable", static () => Tr.FilterUnavailable)];
+        Import = new AccountImportViewModel(context, GetConnectedSession, RefreshAsync);
         UpdateQuotaCountdown();
     }
 
+    public override string Title => Tr.AccountsTitle;
+
+    /// <summary>The rows that pass the search and the filter.</summary>
     public ObservableCollection<AccountRowViewModel> Accounts { get; } = [];
-    public ObservableCollection<string> SyncTargetGatewayIds { get; } = [];
+
+    /// <summary>Every account, for the backup and sync selection.</summary>
+    public IReadOnlyList<AccountRowViewModel> AllAccounts => _allAccounts;
+
+    /// <summary>Form of the import dialog.</summary>
+    public AccountImportViewModel Import { get; }
+
+    public IReadOnlyList<AccountFilterOption> FilterOptions { get; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelection))]
     private AccountRowViewModel? _selectedAccount;
+
+    public bool HasSelection => SelectedAccount is not null;
 
     [ObservableProperty]
     private string _searchQuery = string.Empty;
 
+    /// <summary>all, available or unavailable; disabled and cooling also work for callers.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedFilterOption))]
     private string _statusFilter = "all";
+
+    public AccountFilterOption? SelectedFilterOption
+    {
+        get => FilterOptions.FirstOrDefault(option => option.Key == StatusFilter);
+        set
+        {
+            if (value is not null)
+            {
+                StatusFilter = value.Key;
+            }
+        }
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEmpty), nameof(ShowNoMatch), nameof(IsLoading))]
+    private bool _hasLoaded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEmpty), nameof(ShowNoMatch), nameof(CanProbeAll))]
+    private bool _hasAnyAccounts;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowNoMatch))]
+    private bool _hasVisibleAccounts;
+
+    [ObservableProperty]
+    private bool _canRotate;
+
+    public bool IsLoading => !HasLoaded;
+    public bool ShowEmpty => HasLoaded && !HasAnyAccounts;
+    public bool ShowNoMatch => HasLoaded && HasAnyAccounts && !HasVisibleAccounts;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanProbeAll))]
+    private bool _isProbingAll;
+
+    public bool CanProbeAll => HasAnyAccounts && !IsProbingAll;
+
+    // ---- Daily quotas ----
 
     [ObservableProperty]
     private string _quotaResetSummary = string.Empty;
 
     [ObservableProperty]
-    private string _importCookieText = string.Empty;
+    private string _quotaSourceText = string.Empty;
 
     [ObservableProperty]
-    private string _importAccountName = string.Empty;
+    [NotifyPropertyChangedFor(nameof(HasQuotaProblem))]
+    private string _quotaProblemText = string.Empty;
+
+    public bool HasQuotaProblem => QuotaProblemText.Length > 0;
 
     [ObservableProperty]
-    private bool _probeOnImport = true;
+    private bool _isRefreshingQuotas;
+
+    // ---- Sub pages ----
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsListVisible), nameof(IsDetailsOpen), nameof(IsTransferOpen), nameof(SubPageTitle))]
+    private AccountsSubPage _subPage;
+
+    public bool IsListVisible => SubPage == AccountsSubPage.None;
+    public bool IsDetailsOpen => SubPage == AccountsSubPage.Details;
+    public bool IsTransferOpen => SubPage == AccountsSubPage.Transfer;
+
+    /// <summary>Last segment of the breadcrumb: the account name, or the backup page.</summary>
+    public string SubPageTitle => SubPage switch
+    {
+        AccountsSubPage.Details => SelectedAccount?.DisplayName ?? string.Empty,
+        AccountsSubPage.Transfer => Tr.EncryptedBackup,
+        _ => string.Empty,
+    };
+
+    public override bool CanGoBack => SubPage != AccountsSubPage.None;
+
+    public override void GoBack() => ShowSubPage(AccountsSubPage.None);
+
+    partial void OnSubPageChanged(AccountsSubPage value) => NotifyCanGoBackChanged();
+
+    // ---- Fingerprint and backend of the selected account ----
+
+    [ObservableProperty]
+    private bool _isFingerprintLoading;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFingerprintError))]
+    private string _fingerprintError = string.Empty;
+
+    public bool HasFingerprintError => FingerprintError.Length > 0;
+
+    [ObservableProperty]
+    private bool _hasFingerprint;
+
+    [ObservableProperty]
+    private string _fingerprintSeedText = "—";
+
+    [ObservableProperty]
+    private string _fingerprintIdentityText = "—";
+
+    [ObservableProperty]
+    private string _fingerprintEffectiveText = "—";
+
+    [ObservableProperty]
+    private string _timezoneWatermark = Tr.FollowHost;
+
+    [ObservableProperty]
+    private string _localeWatermark = Tr.FollowHost;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBackendSwitchNotice))]
+    private string _backendSwitchNotice = string.Empty;
+
+    [ObservableProperty]
+    private string _backendSwitchTitle = string.Empty;
+
+    public bool HasBackendSwitchNotice => BackendSwitchNotice.Length > 0;
+
+    /// <summary>SpiderMonkey is offered only by builds that include it, or when an account already uses it.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedBackendChoice))]
+    private IReadOnlyList<BackendChoice> _backendChoices = BackendChoice.All;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedBackendChoice), nameof(IsFingerprintDirty), nameof(CanSaveFingerprint))]
+    private string _fingerprintBackend = "auto";
+
+    public BackendChoice SelectedBackendChoice
+    {
+        get => BackendChoice.Find(FingerprintBackend);
+        set => FingerprintBackend = value?.Key ?? "auto";
+    }
+
+    /// <summary>IANA zone name; empty follows the gateway host.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFingerprintDirty), nameof(CanSaveFingerprint), nameof(FingerprintValidationText), nameof(HasFingerprintValidationError))]
     private string _fingerprintTimezone = string.Empty;
 
+    /// <summary>BCP 47 tag; empty follows the gateway host.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFingerprintDirty), nameof(CanSaveFingerprint), nameof(FingerprintValidationText), nameof(HasFingerprintValidationError))]
     private string _fingerprintLocale = string.Empty;
 
     [ObservableProperty]
-    private string _fingerprintBackend = "auto";
+    [NotifyPropertyChangedFor(nameof(CanSaveFingerprint))]
+    private bool _isSavingFingerprint;
+
+    public string FingerprintValidationText
+    {
+        get
+        {
+            string timezone = FingerprintTimezone.Trim();
+            if (timezone.Length > 0 && (!TimezonePattern().IsMatch(timezone) || timezone.Contains("//", StringComparison.Ordinal)))
+            {
+                return Tr.EnterIanaTimeZone;
+            }
+
+            string locale = FingerprintLocale.Trim();
+            return locale.Length > 0 && !LocalePattern().IsMatch(locale)
+                ? Tr.EnterLanguageTag
+                : string.Empty;
+        }
+    }
+
+    public bool HasFingerprintValidationError => FingerprintValidationText.Length > 0;
+
+    private bool RegionDirty => _fingerprint is not null &&
+        (FingerprintTimezone.Trim() != (_fingerprint.Timezone ?? string.Empty) ||
+         FingerprintLocale.Trim() != (_fingerprint.Locale ?? string.Empty));
+
+    private bool BackendDirty => _fingerprint is not null &&
+        FingerprintBackend != (string.IsNullOrEmpty(_fingerprint.Backend) ? "auto" : _fingerprint.Backend);
+
+    public bool IsFingerprintDirty => RegionDirty || BackendDirty;
+
+    public bool CanSaveFingerprint => IsFingerprintDirty && !HasFingerprintValidationError && !IsSavingFingerprint;
+
+    // ---- Backup and sync ----
+
+    public ObservableCollection<string> SyncTargetGatewayIds { get; } = [];
+
+    public ObservableCollection<SyncTargetOption> SyncTargets { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanBatchSyncToGateway), nameof(BatchSyncTooltip))]
+    private bool _hasSyncTargets;
 
     [ObservableProperty]
     private string _vaultPassphrase = string.Empty;
@@ -140,35 +499,296 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     private bool _vaultIncludeModels = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedSyncTarget))]
     private string? _selectedSyncTargetGatewayId;
 
-    partial void OnSearchQueryChanged(string value) => ApplyFilter();
-    partial void OnStatusFilterChanged(string value) => ApplyFilter();
-
-    partial void OnSelectedAccountChanged(AccountRowViewModel? value)
+    public SyncTargetOption? SelectedSyncTarget
     {
-        if (value is null)
+        get => SyncTargets.FirstOrDefault(target => target.Id == SelectedSyncTargetGatewayId);
+        set => SelectedSyncTargetGatewayId = value?.Id;
+    }
+
+    public string SyncSelectionText
+    {
+        get
+        {
+            int selected = _allAccounts.Count(static row => row.IsSelectedForSync);
+            return selected == 0
+                ? Tr.SyncAllAccounts(_allAccounts.Count)
+                : Tr.SyncSelectedAccounts(selected);
+        }
+    }
+
+    internal void NotifySyncSelectionChanged() => OnPropertyChanged(nameof(SyncSelectionText));
+
+    // ---- Batch multi-select, progress and failure summary ----
+
+    public int SelectedBatchCount => _allAccounts.Count(static row => row.IsSelectedForBatch);
+
+    public bool HasBatchSelection => SelectedBatchCount > 0;
+
+    public bool ShowBatchBar => HasBatchSelection || IsBatchRunning;
+
+    public string BatchSelectedText => Tr.BatchSelectedCount(SelectedBatchCount);
+
+    public bool CanRunBatchActions => HasBatchSelection && !IsBatchRunning;
+
+    public bool CanBatchSyncToGateway => CanRunBatchActions && HasSyncTargets;
+
+    public string? BatchSyncTooltip => HasSyncTargets ? null : Tr.NoOtherGateways;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowBatchBar), nameof(CanRunBatchActions), nameof(CanBatchSyncToGateway))]
+    private bool _isBatchRunning;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BatchProgressRatio))]
+    private int _batchProgressCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BatchProgressRatio))]
+    private int _batchProgressTotal;
+
+    public double BatchProgressRatio => BatchProgressTotal > 0
+        ? Math.Clamp((double)BatchProgressCount / BatchProgressTotal, 0, 1)
+        : 0;
+
+    [ObservableProperty]
+    private string _batchProgressText = string.Empty;
+
+    public ObservableCollection<AccountBatchFailure> LastBatchFailures { get; } = [];
+
+    [ObservableProperty]
+    private bool _hasBatchFailureSummary;
+
+    [ObservableProperty]
+    private NotificationSeverity _batchFailureSeverity = NotificationSeverity.Warning;
+
+    [ObservableProperty]
+    private string _batchFailureTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _batchFailureDetail = string.Empty;
+
+    internal void NotifyBatchSelectionChanged(AccountRowViewModel row)
+    {
+        if (_batchSelectionGuard)
         {
             return;
         }
 
-        FingerprintTimezone = value.Dto.Fingerprint?.Timezone ?? string.Empty;
-        FingerprintLocale = value.Dto.Fingerprint?.Locale ?? string.Empty;
-        FingerprintBackend = string.IsNullOrEmpty(value.Dto.Backend) ? "auto" : value.Dto.Backend;
+        _lastBatchAnchorId = row.Id;
+        NotifyBatchSelectionStateChanged();
+    }
+
+    private void NotifyBatchSelectionStateChanged()
+    {
+        OnPropertyChanged(nameof(SelectedBatchCount));
+        OnPropertyChanged(nameof(HasBatchSelection));
+        OnPropertyChanged(nameof(ShowBatchBar));
+        OnPropertyChanged(nameof(BatchSelectedText));
+        OnPropertyChanged(nameof(CanRunBatchActions));
+        OnPropertyChanged(nameof(CanBatchSyncToGateway));
+    }
+
+    /// <summary>
+    /// Handles a modified pointer click on a visible account card: Shift extends the selection
+    /// across the currently visible list from the last anchor; Ctrl/Cmd toggles the clicked row.
+    /// </summary>
+    public void HandleRowSelectionClick(AccountRowViewModel row, bool shift, bool toggle)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        if (!shift && !toggle)
+        {
+            return;
+        }
+
+        if (shift && !string.IsNullOrEmpty(_lastBatchAnchorId))
+        {
+            int anchorIndex = -1;
+            int targetIndex = -1;
+            for (int i = 0; i < Accounts.Count; i++)
+            {
+                if (string.Equals(Accounts[i].Id, _lastBatchAnchorId, StringComparison.Ordinal))
+                {
+                    anchorIndex = i;
+                }
+
+                if (ReferenceEquals(Accounts[i], row) || string.Equals(Accounts[i].Id, row.Id, StringComparison.Ordinal))
+                {
+                    targetIndex = i;
+                }
+            }
+
+            if (anchorIndex >= 0 && targetIndex >= 0)
+            {
+                int start = Math.Min(anchorIndex, targetIndex);
+                int end = Math.Max(anchorIndex, targetIndex);
+                _batchSelectionGuard = true;
+                try
+                {
+                    for (int i = start; i <= end; i++)
+                    {
+                        Accounts[i].IsSelectedForBatch = true;
+                    }
+                }
+                finally
+                {
+                    _batchSelectionGuard = false;
+                }
+
+                NotifyBatchSelectionStateChanged();
+                return;
+            }
+        }
+
+        _batchSelectionGuard = true;
+        try
+        {
+            row.IsSelectedForBatch = !row.IsSelectedForBatch;
+            _lastBatchAnchorId = row.Id;
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    [RelayCommand]
+    public void SelectAllVisible()
+    {
+        _batchSelectionGuard = true;
+        try
+        {
+            foreach (AccountRowViewModel row in Accounts)
+            {
+                row.IsSelectedForBatch = true;
+            }
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    [RelayCommand]
+    public void ClearBatchSelection()
+    {
+        _batchSelectionGuard = true;
+        try
+        {
+            foreach (AccountRowViewModel row in _allAccounts)
+            {
+                row.IsSelectedForBatch = false;
+            }
+
+            _lastBatchAnchorId = null;
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    [RelayCommand]
+    public void DismissBatchFailureSummary()
+    {
+        LastBatchFailures.Clear();
+        HasBatchFailureSummary = false;
+        BatchFailureTitle = string.Empty;
+        BatchFailureDetail = string.Empty;
+    }
+
+    private void SetBatchSelection(IReadOnlySet<string> selectedIds)
+    {
+        _batchSelectionGuard = true;
+        try
+        {
+            foreach (AccountRowViewModel row in _allAccounts)
+            {
+                row.IsSelectedForBatch = selectedIds.Contains(row.Id);
+            }
+
+            if (selectedIds.Count == 0)
+            {
+                _lastBatchAnchorId = null;
+            }
+            else if (_lastBatchAnchorId is not null && !selectedIds.Contains(_lastBatchAnchorId))
+            {
+                _lastBatchAnchorId = _allAccounts.FirstOrDefault(static row => row.IsSelectedForBatch)?.Id;
+            }
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    partial void OnSearchQueryChanged(string value) => ApplyFilter();
+
+    partial void OnStatusFilterChanged(string value) => ApplyFilter();
+
+    partial void OnSelectedAccountChanged(AccountRowViewModel? oldValue, AccountRowViewModel? newValue)
+    {
+        OnPropertyChanged(nameof(SubPageTitle));
+        if (_selectionGuard)
+        {
+            return;
+        }
+
+        if (newValue is null)
+        {
+            if (SubPage == AccountsSubPage.Details)
+            {
+                SubPage = AccountsSubPage.None;
+            }
+
+            return;
+        }
+
+        SubPage = AccountsSubPage.Details;
+        if (oldValue?.Id != newValue.Id)
+        {
+            _ = LoadFingerprintAsync(newValue.Id);
+        }
     }
 
     public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
 
+    protected override void OnLanguageChanged()
+    {
+        foreach (AccountFilterOption option in FilterOptions)
+        {
+            option.RefreshLabel();
+        }
+
+        UpdateQuotaCountdown(_serverQuotaResetsAt);
+        UpdateFingerprintTexts();
+        OnPropertyChanged(nameof(SyncSelectionText));
+        OnPropertyChanged(nameof(BatchSelectedText));
+        OnPropertyChanged(nameof(BatchSyncTooltip));
+    }
+
     public void UpdateQuotaCountdown(long? serverResetsAt = null)
     {
+        _serverQuotaResetsAt = serverResetsAt;
         if (serverResetsAt is > 0)
         {
-            QuotaResetSummary = GatewayFormatters.QuotaResetText(serverResetsAt);
+            QuotaResetSummary = GatewayFormatters.QuotaResetText(serverResetsAt, NowSeconds());
             return;
         }
 
-        PacificQuotaResetInfo info = PacificQuotaClock.ComputeResetInfo(DateTimeOffset.UtcNow);
-        QuotaResetSummary = $"太平洋每日额度重置倒计时：{PacificQuotaClock.FormatCountdown(DateTimeOffset.UtcNow)}（当日时长 {info.QuotaDayLength.TotalHours:0} 小时）";
+        DateTimeOffset now = Context.Time.GetUtcNow();
+        PacificQuotaResetInfo info = PacificQuotaClock.ComputeResetInfo(now);
+        QuotaResetSummary = Tr.QuotaResetsAtPacificMidnight(PacificQuotaClock.FormatCountdown(now), info.QuotaDayLength.TotalHours);
     }
 
     [RelayCommand]
@@ -180,200 +800,599 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             return;
         }
 
-        AccountsListResponse list = await session.ListAccountsAsync().ConfigureAwait(false);
-        Context.Dispatcher.Post(() =>
+        await LoadAsync(session).ConfigureAwait(false);
+        if (SubPage == AccountsSubPage.Details)
+        {
+            await ReloadSelectedFingerprintAsync().ConfigureAwait(false);
+        }
+    });
+
+    private async Task LoadAsync(AcpSessionClient session, IReadOnlySet<string>? batchSelectionOverride = null)
+    {
+        Task<AccountsListResponse> list = session.ListAccountsAsync();
+        Task quotas = LoadQuotasAsync(session, refresh: false);
+        await Task.WhenAll(list, quotas).ConfigureAwait(false);
+        AccountsListResponse result = list.Result;
+        Context.Dispatcher.Post(() => ApplyAccounts(result, batchSelectionOverride));
+    }
+
+    private async Task LoadQuotasAsync(AcpSessionClient session, bool refresh)
+    {
+        try
+        {
+            QuotaStatusDto status = refresh
+                ? await session.RefreshQuotasAsync().ConfigureAwait(false)
+                : await session.GetQuotasStatusAsync().ConfigureAwait(false);
+            ApplyQuotas(status, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The table keeps the saved quota data; the expander reports the failure.
+            ApplyQuotas(_quotas, FormatException(ex));
+        }
+    }
+
+    private void ApplyQuotas(QuotaStatusDto? status, string? error)
+    {
+        _quotas = status;
+        QuotaProblemText = GatewayFormatters.QuotaProblem(status, error);
+        QuotaSourceText = GatewayFormatters.QuotaSourceText(status);
+        IsRefreshingQuotas = status?.Refreshing == true;
+    }
+
+    private void ApplyAccounts(AccountsListResponse list, IReadOnlySet<string>? batchSelectionOverride = null)
+    {
+        long now = NowSeconds();
+        HashSet<string> checkedIds = _allAccounts.Where(static row => row.IsSelectedForSync).Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
+        IReadOnlySet<string> batchSelectedIds = batchSelectionOverride
+            ?? _allAccounts.Where(static row => row.IsSelectedForBatch).Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
+        _batchSelectionGuard = true;
+        try
         {
             _allAccounts.Clear();
-            foreach (AccountDto acc in list.Accounts)
+            int available = 0;
+            // An absent list arrives as null (generated JSON metadata ignores initializers of init-only properties).
+            foreach (AccountDto account in list.Accounts ?? [])
             {
-                bool preferred = string.Equals(acc.Id, list.PreferredAccountId, StringComparison.Ordinal);
-                bool activeGen = string.Equals(acc.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal);
-                _allAccounts.Add(new AccountRowViewModel(acc, preferred, activeGen));
+                var row = new AccountRowViewModel(
+                    this,
+                    account,
+                    string.Equals(account.Id, list.PreferredAccountId, StringComparison.Ordinal),
+                    string.Equals(account.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal),
+                    now);
+                row.IsSelectedForSync = checkedIds.Contains(account.Id);
+                row.IsSelectedForBatch = batchSelectedIds.Contains(account.Id);
+                available += row.IsAvailable ? 1 : 0;
+                _allAccounts.Add(row);
             }
 
+            if (_lastBatchAnchorId is not null && !_allAccounts.Any(row => string.Equals(row.Id, _lastBatchAnchorId, StringComparison.Ordinal)))
+            {
+                _lastBatchAnchorId = null;
+            }
+            else if (batchSelectionOverride is not null)
+            {
+                _lastBatchAnchorId = batchSelectedIds.Count == 0
+                    ? null
+                    : _allAccounts.FirstOrDefault(static row => row.IsSelectedForBatch)?.Id;
+            }
+
+            FilterOptions[0].SetCount(_allAccounts.Count);
+            FilterOptions[1].SetCount(available);
+            FilterOptions[2].SetCount(_allAccounts.Count - available);
+            HasAnyAccounts = _allAccounts.Count > 0;
+            CanRotate = available > 0;
             UpdateQuotaCountdown(list.QuotaResetsAt);
             RefreshSyncTargets();
             ApplyFilter();
-        });
-    });
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifySyncSelectionChanged();
+        NotifyBatchSelectionStateChanged();
+        HasLoaded = true;
+    }
 
     public void RefreshSyncTargets()
     {
         string? activeId = Context.Workspace.ActiveGatewayId;
         SyncTargetGatewayIds.Clear();
+        SyncTargets.Clear();
         foreach (GatewayWorkspaceEntry entry in Context.Workspace.GetGateways())
         {
             if (!string.Equals(entry.Profile.Id, activeId, StringComparison.Ordinal) &&
                 entry.ConnectionState == AcpConnectionState.Connected)
             {
                 SyncTargetGatewayIds.Add(entry.Profile.Id);
+                SyncTargets.Add(new SyncTargetOption(entry.Profile.Id, Tr.GatewayName(entry.Profile.Name)));
             }
         }
 
+        HasSyncTargets = SyncTargets.Count > 0;
         if (SelectedSyncTargetGatewayId is null || !SyncTargetGatewayIds.Contains(SelectedSyncTargetGatewayId))
         {
             SelectedSyncTargetGatewayId = SyncTargetGatewayIds.FirstOrDefault();
         }
+
+        OnPropertyChanged(nameof(SelectedSyncTarget));
     }
 
+    /// <summary>
+    /// Rebuilds the visible rows. The details page follows its account to the new row, even when the
+    /// filter now hides it, and closes only when the account is gone.
+    /// </summary>
     private void ApplyFilter()
     {
         string query = SearchQuery.Trim();
-        string? previousId = SelectedAccount?.Id;
-        Accounts.Clear();
+        string? selectedId = SelectedAccount?.Id;
+        AccountRowViewModel? reselected = selectedId is null ? null : _allAccounts.FirstOrDefault(row => row.Id == selectedId);
 
-        foreach (AccountRowViewModel row in _allAccounts)
+        _selectionGuard = true;
+        try
         {
-            if (StatusFilter == "available" && !row.IsAvailable) continue;
-            if (StatusFilter == "disabled" && !row.Disabled) continue;
-            if (StatusFilter == "cooling" && (row.Disabled || row.IsAvailable)) continue;
-
-            if (!string.IsNullOrEmpty(query) &&
-                !row.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
-                !row.Email.Contains(query, StringComparison.OrdinalIgnoreCase) &&
-                !row.Id.Contains(query, StringComparison.OrdinalIgnoreCase) &&
-                !row.TierText.Contains(query, StringComparison.OrdinalIgnoreCase))
+            Accounts.Clear();
+            foreach (AccountRowViewModel row in _allAccounts)
             {
-                continue;
+                if (MatchesFilter(row) && MatchesQuery(row, query))
+                {
+                    Accounts.Add(row);
+                }
             }
 
-            Accounts.Add(row);
+            SelectedAccount = reselected;
+        }
+        finally
+        {
+            _selectionGuard = false;
         }
 
-        SelectedAccount = (previousId is not null
-            ? Accounts.FirstOrDefault(a => string.Equals(a.Id, previousId, StringComparison.Ordinal))
-            : null) ?? Accounts.FirstOrDefault();
+        HasVisibleAccounts = Accounts.Count > 0;
+        if (selectedId is not null && reselected is null && SubPage == AccountsSubPage.Details)
+        {
+            // The account was deleted.
+            SubPage = AccountsSubPage.None;
+        }
+    }
+
+    private bool MatchesFilter(AccountRowViewModel row) => StatusFilter switch
+    {
+        "available" => row.IsAvailable,
+        "unavailable" => !row.IsAvailable,
+        "disabled" => row.Disabled,
+        "cooling" => !row.Disabled && !row.IsAvailable,
+        _ => true,
+    };
+
+    private static bool MatchesQuery(AccountRowViewModel row, string query) =>
+        query.Length == 0 ||
+        row.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        row.Email.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        row.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        row.AuthUser.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        row.TierText.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    // ---- Sub pages and the import dialog ----
+
+    /// <summary>Opens the details sub page of an account.</summary>
+    [RelayCommand]
+    private void OpenDetails(AccountRowViewModel? item)
+    {
+        if (item is not null)
+        {
+            SelectedAccount = item;
+        }
     }
 
     [RelayCommand]
-    public Task SelectActiveAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
+    private void OpenImport()
     {
-        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.SelectAccountAsync(target.Id).ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "已切换优先账号");
+        Import.Reset();
+        _ = ShowImportDialogAsync(Tr.ImportAccounts);
+    }
+
+    /// <summary>Verified import prefilled with the account's index and email, which updates the same account.</summary>
+    [RelayCommand]
+    private void OpenReimport(AccountRowViewModel? item)
+    {
+        AccountRowViewModel? target = item ?? SelectedAccount;
+        Import.Reset(verify: true, authUser: target?.AuthUser ?? string.Empty, email: target?.Email ?? string.Empty);
+        _ = ShowImportDialogAsync(Tr.ReimportCookies);
+    }
+
+    private Task<DialogResult> ShowImportDialogAsync(string title) =>
+        Context.Dialogs.ShowAsync(new DialogRequest(title, string.Empty)
+        {
+            Content = Import,
+            PrimaryText = Tr.Import,
+            IsWide = true,
+        });
+
+    [RelayCommand]
+    private void OpenTransfer() => ShowSubPage(AccountsSubPage.Transfer);
+
+    /// <summary>Shows a sub page, or the list; leaving the details clears the selection.</summary>
+    private void ShowSubPage(AccountsSubPage page)
+    {
+        _selectionGuard = true;
+        try
+        {
+            SelectedAccount = page == AccountsSubPage.Details ? SelectedAccount : null;
+        }
+        finally
+        {
+            _selectionGuard = false;
+        }
+
+        SubPage = page;
+    }
+
+    [RelayCommand]
+    public async Task CopyAccountIdAsync(string? id)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return;
+        }
+
+        await Context.SystemIntegration.CopyTextAsync(id).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.AccountIdCopied);
+    }
+
+    // ---- Page commands ----
+
+    [RelayCommand]
+    public async Task ProbeAllAsync()
+    {
+        AcpSessionClient? session = GetConnectedSession();
+        if (session is null || IsProbingAll)
+        {
+            return;
+        }
+
+        // Probing takes minutes; it runs outside the page's operation lock so the page stays usable.
+        IsProbingAll = true;
+        try
+        {
+            OperationDto operation = await WaitForOperationAsync(session, await session.ProbeAccountsAsync().ConfigureAwait(false))
+                .ConfigureAwait(false);
+            List<ProbeOutcome> outcomes = ReadProbeOutcomes(operation.Result);
+            int failed = outcomes.Count(static outcome => !outcome.Ready);
+            Context.Notifications.Notify(
+                failed > 0 ? NotificationSeverity.Warning : NotificationSeverity.Success,
+                failed > 0 ? Tr.ProbeFinishedWithFailures(failed) : Tr.AllAccountsConfirmed,
+                string.Join("\n", outcomes.Where(static outcome => !outcome.Ready).Select(outcome => Tr.WithDetail(LabelOf(outcome.AccountId), outcome.Text))));
+            await RefreshAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Context.Notifications.Notify(NotificationSeverity.Error, Tr.ProbeFailed, FormatException(ex));
+        }
+        finally
+        {
+            IsProbingAll = false;
+        }
+    }
 
     [RelayCommand]
     public Task RotateNextAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.RotateNextAsync().ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "已轮换到下一个可用账号");
+        AcpSessionClient session = RequireSession();
+        RotationDto rotation = await session.RotateNextAsync().ConfigureAwait(false);
+        await LoadAsync(session).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.PreferredAccountSwitched, LabelOf(rotation.PreferredAccountId));
+    });
 
     [RelayCommand]
-    public Task ClearCooldownsAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
+    public Task RefreshQuotasAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.ClearRotationCooldownsAsync(item?.Id ?? SelectedAccount?.Id).ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "已清除账号冷却");
-
-    [RelayCommand]
-    public Task ToggleDisableAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
-    {
-        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.UpdateAccountAsync(new AccountUpdateRequest { Id = target.Id, Disabled = !target.Disabled })
-            .ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "已更新账号启用状态");
-
-    [RelayCommand]
-    public Task DeleteAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
-    {
-        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
-        bool confirmed = await Context.Dialogs.ConfirmAsync(
-                "删除账号",
-                $"确定要删除账号 {target.DisplayName} 吗？该操作不可撤销。",
-                "删除")
-            .ConfigureAwait(false);
-        if (!confirmed)
-        {
-            return;
-        }
-
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.DeleteAccountAsync(target.Id).ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "账号已删除");
-
-    [RelayCommand]
-    public Task UpdateFingerprintAsync() => RunSafelyAsync(async () =>
-    {
-        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.UpdateAccountFingerprintAsync(new FingerprintUpdateRequest
-        {
-            Id = target.Id,
-            Timezone = FingerprintTimezone.Trim(),
-            Locale = FingerprintLocale.Trim(),
-            Backend = FingerprintBackend,
-        }).ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "指纹与后端设置已更新");
-
-    [RelayCommand]
-    public Task RegenerateFingerprintAsync() => RunSafelyAsync(async () =>
-    {
-        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException("请先选择账号。");
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.RegenerateAccountFingerprintAsync(target.Id).ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "已重新生成浏览器指纹");
+        AcpSessionClient session = RequireSession();
+        IsRefreshingQuotas = true;
+        await LoadQuotasAsync(session, refresh: true).ConfigureAwait(false);
+    });
 
     [RelayCommand]
     public Task SetAllAccountsBackendAsync(string backend) => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        await session.SetAllAccountsBackendAsync(backend).ConfigureAwait(false);
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, $"已将全部账号切换为 {GatewayFormatters.BackendLabel(backend)}");
-
-    [RelayCommand]
-    public Task ImportCookieFromTextAsync() => RunSafelyAsync(async () =>
-    {
-        string raw = ImportCookieText.Trim();
-        if (string.IsNullOrEmpty(raw))
-        {
-            throw new InvalidOperationException("请粘贴 Cookie JSON 或 Netscape 格式内容。");
-        }
-
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        JsonElement input = ParseCookieInputElement(raw);
-        var req = new AccountImportRequest
-        {
-            Input = input,
-            Name = string.IsNullOrWhiteSpace(ImportAccountName) ? null : ImportAccountName.Trim(),
-        };
-
-        if (ProbeOnImport)
-        {
-            await session.ProbeImportAccountAsync(req).ConfigureAwait(false);
-        }
-        else
-        {
-            await session.ImportAccountAsync(req).ConfigureAwait(false);
-        }
-
-        ImportCookieText = string.Empty;
-        ImportAccountName = string.Empty;
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-    }, "Cookie 导入请求已提交");
-
-    [RelayCommand]
-    public Task ImportCookieFromFileAsync() => RunSafelyAsync(async () =>
-    {
-        string? content = await Context.Files.OpenTextFileAsync("选择 Cookie 文件", ["json", "txt"])
+        string label = BackendChoice.Find(backend).Label;
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
+                Tr.UseBackendForAllTitle(label),
+                Tr.UseBackendForAllMessage(label))
+            {
+                PrimaryText = Tr.Switch,
+            })
             .ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(content))
+        if (answer.Button != DialogButton.Primary)
         {
             return;
         }
 
-        ImportCookieText = content;
+        AcpSessionClient session = RequireSession();
+        await session.SetAllAccountsBackendAsync(backend).ConfigureAwait(false);
+        await LoadAsync(session).ConfigureAwait(false);
+        await ReloadSelectedFingerprintAsync().ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.AllAccountsSwitchedTo(label), Tr.TakesEffectNextUseEach);
     });
+
+    // ---- Account commands; a null item means the selected account ----
+
+    [RelayCommand]
+    public Task SelectActiveAccountAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
+    {
+        await session.SelectAccountAsync(target.Id).ConfigureAwait(false);
+        return Tr.PreferredAccountSet(target.DisplayName);
+    });
+
+    [RelayCommand]
+    public Task ToggleDisableAccountAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
+    {
+        await session.UpdateAccountAsync(new AccountUpdateRequest { Id = target.Id, Disabled = !target.Disabled })
+            .ConfigureAwait(false);
+        return target.Disabled ? Tr.AccountEnabled : Tr.AccountDisabled;
+    });
+
+    [RelayCommand]
+    public Task ResetAccountAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
+    {
+        await session.ResetAccountAsync(target.Id).ConfigureAwait(false);
+        return Tr.FailuresReset;
+    });
+
+    [RelayCommand]
+    public Task ClearCooldownsAsync(AccountRowViewModel? item) => RunAccountAsync(item, async (session, target) =>
+    {
+        await session.ClearRotationCooldownsAsync(target.Id).ConfigureAwait(false);
+        return Tr.AllCooldownsCleared;
+    });
+
+    [RelayCommand]
+    public Task ClearCooldownAsync(CooldownRowViewModel? cooldown) => RunSafelyAsync(async () =>
+    {
+        if (cooldown is null)
+        {
+            return;
+        }
+
+        AcpSessionClient session = RequireSession();
+        await session.ClearRotationCooldownsAsync(cooldown.AccountId, cooldown.Model).ConfigureAwait(false);
+        await LoadAsync(session).ConfigureAwait(false);
+        Context.Notifications.Notify(
+            NotificationSeverity.Success,
+            Tr.CooldownCleared(cooldown.Model == "*" ? Tr.GlobalScope : cooldown.Model),
+            string.Empty);
+    });
+
+    [RelayCommand]
+    public Task ProbeAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
+    {
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        AcpSessionClient session = RequireSession();
+        OperationDto operation = await WaitForOperationAsync(session, await session.ProbeAccountsAsync(target.Id).ConfigureAwait(false))
+            .ConfigureAwait(false);
+        List<ProbeOutcome> outcomes = ReadProbeOutcomes(operation.Result);
+        ProbeOutcome? outcome = outcomes.FirstOrDefault(entry => entry.AccountId == target.Id) ?? outcomes.FirstOrDefault();
+        if (outcome is { Ready: true })
+        {
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.IdentityConfirmed, outcome.Email);
+        }
+        else
+        {
+            Context.Notifications.Notify(NotificationSeverity.Warning, Tr.IdentityNotConfirmed, outcome?.Text ?? Tr.NoResultReturned);
+        }
+
+        await LoadAsync(session).ConfigureAwait(false);
+    });
+
+    [RelayCommand]
+    public Task RenameAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
+    {
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(Tr.RenameAccount, Tr.RenameAccountHint)
+            {
+                PrimaryText = Tr.Save,
+                Prompt = new DialogPrompt(Tr.AccountNamePlaceholder, InitialText: target.Dto.Name ?? string.Empty),
+            })
+            .ConfigureAwait(false);
+        if (answer.Button != DialogButton.Primary)
+        {
+            return;
+        }
+
+        AcpSessionClient session = RequireSession();
+        await session.UpdateAccountAsync(new AccountUpdateRequest { Id = target.Id, Name = (answer.InputText ?? string.Empty).Trim() })
+            .ConfigureAwait(false);
+        await LoadAsync(session).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.NameUpdated, string.Empty);
+    });
+
+    [RelayCommand]
+    public Task DeleteAccountAsync(AccountRowViewModel? item) => RunSafelyAsync(async () =>
+    {
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
+                Tr.DeleteAccount,
+                Tr.DeleteAccountMessage(target.DisplayName))
+            {
+                PrimaryText = Tr.Delete,
+                IsDanger = true,
+            })
+            .ConfigureAwait(false);
+        if (answer.Button != DialogButton.Primary)
+        {
+            return;
+        }
+
+        AcpSessionClient session = RequireSession();
+        await session.DeleteAccountAsync(target.Id).ConfigureAwait(false);
+        await LoadAsync(session).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.AccountDeleted, target.DisplayName);
+    });
+
+    private Task RunAccountAsync(AccountRowViewModel? item, Func<AcpSessionClient, AccountRowViewModel, Task<string>> action) =>
+        RunSafelyAsync(async () =>
+        {
+            AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+            AcpSessionClient session = RequireSession();
+            string success = await action(session, target).ConfigureAwait(false);
+            await LoadAsync(session).ConfigureAwait(false);
+            Context.Notifications.Notify(NotificationSeverity.Success, success, string.Empty);
+        });
+
+    // ---- Fingerprint ----
+
+    private async Task LoadFingerprintAsync(string accountId)
+    {
+        int request = Interlocked.Increment(ref _fingerprintRequest);
+        _fingerprint = null;
+        HasFingerprint = false;
+        FingerprintError = string.Empty;
+        AcpSessionClient? session = GetConnectedSession();
+        if (session is null)
+        {
+            return;
+        }
+
+        IsFingerprintLoading = true;
+        try
+        {
+            FingerprintViewDto view = await session.GetAccountFingerprintAsync(accountId).ConfigureAwait(false);
+            if (request == Volatile.Read(ref _fingerprintRequest))
+            {
+                Context.Dispatcher.Post(() => AdoptFingerprint(view));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (request == Volatile.Read(ref _fingerprintRequest))
+            {
+                FingerprintError = FormatException(ex);
+            }
+        }
+        finally
+        {
+            if (request == Volatile.Read(ref _fingerprintRequest))
+            {
+                IsFingerprintLoading = false;
+            }
+        }
+    }
+
+    /// <summary>Texts derived from the loaded fingerprint; again after a language switch.</summary>
+    private void UpdateFingerprintTexts()
+    {
+        if (_fingerprint is not { } view)
+        {
+            return;
+        }
+
+        string backend = string.IsNullOrEmpty(view.Backend) ? "auto" : view.Backend;
+        FingerprintIdentityText = $"{IdentityLabel(view.Identity)} · {PlatformLabel(view.Platform)}";
+        FingerprintEffectiveText = $"{view.EffectiveTimezone} · {view.EffectiveLocale}";
+        TimezoneWatermark = Tr.FollowHostValue(view.HostTimezone);
+        LocaleWatermark = Tr.FollowHostValue(view.HostLocale);
+
+        bool switched = backend == BackendChoice.Auto.Key && view.BackendSwitchedUntil is long until && until > NowSeconds();
+        string effective = GatewayFormatters.BackendLabel(view.EffectiveBackend);
+        BackendSwitchTitle = switched ? Tr.BackendSwitchedTo(effective) : string.Empty;
+        BackendSwitchNotice = switched
+            ? Tr.BackendSwitchNotice(GatewayFormatters.FormatTimestamp(view.BackendSwitchedUntil), effective)
+            : string.Empty;
+    }
+
+    private Task ReloadSelectedFingerprintAsync() =>
+        SelectedAccount is { } selected ? LoadFingerprintAsync(selected.Id) : Task.CompletedTask;
+
+    private void AdoptFingerprint(FingerprintViewDto view)
+    {
+        string backend = string.IsNullOrEmpty(view.Backend) ? "auto" : view.Backend;
+        _fingerprint = view;
+        FingerprintSeedText = view.Seed.ToString(CultureInfo.InvariantCulture);
+        BackendChoices = view.SpidermonkeyAvailable == true || backend == BackendChoice.SpiderMonkey.Key
+            ? BackendChoice.All
+            : [BackendChoice.Auto, BackendChoice.Camoufox];
+        FingerprintBackend = backend;
+        FingerprintTimezone = view.Timezone ?? string.Empty;
+        FingerprintLocale = view.Locale ?? string.Empty;
+        UpdateFingerprintTexts();
+        HasFingerprint = true;
+        OnPropertyChanged(nameof(IsFingerprintDirty));
+        OnPropertyChanged(nameof(CanSaveFingerprint));
+    }
+
+    [RelayCommand]
+    public Task SaveFingerprintAsync() => RunSafelyAsync(async () =>
+    {
+        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        if (!CanSaveFingerprint)
+        {
+            return;
+        }
+
+        bool regionDirty = RegionDirty;
+        bool switching = BackendDirty;
+        AcpSessionClient session = RequireSession();
+        IsSavingFingerprint = true;
+        try
+        {
+            // An empty timezone or locale restores the host default; omitted fields stay unchanged.
+            FingerprintViewDto view = await session.UpdateAccountFingerprintAsync(new FingerprintUpdateRequest
+            {
+                Id = target.Id,
+                Timezone = regionDirty ? FingerprintTimezone.Trim() : null,
+                Locale = regionDirty ? FingerprintLocale.Trim() : null,
+                Backend = switching ? FingerprintBackend : null,
+            }).ConfigureAwait(false);
+            Context.Dispatcher.Post(() => AdoptFingerprint(view));
+            Context.Notifications.Notify(
+                NotificationSeverity.Success,
+                switching ? Tr.FingerprintAndBackendSaved : Tr.RegionSaved,
+                Tr.TakesEffectNextUse);
+            await LoadAsync(session).ConfigureAwait(false);
+        }
+        finally
+        {
+            IsSavingFingerprint = false;
+        }
+    });
+
+    [RelayCommand]
+    public Task RegenerateFingerprintAsync() => RunSafelyAsync(async () =>
+    {
+        AccountRowViewModel target = SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
+                Tr.RegenerateFingerprintTitle,
+                Tr.RegenerateFingerprintMessage)
+            {
+                PrimaryText = Tr.ConfirmRegenerate,
+                IsDanger = true,
+            })
+            .ConfigureAwait(false);
+        if (answer.Button != DialogButton.Primary)
+        {
+            return;
+        }
+
+        AcpSessionClient session = RequireSession();
+        FingerprintViewDto view = await session.RegenerateAccountFingerprintAsync(target.Id).ConfigureAwait(false);
+        Context.Dispatcher.Post(() => AdoptFingerprint(view));
+        await LoadAsync(session).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.FingerprintRegenerated, Tr.FingerprintRegeneratedDetail);
+    });
+
+    private static string PlatformLabel(string? platform) => platform switch
+    {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        null or "" => "—",
+        _ => platform,
+    };
+
+    private static string IdentityLabel(string? identity) => identity == "firefox" ? "Firefox" : "—";
+
+    // ---- Backup and sync ----
 
     /// <summary>
     /// ACP-exclusive: Exports selected (or all) accounts to an encrypted <c>.ais2vault</c> v1 file.
@@ -381,24 +1400,24 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task ExportVaultToFileAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = RequireSession();
         string passphrase = VaultPassphrase;
         if (string.IsNullOrEmpty(passphrase))
         {
             passphrase = await Context.Dialogs.PromptAsync(
-                    "导出加密 .ais2vault",
-                    "请输入至少 8 字节的加密口令（用于 PBKDF2-HMAC-SHA256 + AES-256-GCM 加密）：",
-                    "至少 8 位口令",
+                    Tr.ExportVaultTitle,
+                    Tr.ExportVaultMessage,
+                    Tr.AtLeast8Bytes,
                     isSecret: true)
                 .ConfigureAwait(false) ?? string.Empty;
         }
 
         if (System.Text.Encoding.UTF8.GetByteCount(passphrase) < VaultCrypto.MinPassphraseBytes)
         {
-            throw new InvalidOperationException("加密口令长度至少需要 8 字节。");
+            throw new InvalidOperationException(Tr.PassphraseTooShort);
         }
 
-        List<string> selectedIds = _allAccounts.Where(static a => a.IsSelectedForSync).Select(static a => a.Id).ToList();
+        List<string> selectedIds = SelectedSyncIds();
         (byte[] vaultBytes, VaultExportResponse meta) = await Context.VaultSync.ExportBytesAsync(
                 session,
                 passphrase,
@@ -407,8 +1426,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
             .ConfigureAwait(false);
 
         bool saved = await Context.Files.SaveBytesAsync(
-                "保存 .ais2vault 加密账号包",
-                $"ais2api-accounts-{DateTimeOffset.UtcNow:yyyyMMdd}.ais2vault",
+                Tr.SaveVaultTitle,
+                $"ais2api-accounts-{Context.Time.GetUtcNow():yyyyMMdd}.ais2vault",
                 "ais2vault",
                 vaultBytes)
             .ConfigureAwait(false);
@@ -418,8 +1437,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         {
             Context.Notifications.Notify(
                 NotificationSeverity.Success,
-                "已导出 .ais2vault",
-                $"已加密导出 {meta.AccountsExported} 个账号（{GatewayFormatters.FormatBytes((ulong)vaultBytes.Length)}）。");
+                Tr.VaultExported,
+                Tr.VaultExportedDetail(meta.AccountsExported, GatewayFormatters.FormatBytes((ulong)vaultBytes.Length)));
         }
     });
 
@@ -429,8 +1448,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     [RelayCommand]
     public Task ImportVaultFromFileAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        byte[]? vaultBytes = await Context.Files.OpenBinaryFileAsync("选择 .ais2vault 文件", ["ais2vault"])
+        AcpSessionClient session = RequireSession();
+        byte[]? vaultBytes = await Context.Files.OpenBinaryFileAsync(Tr.ChooseVaultFile, ["ais2vault"])
             .ConfigureAwait(false);
         if (vaultBytes is null || vaultBytes.Length == 0)
         {
@@ -441,9 +1460,9 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         if (string.IsNullOrEmpty(passphrase))
         {
             passphrase = await Context.Dialogs.PromptAsync(
-                    "导入加密 .ais2vault",
-                    "请输入该加密账号包的解密口令：",
-                    "输入口令",
+                    Tr.ImportVaultTitle,
+                    Tr.ImportVaultMessage,
+                    Tr.PassphrasePlaceholder,
                     isSecret: true)
                 .ConfigureAwait(false) ?? string.Empty;
         }
@@ -451,30 +1470,30 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         VaultImportResponse imported = await Context.VaultSync.ImportBytesAsync(session, vaultBytes, passphrase)
             .ConfigureAwait(false);
         VaultPassphrase = string.Empty;
-        await RefreshCoreAsync(session).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Success, "已导入 .ais2vault", $"成功合并 {imported.Imported} 个账号。");
+        await LoadAsync(session).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.VaultImported, Tr.VaultImportedDetail(imported.Imported));
     });
 
     /// <summary>
-    /// ACP-exclusive: One-click in-memory encrypted sync of selected (or all) accounts to another connected gateway.
+    /// ACP-exclusive: In-memory encrypted sync of selected (or all) accounts to another connected gateway.
     /// </summary>
     [RelayCommand]
     public Task SyncAccountsToTargetGatewayAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient source = GetConnectedSession() ?? throw new InvalidOperationException("当前网关未连接。");
+        AcpSessionClient source = RequireSession();
         if (string.IsNullOrWhiteSpace(SelectedSyncTargetGatewayId))
         {
-            throw new InvalidOperationException("请先在工作区连接另一个目标网关实例。");
+            throw new InvalidOperationException(Tr.ConnectAnotherGatewayFirst);
         }
 
         GatewayWorkspaceEntry? targetEntry = Context.Workspace.GetGateway(SelectedSyncTargetGatewayId);
         AcpSessionClient? target = targetEntry?.Session;
         if (target is null || target.State != AcpConnectionState.Connected)
         {
-            throw new InvalidOperationException($"目标网关 '{SelectedSyncTargetGatewayId}' 未处于已连接状态。");
+            throw new InvalidOperationException(Tr.TargetGatewayNotConnected(targetEntry is null ? SelectedSyncTargetGatewayId ?? string.Empty : Tr.GatewayName(targetEntry.Profile.Name)));
         }
 
-        List<string> selectedIds = _allAccounts.Where(static a => a.IsSelectedForSync).Select(static a => a.Id).ToList();
+        List<string> selectedIds = SelectedSyncIds();
         VaultSyncResult result = await Context.VaultSync.SyncBetweenGatewaysAsync(
                 source,
                 target,
@@ -484,46 +1503,472 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
         Context.Notifications.Notify(
             NotificationSeverity.Success,
-            "跨网关直推同步完成",
-            $"已安全加密同步 {result.AccountsImported} 个账号至 {targetEntry!.Profile.Name}（全程零明文落盘）。");
+            Tr.AccountsSynced,
+            Tr.AccountsSyncedDetail(result.AccountsImported, Tr.GatewayName(targetEntry!.Profile.Name)));
     });
 
-    private async Task RefreshCoreAsync(AcpSessionClient session)
+    private List<string> SelectedSyncIds() =>
+        _allAccounts.Where(static row => row.IsSelectedForSync).Select(static row => row.Id).ToList();
+
+    private List<AccountRowViewModel> SelectedBatchRows() =>
+        _allAccounts.Where(static row => row.IsSelectedForBatch).ToList();
+
+    private List<string> SelectedBatchIds() =>
+        _allAccounts.Where(static row => row.IsSelectedForBatch).Select(static row => row.Id).ToList();
+
+    // ---- Batch actions ----
+
+    [RelayCommand]
+    public Task BatchEnableAsync() => RunBatchPerAccountAsync(
+        SelectedBatchRows(),
+        Tr.BatchEnabling,
+        Tr.BatchOpEnable,
+        static (session, row) => session.UpdateAccountAsync(new AccountUpdateRequest { Id = row.Id, Disabled = false }),
+        Tr.BatchEnabledTitle);
+
+    [RelayCommand]
+    public Task BatchDisableAsync() => RunBatchPerAccountAsync(
+        SelectedBatchRows(),
+        Tr.BatchDisabling,
+        Tr.BatchOpDisable,
+        static (session, row) => session.UpdateAccountAsync(new AccountUpdateRequest { Id = row.Id, Disabled = true }),
+        Tr.BatchDisabledTitle);
+
+    [RelayCommand]
+    public Task BatchClearCooldownsAsync() => RunBatchPerAccountAsync(
+        SelectedBatchRows(),
+        Tr.BatchClearingCooldowns,
+        Tr.BatchOpClearCooldowns,
+        static (session, row) => session.ClearRotationCooldownsAsync(row.Id),
+        Tr.BatchCooldownsClearedTitle);
+
+    [RelayCommand]
+    public Task BatchSetBackendAsync(string backend)
     {
-        AccountsListResponse list = await session.ListAccountsAsync().ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(backend))
+        {
+            return Task.CompletedTask;
+        }
+
+        string label = BackendChoice.Find(backend).Label;
+        return RunBatchPerAccountAsync(
+            SelectedBatchRows(),
+            Tr.BatchSettingBackend(label),
+            Tr.BatchOpSetBackend,
+            (session, row) => session.UpdateAccountFingerprintAsync(new FingerprintUpdateRequest { Id = row.Id, Backend = backend }),
+            count => Tr.BatchBackendUpdatedTitle(count, label),
+            Tr.TakesEffectNextUseEach);
+    }
+
+    [RelayCommand]
+    public async Task BatchDeleteAsync()
+    {
+        if (IsBatchRunning)
+        {
+            return;
+        }
+
+        List<AccountRowViewModel> targets = SelectedBatchRows();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
+                Tr.BatchDeleteTitle,
+                Tr.BatchDeleteMessage(targets.Count))
+            {
+                PrimaryText = Tr.Delete,
+                IsDanger = true,
+            })
+            .ConfigureAwait(false);
+        if (answer.Button != DialogButton.Primary)
+        {
+            return;
+        }
+
+        await RunBatchPerAccountAsync(
+                targets,
+                Tr.BatchDeleting,
+                Tr.BatchOpDelete,
+                static (session, row) => session.DeleteAccountAsync(row.Id),
+                Tr.BatchDeletedTitle)
+            .ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    public Task BatchExportVaultAsync() => RunSafelyAsync(async () =>
+    {
+        if (IsBatchRunning)
+        {
+            return;
+        }
+
+        List<string> selectedIds = SelectedBatchIds();
+        if (selectedIds.Count == 0)
+        {
+            return;
+        }
+
+        AcpSessionClient session = RequireSession();
+        string? passphrase = await Context.Dialogs.PromptAsync(
+                Tr.ExportVaultTitle,
+                Tr.ExportVaultMessage,
+                Tr.AtLeast8Bytes,
+                isSecret: true)
+            .ConfigureAwait(false);
+        if (passphrase is null)
+        {
+            return;
+        }
+
+        if (System.Text.Encoding.UTF8.GetByteCount(passphrase) < VaultCrypto.MinPassphraseBytes)
+        {
+            throw new InvalidOperationException(Tr.PassphraseTooShort);
+        }
+
         Context.Dispatcher.Post(() =>
         {
-            _allAccounts.Clear();
-            foreach (AccountDto acc in list.Accounts)
-            {
-                bool preferred = string.Equals(acc.Id, list.PreferredAccountId, StringComparison.Ordinal);
-                bool activeGen = string.Equals(acc.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal);
-                _allAccounts.Add(new AccountRowViewModel(acc, preferred, activeGen));
-            }
+            IsBatchRunning = true;
+            BatchProgressTotal = selectedIds.Count;
+            BatchProgressCount = 0;
+            BatchProgressText = Tr.BatchProgress(Tr.BatchExportingVault, 0, selectedIds.Count);
+        });
+        try
+        {
+            (byte[] vaultBytes, VaultExportResponse meta) = await Context.VaultSync.ExportBytesAsync(
+                    session,
+                    passphrase,
+                    selectedIds,
+                    VaultIncludeModels)
+                .ConfigureAwait(false);
 
-            UpdateQuotaCountdown(list.QuotaResetsAt);
-            RefreshSyncTargets();
-            ApplyFilter();
+            Context.Dispatcher.Post(() =>
+            {
+                BatchProgressCount = selectedIds.Count;
+                BatchProgressText = Tr.BatchProgress(Tr.BatchExportingVault, selectedIds.Count, selectedIds.Count);
+            });
+
+            bool saved = await Context.Files.SaveBytesAsync(
+                    Tr.SaveVaultTitle,
+                    $"ais2api-accounts-{Context.Time.GetUtcNow():yyyyMMdd}.ais2vault",
+                    "ais2vault",
+                    vaultBytes)
+                .ConfigureAwait(false);
+
+            if (saved)
+            {
+                Context.Notifications.Notify(
+                    NotificationSeverity.Success,
+                    Tr.VaultExported,
+                    Tr.VaultExportedDetail(meta.AccountsExported, GatewayFormatters.FormatBytes((ulong)vaultBytes.Length)));
+            }
+        }
+        finally
+        {
+            Context.Dispatcher.Post(() =>
+            {
+                IsBatchRunning = false;
+                BatchProgressCount = 0;
+                BatchProgressTotal = 0;
+                BatchProgressText = string.Empty;
+            });
+        }
+    });
+
+    [RelayCommand]
+    public Task BatchSyncToGatewayAsync(string? targetGatewayId = null) => RunSafelyAsync(async () =>
+    {
+        if (IsBatchRunning)
+        {
+            return;
+        }
+
+        List<string> selectedIds = SelectedBatchIds();
+        if (selectedIds.Count == 0)
+        {
+            return;
+        }
+
+        AcpSessionClient source = RequireSession();
+        RefreshSyncTargets();
+        string? resolvedTargetId = string.IsNullOrWhiteSpace(targetGatewayId)
+            ? SelectedSyncTargetGatewayId
+            : targetGatewayId;
+        if (string.IsNullOrWhiteSpace(resolvedTargetId))
+        {
+            throw new InvalidOperationException(Tr.ConnectAnotherGatewayFirst);
+        }
+
+        GatewayWorkspaceEntry? targetEntry = Context.Workspace.GetGateway(resolvedTargetId);
+        AcpSessionClient? target = targetEntry?.Session;
+        if (target is null || target.State != AcpConnectionState.Connected)
+        {
+            throw new InvalidOperationException(
+                Tr.TargetGatewayNotConnected(targetEntry is null ? resolvedTargetId : Tr.GatewayName(targetEntry.Profile.Name)));
+        }
+
+        string gatewayName = Tr.GatewayName(targetEntry!.Profile.Name);
+        string actionLabel = Tr.BatchSyncingToGateway(gatewayName);
+        Context.Dispatcher.Post(() =>
+        {
+            IsBatchRunning = true;
+            BatchProgressTotal = selectedIds.Count;
+            BatchProgressCount = 0;
+            BatchProgressText = Tr.BatchProgress(actionLabel, 0, selectedIds.Count);
+        });
+        try
+        {
+            VaultSyncResult result = await Context.VaultSync.SyncBetweenGatewaysAsync(
+                    source,
+                    target,
+                    selectedIds,
+                    VaultIncludeModels)
+                .ConfigureAwait(false);
+
+            Context.Dispatcher.Post(() =>
+            {
+                BatchProgressCount = selectedIds.Count;
+                BatchProgressText = Tr.BatchProgress(actionLabel, selectedIds.Count, selectedIds.Count);
+            });
+
+            Context.Notifications.Notify(
+                NotificationSeverity.Success,
+                Tr.AccountsSynced,
+                Tr.AccountsSyncedDetail(result.AccountsImported, gatewayName));
+        }
+        finally
+        {
+            Context.Dispatcher.Post(() =>
+            {
+                IsBatchRunning = false;
+                BatchProgressCount = 0;
+                BatchProgressTotal = 0;
+                BatchProgressText = string.Empty;
+            });
+        }
+    });
+
+    private Task RunBatchPerAccountAsync(
+        IReadOnlyList<AccountRowViewModel> targets,
+        string progressAction,
+        string operationTitle,
+        Func<AcpSessionClient, AccountRowViewModel, Task> perAccountAction,
+        Func<int, string> successTitle,
+        string? successDetail = null)
+    {
+        if (IsBatchRunning || targets.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return RunSafelyAsync(async () =>
+        {
+            AcpSessionClient session = RequireSession();
+            int total = targets.Count;
+            var failures = new List<AccountBatchFailure>();
+            var failedIds = new HashSet<string>(StringComparer.Ordinal);
+
+            Context.Dispatcher.Post(() =>
+            {
+                IsBatchRunning = true;
+                BatchProgressTotal = total;
+                BatchProgressCount = 0;
+                BatchProgressText = Tr.BatchProgress(progressAction, 0, total);
+            });
+
+            try
+            {
+                int completed = 0;
+                foreach (AccountRowViewModel row in targets)
+                {
+                    int before = completed;
+                    Context.Dispatcher.Post(() =>
+                    {
+                        BatchProgressCount = before;
+                        BatchProgressText = Tr.BatchProgress(progressAction, before, total);
+                    });
+
+                    try
+                    {
+                        await perAccountAction(session, row).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        failures.Add(new AccountBatchFailure(row.Id, row.DisplayName, FormatException(ex)));
+                        failedIds.Add(row.Id);
+                    }
+
+                    completed++;
+                    int after = completed;
+                    Context.Dispatcher.Post(() =>
+                    {
+                        BatchProgressCount = after;
+                        BatchProgressText = Tr.BatchProgress(progressAction, after, total);
+                    });
+                }
+
+                try
+                {
+                    await LoadAsync(session, failedIds).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Context.Dispatcher.Post(() => SetBatchSelection(failedIds));
+                    ErrorMessage = FormatException(ex);
+                }
+
+                if (failures.Count == 0)
+                {
+                    Context.Dispatcher.Post(DismissBatchFailureSummary);
+                    Context.Notifications.Notify(
+                        NotificationSeverity.Success,
+                        successTitle(total),
+                        successDetail ?? string.Empty);
+                }
+                else
+                {
+                    int succeeded = total - failures.Count;
+                    NotificationSeverity severity = succeeded > 0
+                        ? NotificationSeverity.Warning
+                        : NotificationSeverity.Error;
+                    string title = succeeded > 0
+                        ? Tr.BatchPartialFailureTitle(operationTitle, succeeded, failures.Count)
+                        : Tr.BatchAllFailedTitle(operationTitle, failures.Count);
+                    string detail = string.Join("\n", failures.Select(static failure => $"{failure.DisplayName}: {failure.Error}"));
+
+                    Context.Dispatcher.Post(() =>
+                    {
+                        LastBatchFailures.Clear();
+                        foreach (AccountBatchFailure failure in failures)
+                        {
+                            LastBatchFailures.Add(failure);
+                        }
+
+                        BatchFailureSeverity = severity;
+                        BatchFailureTitle = title;
+                        BatchFailureDetail = detail;
+                        HasBatchFailureSummary = true;
+                    });
+
+                    Context.Notifications.Notify(severity, title, detail);
+                }
+            }
+            finally
+            {
+                Context.Dispatcher.Post(() =>
+                {
+                    IsBatchRunning = false;
+                    BatchProgressCount = 0;
+                    BatchProgressTotal = 0;
+                    BatchProgressText = string.Empty;
+                });
+            }
         });
     }
 
-    private static JsonElement ParseCookieInputElement(string raw)
+    // ---- Helpers ----
+
+    private AcpSessionClient RequireSession() =>
+        GetConnectedSession() ?? throw new InvalidOperationException(Tr.CurrentlyNotConnected);
+
+    private long NowSeconds() => Context.Time.GetUtcNow().ToUnixTimeSeconds();
+
+    private string LabelOf(string? accountId) =>
+        _allAccounts.FirstOrDefault(row => row.Id == accountId)?.DisplayName ?? GatewayFormatters.AccountLabel(null, accountId);
+
+    /// <summary>Polls a maintenance operation (browser probes) until it is done or failed.</summary>
+    private async Task<OperationDto> WaitForOperationAsync(AcpSessionClient session, OperationDto operation)
     {
-        try
+        DateTimeOffset deadline = Context.Time.GetUtcNow().AddMinutes(OperationTimeoutMinutes);
+        TimeSpan delay = TimeSpan.FromMilliseconds(600);
+        while (operation.Status is not ("done" or "failed"))
         {
-            using JsonDocument doc = JsonDocument.Parse(raw);
-            return doc.RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            using var ms = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(ms))
+            if (Context.Time.GetUtcNow() > deadline)
             {
-                writer.WriteStringValue(raw);
+                throw new TimeoutException(Tr.OperationTimedOut);
             }
 
-            using JsonDocument strDoc = JsonDocument.Parse(ms.ToArray());
-            return strDoc.RootElement.Clone();
+            await Task.Delay(delay, Context.Time).ConfigureAwait(false);
+            delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 1.4, 2500));
+            operation = await session.GetOperationAsync(operation.OperationId).ConfigureAwait(false);
         }
+
+        if (operation.Status == "failed")
+        {
+            throw new InvalidOperationException(
+                string.IsNullOrEmpty(operation.Error?.Message) ? Tr.OperationFailed : operation.Error.Message);
+        }
+
+        return operation;
     }
+
+    private sealed record ProbeOutcome(string AccountId, bool Ready, string Text, string Email);
+
+    /// <summary>Reads the <c>accounts</c> list of a probe result (WebUI probeText).</summary>
+    private static List<ProbeOutcome> ReadProbeOutcomes(JsonElement? result)
+    {
+        var outcomes = new List<ProbeOutcome>();
+        if (result is not { ValueKind: JsonValueKind.Object } root ||
+            !root.TryGetProperty("accounts", out JsonElement accounts) ||
+            accounts.ValueKind != JsonValueKind.Array)
+        {
+            return outcomes;
+        }
+
+        foreach (JsonElement entry in accounts.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            string status = ReadString(entry, "status");
+            string email = ReadString(entry, "email");
+            outcomes.Add(new ProbeOutcome(ReadString(entry, "account_id"), status == "ready", DescribeProbe(entry, status, email), email));
+        }
+
+        return outcomes;
+    }
+
+    private static string DescribeProbe(JsonElement entry, string status, string email)
+    {
+        if (entry.TryGetProperty("error", out JsonElement error) && error.ValueKind == JsonValueKind.Object)
+        {
+            string message = ReadString(error, "message");
+            string code = ReadString(error, "code");
+            return message.Length > 0 ? message : code.Length > 0 ? code : Tr.ProbeFailed;
+        }
+
+        if (ReadTrue(entry, "login"))
+        {
+            return Tr.SignInNeeded;
+        }
+
+        if (ReadTrue(entry, "regionBlocked"))
+        {
+            return Tr.RegionBlocked;
+        }
+
+        if (ReadTrue(entry, "identityAmbiguous"))
+        {
+            return Tr.IdentityAmbiguous;
+        }
+
+        return status == "ready" ? Tr.ConfirmedAs(email) : Tr.IdentityUnconfirmed;
+    }
+
+    private static string ReadString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+
+    private static bool ReadTrue(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.True;
+
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9/_+-]{0,63}$")]
+    private static partial Regex TimezonePattern();
+
+    [GeneratedRegex(@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
+    private static partial Regex LocalePattern();
 }

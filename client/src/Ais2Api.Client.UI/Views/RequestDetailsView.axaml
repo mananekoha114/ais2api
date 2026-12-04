@@ -1,0 +1,104 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:fmt="using:Ais2Api.Client.Core.Formatting"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.RequestDetailsView"
+             x:DataType="vm:RequestDetailsViewModel">
+  <!-- One request, read only: status, model and cost, the overview, each run and the generation settings. -->
+  <UserControl.Styles>
+    <Style Selector="Grid.field">
+      <Setter Property="Margin" Value="0,3" />
+    </Style>
+    <Style Selector="Grid.field > TextBlock.label">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+      <Setter Property="Margin" Value="0,0,16,0" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel Spacing="12">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <StackPanel Spacing="6">
+        <c:StatusBadge HorizontalAlignment="Left"
+                       Appearance="Subtle"
+                       Tone="{Binding StatusTone}"
+                       Icon="{Binding StatusIcon}"
+                       Text="{Binding StatusText}" />
+        <SelectableTextBlock Classes="mono body-strong" TextWrapping="Wrap" Text="{Binding Model}" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
+        <TextBlock Classes="subtitle tabular" HorizontalAlignment="Right" Text="{Binding AmountText}" />
+        <TextBlock Classes="caption secondary" HorizontalAlignment="Right" TextAlignment="Right" MaxWidth="220" TextWrapping="Wrap" Text="{Binding CoverageText}" />
+      </StackPanel>
+    </Grid>
+
+    <Border Classes="card" Padding="16,10">
+      <ItemsControl ItemsSource="{Binding Fields}" Grid.IsSharedSizeScope="True">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:DetailFieldViewModel">
+            <Grid Classes="field">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" SharedSizeGroup="FieldLabel" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Classes="label" Text="{Binding Label}" />
+              <SelectableTextBlock Grid.Column="1" Classes="tabular" TextWrapping="Wrap" Text="{Binding Value}" />
+            </Grid>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Border>
+
+    <StackPanel Spacing="4" IsVisible="{Binding HasAttempts}">
+      <TextBlock Classes="body-strong" Text="{x:Static l:Tr.RunsSection}" />
+      <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding AttemptsSummary}" />
+      <ItemsControl Margin="0,4,0,0" ItemsSource="{Binding Attempts}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="4" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:AttemptDetailRowViewModel">
+            <Border Classes="card" Padding="16,10">
+              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12">
+                <TextBlock Text="{Binding Label}" />
+                <TextBlock Grid.Column="1" Classes="tabular" HorizontalAlignment="Right" Text="{Binding CostText}" />
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Description}" />
+                <TextBlock Grid.Row="2"
+                           Grid.ColumnSpan="2"
+                           Classes="caption critical"
+                           Margin="0,2,0,0"
+                           TextWrapping="Wrap"
+                           Text="{Binding ErrorText}"
+                           IsVisible="{Binding HasError}" />
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+
+    <StackPanel Spacing="4">
+      <TextBlock Classes="body-strong" Text="{x:Static l:Tr.SettingsSection}" />
+      <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.NoSettingsRecorded}" IsVisible="{Binding !HasSettings}" />
+      <Border Classes="card" Padding="16,10" IsVisible="{Binding HasSettings}">
+        <ItemsControl ItemsSource="{Binding Settings}" Grid.IsSharedSizeScope="True">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="fmt:SettingDisplayItem">
+              <Grid Classes="field" ToolTip.Tip="{Binding Key}">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" SharedSizeGroup="SettingLabel" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Classes="label" Text="{Binding Label}" />
+                <SelectableTextBlock Grid.Column="1" Classes="mono" TextWrapping="Wrap" Text="{Binding Value}" />
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Border>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

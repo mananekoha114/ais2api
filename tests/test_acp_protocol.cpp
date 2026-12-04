@@ -858,6 +858,17 @@ TEST_CASE("ACP v2 queue cancel isolation, events, logs.tail, vault streaming, an
                                            {"limit", 25}});
     CHECK(usage_reqs.at("ok") == true);
     CHECK(usage_reqs.at("data").as_object().contains("records"));
+    auto usage_series = ipc.rpc(521, "domain.usage.timeseries",
+                                json::object{{"from_ms", 1},
+                                             {"to_ms", 86'400'000LL},
+                                             {"bucket_seconds", 1800}});
+    REQUIRE(usage_series.at("ok") == true);
+    CHECK(usage_series.at("data").as_object().at("bucket_seconds") == 1800);
+    CHECK(usage_series.at("data").as_object().at("buckets").as_array().empty());
+    auto usage_series_bad = ipc.rpc(523, "domain.usage.timeseries",
+                                    json::object{{"from_ms", 1}, {"to_ms", 86'400'000LL}, {"cursor", 10}});
+    CHECK(usage_series_bad.at("ok") == false);
+    CHECK(usage_series_bad.at("error").as_object().at("code") == "invalid_request_query");
 
     // Sanitized runtime summary in domain.diagnostics.summary (no filesystem paths)
     auto diag_sum = ipc.rpc(519, "domain.diagnostics.summary");

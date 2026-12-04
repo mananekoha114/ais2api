@@ -5,12 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Text.Json.Serialization;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Workspace;
 
 namespace Ais2Api.Client.Core.Serialization;
 
 /// <summary>
-/// 100% reflection-free System.Text.Json source generation context for client workspace persistence.
+/// 100% reflection-free System.Text.Json source generation context for client workspace and settings persistence.
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
@@ -19,6 +20,8 @@ namespace Ais2Api.Client.Core.Serialization;
     WriteIndented = true)]
 [JsonSerializable(typeof(GatewayProfile))]
 [JsonSerializable(typeof(WorkspaceProfilesDocument))]
+[JsonSerializable(typeof(WorkspaceDocument))]
+[JsonSerializable(typeof(ClientSettings))]
 public partial class ClientCoreJsonContext : JsonSerializerContext
 {
 }

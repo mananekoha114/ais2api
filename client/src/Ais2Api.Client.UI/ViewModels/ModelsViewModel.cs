@@ -9,6 +9,7 @@ using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -22,7 +23,10 @@ public sealed record ModelRowViewModel(
     string Source,
     string InputLimitText,
     string OutputLimitText,
-    string MethodsText);
+    string MethodsText)
+{
+    public string LimitsText => Tr.ModelLimits(InputLimitText, OutputLimitText);
+}
 
 public sealed record ModelAliasRowViewModel(string Alias, string Target);
 
@@ -30,17 +34,44 @@ public sealed record ModelAliasRowViewModel(string Alias, string Target);
 /// Module 4: Model catalog, alias mappings, stripped ID copy, and zero-polling
 /// real-time model discovery via <c>operation.progress</c> push events.
 /// </summary>
-public sealed partial class ModelsViewModel : ModuleViewModelBase
+public sealed partial class ModelsViewModel : ModuleViewModelBase, IRefreshable
 {
     private readonly List<ModelRowViewModel> _allModels = [];
+    private ModelCatalogDto? _catalog;
 
     public ModelsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Models, "模型目录")
+        : base(context, NavigationModule.Models)
     {
+    }
+
+    public override string Title => Tr.ModelsTitle;
+
+    protected override void OnLanguageChanged()
+    {
+        if (_catalog is not null)
+        {
+            CatalogSourceText = Tr.CatalogSource(_catalog.Source, _allModels.Count, GatewayFormatters.FormatTimestamp(_catalog.SavedAt));
+        }
     }
 
     public ObservableCollection<ModelRowViewModel> Models { get; } = [];
     public ObservableCollection<ModelAliasRowViewModel> Aliases { get; } = [];
+
+    /// <summary>Whether the catalog has any model, before the search filter.</summary>
+    public bool HasModels => _allModels.Count > 0;
+
+    /// <summary>Whether the search hides every model.</summary>
+    public bool HasNoMatch => HasModels && Models.Count == 0;
+
+    public string ModelsSectionText => Tr.ModelsSection(Models.Count);
+
+    public bool HasAliases => Aliases.Count > 0;
+
+    public string AliasesDescription => Tr.AliasesDescription(Aliases.Count);
+
+    /// <summary>Severity of the discovery InfoBar: informational while running, then success or error.</summary>
+    [ObservableProperty]
+    private NotificationSeverity _discoverySeverity = NotificationSeverity.Info;
 
     [ObservableProperty]
     private string _searchQuery = string.Empty;
@@ -49,13 +80,23 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
     private string _catalogSourceText = "—";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDiscoveryClosable))]
     private bool _isDiscovering;
 
     [ObservableProperty]
     private string _activeDiscoveryOperationId = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDiscoveryStatus))]
     private string _discoveryStatusText = string.Empty;
+
+    public bool HasDiscoveryStatus => DiscoveryStatusText.Length > 0;
+
+    /// <summary>The finished discovery's InfoBar can be closed; the running one cannot.</summary>
+    public bool IsDiscoveryClosable => !IsDiscovering;
+
+    [RelayCommand]
+    private void DismissDiscoveryStatus() => DiscoveryStatusText = string.Empty;
 
     partial void OnSearchQueryChanged(string value) => ApplyFilter();
 
@@ -92,13 +133,17 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
                     Aliases.Add(new ModelAliasRowViewModel(alias, target));
                 }
             }
+
+            OnPropertyChanged(nameof(HasAliases));
+            OnPropertyChanged(nameof(AliasesDescription));
         });
     });
 
     private void ApplyCatalog(ModelCatalogDto catalog)
     {
+        _catalog = catalog;
         _allModels.Clear();
-        foreach (ModelDto m in catalog.Models)
+        foreach (ModelDto m in catalog.Models ?? [])
         {
             string rawName = m.Name ?? string.Empty;
             string id = GatewayFormatters.ModelId(rawName);
@@ -112,7 +157,7 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
                 m.SupportedGenerationMethods is { Count: > 0 } ? string.Join(", ", m.SupportedGenerationMethods) : "—"));
         }
 
-        CatalogSourceText = $"来源：{catalog.Source} · 共 {GatewayFormatters.FormatNumber(_allModels.Count)} 个模型 · 更新于 {GatewayFormatters.FormatTimestamp(catalog.SavedAt)}";
+        CatalogSourceText = Tr.CatalogSource(catalog.Source, _allModels.Count, GatewayFormatters.FormatTimestamp(catalog.SavedAt));
         ApplyFilter();
     }
 
@@ -131,6 +176,10 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
 
             Models.Add(item);
         }
+
+        OnPropertyChanged(nameof(HasModels));
+        OnPropertyChanged(nameof(HasNoMatch));
+        OnPropertyChanged(nameof(ModelsSectionText));
     }
 
     [RelayCommand]
@@ -142,19 +191,20 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
         }
 
         await Context.SystemIntegration.CopyTextAsync(modelId).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Info, "已复制模型 ID", modelId);
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.ModelIdCopied, modelId);
     }
 
     [RelayCommand]
     public Task DiscoverModelsAsync() => RunSafelyAsync(async () =>
     {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         OperationDto op = await session.DiscoverModelsAsync().ConfigureAwait(false);
         ActiveDiscoveryOperationId = op.OperationId;
         IsDiscovering = op.Status == "queued";
+        DiscoverySeverity = op.Status == "failed" ? NotificationSeverity.Error : NotificationSeverity.Info;
         DiscoveryStatusText = op.Status == "queued"
-            ? $"实时发现已启动（任务 {op.OperationId}，等待 ACP 事件推送…）"
-            : $"任务状态：{op.Status}";
+            ? Tr.DiscoveryStarted(op.OperationId)
+            : Tr.DiscoveryOperationStatus(op.Status);
 
         if (op.Status == "done")
         {
@@ -193,20 +243,22 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase
             if (status == "done")
             {
                 IsDiscovering = false;
-                DiscoveryStatusText = "实时模型发现已完成，正在刷新目录…";
+                DiscoverySeverity = NotificationSeverity.Success;
+                DiscoveryStatusText = Tr.DiscoveryDone;
                 ActiveDiscoveryOperationId = string.Empty;
                 _ = RefreshAsync();
             }
             else if (status == "failed")
             {
                 IsDiscovering = false;
-                string err = data.TryGetProperty("error", out JsonElement errEl) ? errEl.GetRawText() : "发现失败";
-                DiscoveryStatusText = $"模型发现失败：{err}";
+                DiscoverySeverity = NotificationSeverity.Error;
+                string err = data.TryGetProperty("error", out JsonElement errEl) ? errEl.GetRawText() : Tr.DiscoveryFailedFallback;
+                DiscoveryStatusText = Tr.DiscoveryFailed(err);
                 ActiveDiscoveryOperationId = string.Empty;
             }
             else if (!string.IsNullOrEmpty(status))
             {
-                DiscoveryStatusText = $"发现进度：{status}";
+                DiscoveryStatusText = Tr.DiscoveryProgress(status);
             }
         });
     }

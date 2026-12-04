@@ -1,185 +1,850 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
              xmlns:svc="using:Ais2Api.Client.UI.Services"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             xmlns:chrome="using:Avalonia.Controls.Chrome"
              x:Class="Ais2Api.Client.UI.Views.MainShellView"
-             x:DataType="vm:MainShellViewModel">
-  <Grid>
-  <Border Padding="{Binding EffectiveShellPadding}">
-  <Grid RowDefinitions="Auto,*">
-    <!-- Top non-blocking notification banner -->
-    <Border Grid.Row="0"
-            IsVisible="{Binding HasNotification}"
-            Padding="12,8"
-            BorderThickness="0,0,0,1"
-            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-      <DockPanel LastChildFill="True">
-        <Button DockPanel.Dock="Right"
-                Content="关闭"
-                Command="{Binding DismissNotificationCommand}" />
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <TextBlock Text="{Binding NotificationTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding NotificationDetail}" Opacity="0.85" TextWrapping="Wrap" />
+             x:DataType="vm:MainShellViewModel"
+             Background="{DynamicResource Ais.SolidBaseBrush}">
+  <!--
+    Shell after the Windows 11 Settings app: a 48px title bar laid out like the WinUI 3 TitleBar (back,
+    pane toggle, icon, title), the pane (280px expanded, 48px rail, or none) headed by the gateway card,
+    pages straight on the window backdrop, bottom tabs in the narrow layout, the InfoBar stack and the
+    ContentDialog overlay.
+  -->
+  <UserControl.Resources>
+    <!-- Gateway flyout, opened from the pane's gateway card or the narrow title bar. -->
+    <DataTemplate x:Key="GatewayFlyoutTemplate" x:DataType="vm:MainShellViewModel">
+      <StackPanel Width="300" Spacing="12">
+        <StackPanel Spacing="2">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <c:StatusDot Tone="{Binding HealthTone}" />
+            <TextBlock Classes="body-strong" Text="{Binding HealthText}" />
+          </StackPanel>
+          <TextBlock Classes="caption secondary truncate" Text="{Binding ActiveGatewayName}" />
+          <TextBlock Classes="caption tertiary" Text="{Binding ActiveGatewayKindText}" IsVisible="{Binding HasActiveGateway}" />
         </StackPanel>
-      </DockPanel>
-    </Border>
-
-    <!-- Desktop wide layout (>= 720px): SplitView with left nav & local service bar -->
-    <SplitView Grid.Row="1"
-               IsVisible="{Binding IsDesktopMode}"
-               IsPaneOpen="True"
-               DisplayMode="Inline"
-               OpenPaneLength="236">
-      <SplitView.Pane>
-        <DockPanel Margin="10" LastChildFill="True">
-          <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-            <TextBlock Text="ais2api 工作区" FontWeight="SemiBold" FontSize="15" />
-            <ComboBox ItemsSource="{Binding GatewayItems}"
-                      SelectedItem="{Binding SelectedGateway}"
-                      HorizontalAlignment="Stretch">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
-                  <TextBlock Text="{Binding DisplayLabel}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-          </StackPanel>
-
-          <Border DockPanel.Dock="Bottom"
-                  IsVisible="{Binding SupportsLocalGatewayHost}"
-                  Padding="8"
-                  Margin="0,10,0,0"
-                  BorderThickness="1"
-                  CornerRadius="4"
-                  BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-            <StackPanel Spacing="6">
-              <TextBlock Text="{Binding LocalServiceStatusText}" FontSize="12" TextWrapping="Wrap" />
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <Button Content="启动" Command="{Binding StartLocalServiceCommand}" />
-                <Button Content="停止" Command="{Binding StopLocalServiceCommand}" />
-                <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" />
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
+          <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.Version}" />
+          <SelectableTextBlock Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayVersionText}" />
+          <TextBlock Grid.Row="1" Classes="caption secondary" Text="{x:Static l:Tr.Uptime}" />
+          <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption tabular" Text="{Binding GatewayUptimeText}" />
+          <TextBlock Grid.Row="2" Classes="caption secondary" Text="{x:Static l:Tr.Address}" />
+          <SelectableTextBlock Grid.Row="2" Grid.Column="1" Classes="caption" TextWrapping="Wrap" Text="{Binding GatewayAddressText}" />
+        </Grid>
+        <TextBlock Classes="caption critical" TextWrapping="Wrap" Text="{Binding GatewayErrorText}" IsVisible="{Binding HasGatewayError}" />
+        <StackPanel Spacing="8" IsVisible="{Binding SupportsLocalGatewayHost}">
+          <Border Classes="divider" Margin="0" />
+          <TextBlock Classes="caption secondary" Text="{Binding LocalServiceStatusText}" TextWrapping="Wrap" />
+          <WrapPanel ItemSpacing="8" LineSpacing="8">
+            <Button Command="{Binding StartLocalServiceCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="play" />
+                <TextBlock Text="{x:Static l:Tr.Start}" />
               </StackPanel>
-            </StackPanel>
-          </Border>
-
-          <ListBox ItemsSource="{Binding NavigationItems}"
-                   SelectedItem="{Binding SelectedNavItem}"
-                   IsEnabled="{Binding !IsPasswordChangeLocked}">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:NavigationItemViewModel">
-                <TextBlock Text="{Binding Label}" Padding="4,2" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
-      </SplitView.Pane>
-
-      <ContentControl Content="{Binding CurrentPage}" Margin="16" />
-    </SplitView>
-
-    <!-- Narrow / mobile layout (< 720px): top gateway selector + content + bottom navigation -->
-    <DockPanel Grid.Row="1" IsVisible="{Binding IsNarrowMode}" LastChildFill="True">
-      <Border DockPanel.Dock="Top"
-              Padding="10,8"
-              BorderThickness="0,0,0,1"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <DockPanel LastChildFill="True">
-          <Button DockPanel.Dock="Right"
-                  Content="工作区"
-                  Command="{Binding NavigateToCommand}"
-                  CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}"
-                  Margin="8,0,0,0" />
-          <ComboBox ItemsSource="{Binding GatewayItems}"
-                    SelectedItem="{Binding SelectedGateway}"
-                    HorizontalAlignment="Stretch">
-            <ComboBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
-                <TextBlock Text="{Binding DisplayLabel}" />
-              </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
-        </DockPanel>
-      </Border>
-
-      <Border DockPanel.Dock="Top"
-              IsVisible="{Binding SupportsLocalGatewayHost}"
-              Padding="10,6"
-              BorderThickness="0,0,0,1"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <DockPanel LastChildFill="True">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" Margin="8,0,0,0">
-            <Button Content="启动" Command="{Binding StartLocalServiceCommand}" Padding="8,4" />
-            <Button Content="停止" Command="{Binding StopLocalServiceCommand}" Padding="8,4" />
-            <Button Content="重启" Command="{Binding RestartLocalServiceCommand}" Padding="8,4" />
-          </StackPanel>
-          <TextBlock Text="{Binding LocalServiceStatusText}"
-                     FontSize="12"
-                     VerticalAlignment="Center"
-                     TextTrimming="CharacterEllipsis" />
-        </DockPanel>
-      </Border>
-
-      <Border DockPanel.Dock="Bottom"
-              Padding="6"
-              BorderThickness="0,1,0,0"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-          <ItemsControl ItemsSource="{Binding NavigationItems}"
-                        IsEnabled="{Binding !IsPasswordChangeLocked}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="4" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
+            </Button>
+            <Button Command="{Binding StopLocalServiceCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="stop" />
+                <TextBlock Text="{x:Static l:Tr.Stop}" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding RestartLocalServiceCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:FluentIcon Icon="arrow_clockwise" />
+                <TextBlock Text="{x:Static l:Tr.Restart}" />
+              </StackPanel>
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+        <StackPanel Spacing="2">
+          <Border Classes="divider" Margin="0,0,0,6" />
+          <TextBlock Margin="12,0,12,6" Classes="caption secondary" Text="{x:Static l:Tr.SwitchGateway}" />
+          <TextBlock Margin="12,0,12,8"
+                     Classes="caption tertiary"
+                     TextWrapping="Wrap"
+                     Text="{x:Static l:Tr.NoGatewaysYet}"
+                     IsVisible="{Binding !GatewayItems.Count}" />
+          <ItemsControl ItemsSource="{Binding GatewayItems}">
             <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:NavigationItemViewModel">
-                <Button Content="{Binding Label}"
-                        Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
-                        CommandParameter="{Binding Module}" />
+              <DataTemplate x:DataType="vm:GatewaySwitcherItemViewModel">
+                <Button Classes="subtle menu-row"
+                        Command="{Binding $parent[ItemsControl].((vm:MainShellViewModel)DataContext).SelectGatewayCommand}"
+                        CommandParameter="{Binding}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <c:StatusDot Tone="{Binding Tone}" />
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Classes="truncate" Text="{Binding Name}" />
+                      <TextBlock Classes="caption secondary" Text="{Binding StateText}" />
+                    </StackPanel>
+                    <c:FluentIcon Grid.Column="2" Icon="checkmark" IsVisible="{Binding IsActive}" />
+                  </Grid>
+                </Button>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-        </ScrollViewer>
-      </Border>
-
-      <ContentControl Content="{Binding CurrentPage}" Margin="12" />
-    </DockPanel>
-  </Grid>
-  </Border>
-
-  <!-- Top-most reflection-free in-shell modal dialog overlay (used under ISingleViewApplicationLifetime) -->
-  <Border IsVisible="{Binding IsModalOpen}"
-          Background="#80000000"
-          Padding="{Binding EffectiveShellPadding}">
-    <Border MaxWidth="480"
-            Margin="16"
-            Padding="18"
-            CornerRadius="8"
-            BorderThickness="1"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Center"
-            Background="{DynamicResource SystemRegionBrush}"
-            BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-      <StackPanel Spacing="12">
-        <TextBlock Text="{Binding ModalTitle}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
-        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
-          <TextBlock Text="{Binding ModalMessage}" TextWrapping="Wrap" />
-        </ScrollViewer>
-        <TextBox IsVisible="{Binding IsModalPromptVisible}"
-                 Watermark="{Binding ModalPromptPlaceholder}"
-                 Text="{Binding ModalPromptText}"
-                 PasswordChar="{Binding ModalPasswordChar}" />
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-          <Button Content="{Binding ModalCancelText}"
-                  IsVisible="{Binding IsModalCancelVisible}"
-                  Command="{Binding CancelModalCommand}"
-                  MinWidth="84" />
-          <Button Content="{Binding ModalConfirmText}"
-                  Command="{Binding ConfirmModalCommand}"
-                  MinWidth="84" />
+          <Button Classes="subtle menu-row" Command="{Binding WorkspaceConnect.OpenAddGatewayCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <c:FluentIcon Icon="add" />
+              <TextBlock Text="{x:Static l:Tr.AddGateway}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="subtle menu-row"
+                  Command="{Binding NavigateToCommand}"
+                  CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <c:FluentIcon Icon="server" />
+              <TextBlock Text="{x:Static l:Tr.ManageWorkspace}" />
+            </StackPanel>
+          </Button>
         </StackPanel>
       </StackPanel>
+    </DataTemplate>
+    <ControlTheme x:Key="CommandPaletteItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ContentPresenter Name="PART_ContentPresenter"
+                            Background="{TemplateBinding Background}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Content="{TemplateBinding Content}"
+                            Padding="{TemplateBinding Padding}"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+  </UserControl.Resources>
+  <UserControl.Styles>
+    <!-- Title bar: transparent over the window backdrop; the narrow layout gets an opaque bar. -->
+    <Style Selector="Border#TitleBar.minimal">
+      <Setter Property="Background" Value="{DynamicResource Ais.AcrylicBaseBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="Button#GatewaySwitcher">
+      <Setter Property="Padding" Value="8,4" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    </Style>
+    <!--
+      Gateway card at the top of the pane, like the account card of the Windows 11 Settings app: a 40px
+      avatar with a status badge, then the gateway name and its health summary while the pane is open.
+    -->
+    <Style Selector="Button#GatewayCard">
+      <Setter Property="Height" Value="56" />
+      <Setter Property="Padding" Value="0,8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.gateway-avatar">
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="CornerRadius" Value="20" />
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlAltTertiaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.gateway-badge">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Background" Value="{DynamicResource Ais.SolidBaseBrush}" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+    </Style>
+    <Style Selector="Button.menu-row">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="12,6" />
+    </Style>
+
+    <!--
+      Pane: transparent when docked; a flyout over the content while the compact overlay is open. WebUI
+      blurs the content under its acrylic; without an in-app blur the flyout takes the opaque tint.
+    -->
+    <Style Selector="Border#Pane">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Width" Duration="0:0:0.25">
+            <DoubleTransition.Easing>
+              <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+            </DoubleTransition.Easing>
+          </DoubleTransition>
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Border#Pane.overlay">
+      <Setter Property="Background" Value="{DynamicResource Ais.AcrylicFallbackBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,1,0" />
+      <Setter Property="CornerRadius" Value="0,8,0,0" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowFlyout}" />
+    </Style>
+    <Style Selector="Border#PaneSpacer">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Width" Duration="0:0:0.25">
+            <DoubleTransition.Easing>
+              <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+            </DoubleTransition.Easing>
+          </DoubleTransition>
+        </Transitions>
+      </Setter>
+    </Style>
+
+    <!-- Pages sit straight on the window backdrop, beside the pane, as in the Windows 11 Settings app. -->
+    <Style Selector="Border#ContentLayer">
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+
+    <!-- Bottom tabs: opaque bar with a top divider, above the safe area. -->
+    <Style Selector="Border#BottomTabs">
+      <Setter Property="Background" Value="{DynamicResource Ais.AcrylicBaseBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+
+    <!-- InfoBar stack: WebUI toasts, bottom right; under the title bar in the narrow layout. -->
+    <Style Selector="ItemsControl#Toasts">
+      <Setter Property="Width" Value="400" />
+      <Setter Property="Margin" Value="16" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+    </Style>
+    <Style Selector="ItemsControl#Toasts.minimal">
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="Margin" Value="16,56,16,0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+    <Style Selector="Border.toast">
+      <Setter Property="Background" Value="{DynamicResource Ais.SolidTertiaryBrush}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowFlyout}" />
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="RenderTransform" Value="translateY(16px)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="RenderTransform" Value="translateY(0px)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border.toast > c|InfoBar">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+    </Style>
+
+    <!-- ContentDialog: centered card over smoke; a bottom sheet in the narrow layout (WebUI FDialog). -->
+    <Style Selector="Border#DialogLayer">
+      <Setter Property="Background" Value="{DynamicResource Ais.SmokeBrush}" />
+      <Setter Property="Padding" Value="24" />
+    </Style>
+    <Style Selector="Border#DialogLayer[IsVisible=True]">
+      <Style.Animations>
+        <Animation Duration="0:0:0.167" FillMode="Forward">
+          <KeyFrame Cue="0%">
+            <Setter Property="Opacity" Value="0" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="Opacity" Value="1" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border#DialogCard">
+      <Setter Property="Width" Value="440" />
+      <Setter Property="MaxHeight" Value="760" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Background" Value="{DynamicResource Ais.DialogFooterBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowDialog}" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border#DialogCard.wide">
+      <Setter Property="Width" Value="540" />
+    </Style>
+    <Style Selector="Border#DialogLayer[IsVisible=True] Border#DialogCard">
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="RenderTransform" Value="scale(1.05)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RenderTransform" Value="scale(1)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal">
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal Border#DialogCard">
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="CornerRadius" Value="12,12,0,0" />
+      <Setter Property="BorderThickness" Value="1,1,1,0" />
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal[IsVisible=True] Border#DialogCard">
+      <Style.Animations>
+        <Animation Duration="0:0:0.25" FillMode="Forward">
+          <Animation.Easing>
+            <SplineEasing X1="0" Y1="0" X2="0" Y2="1" />
+          </Animation.Easing>
+          <KeyFrame Cue="0%">
+            <Setter Property="RenderTransform" Value="translateY(40px)" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RenderTransform" Value="translateY(0px)" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal StackPanel#DialogBody">
+      <Setter Property="Margin" Value="16,20" />
+    </Style>
+    <Style Selector="Border#DialogFooter">
+      <Setter Property="Padding" Value="24" />
+    </Style>
+    <Style Selector="Border#DialogLayer.minimal Border#DialogFooter">
+      <Setter Property="Padding" Value="16" />
+    </Style>
+
+    <!-- Command palette trigger pill in the title bar and shortcut badge. -->
+    <Style Selector="Button#CommandPaletteButton">
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MaxWidth" Value="360" />
+      <Setter Property="Margin" Value="16,0" />
+      <Setter Property="Padding" Value="14,0,6,0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button#CommandPaletteButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlSecondaryBrush}" />
+    </Style>
+    <Style Selector="Button#CommandPaletteButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlTertiaryBrush}" />
+    </Style>
+    <Style Selector="Border.kbd-badge">
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlAltSecondaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.kbd-badge.pill">
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+
+    <!-- Command palette overlay: opaque Fluent card anchored near the top over smoke. -->
+    <Style Selector="Border#CommandPaletteLayer">
+      <Setter Property="Background" Value="{DynamicResource Ais.SmokeBrush}" />
+      <Setter Property="Padding" Value="24,64,24,24" />
+    </Style>
+    <Style Selector="Border#CommandPaletteLayer.minimal">
+      <Setter Property="Padding" Value="12,56,12,16" />
+    </Style>
+    <Style Selector="Border#CommandPaletteCard">
+      <Setter Property="MaxWidth" Value="560" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="Background" Value="{DynamicResource Ais.DialogBodyBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowDialog}" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="TextBox#CommandPaletteInput">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0,4" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBox#CommandPaletteInput:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="TextBox#CommandPaletteInput:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="ListBox#CommandPaletteList">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+      <Setter Property="ItemContainerTheme" Value="{StaticResource CommandPaletteItemTheme}" />
+    </Style>
+    <Style Selector="Button.palette-row">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+      <Setter Property="Focusable" Value="False" />
+    </Style>
+    <Style Selector="Button.palette-row.selected">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+    <Style Selector="Button.palette-row:disabled">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+  </UserControl.Styles>
+
+  <Panel>
+    <Grid Name="ShellRoot" RowDefinitions="Auto,*,Auto" Margin="{Binding RootPadding}">
+      <!-- Title bar (drag area on desktop; interactive elements opt out with the User role). -->
+      <Border Name="TitleBar"
+              Grid.Row="0"
+              Height="{DynamicResource Ais.TitleBarHeight}"
+              Background="Transparent"
+              Classes.minimal="{Binding IsMinimalMode}"
+              chrome:WindowDecorationProperties.ElementRole="TitleBar">
+        <Grid Name="TitleBarContent" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*" Margin="4,0,12,0">
+          <Button Name="BackButton"
+                  Grid.Column="0"
+                  Classes="subtle icon"
+                  Width="40"
+                  Height="36"
+                  IsVisible="{Binding CanGoBack}"
+                  Command="{Binding GoBackCommand}"
+                  ToolTip.Tip="{x:Static l:Tr.Back}"
+                  AutomationProperties.Name="{x:Static l:Tr.Back}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <c:FluentIcon Icon="arrow_left" />
+          </Button>
+          <Button Name="PaneToggle"
+                  Grid.Column="1"
+                  Classes="subtle icon"
+                  Width="40"
+                  Height="36"
+                  IsVisible="{Binding HasPane}"
+                  Command="{Binding TogglePaneCommand}"
+                  ToolTip.Tip="{x:Static l:Tr.Navigation}"
+                  AutomationProperties.Name="{x:Static l:Tr.Navigation}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <c:FluentIcon Icon="line_horizontal_3" />
+          </Button>
+          <Image Name="BrandIcon"
+                 Grid.Column="2"
+                 Width="16"
+                 Height="16"
+                 Margin="12,0,0,0"
+                 VerticalAlignment="Center"
+                 RenderOptions.BitmapInterpolationMode="HighQuality"
+                 Source="avares://Ais2Api.Client.UI/Assets/ais2api-64.png" />
+          <TextBlock Grid.Column="3"
+                     Margin="12,0,0,0"
+                     VerticalAlignment="Center"
+                     Classes="caption"
+                     Text="ais2api"
+                     IsVisible="{Binding !IsMinimalMode}" />
+          <Button Name="GatewaySwitcher"
+                  Grid.Column="4"
+                  Margin="8,0,0,0"
+                  Classes="subtle"
+                  VerticalAlignment="Center"
+                  IsVisible="{Binding IsMinimalMode}"
+                  ToolTip.Tip="{Binding HealthTooltip}"
+                  AutomationProperties.Name="{Binding ActiveGatewayName}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:StatusDot Tone="{Binding HealthTone}" />
+              <TextBlock MaxWidth="220"
+                         VerticalAlignment="Center"
+                         Classes="truncate"
+                         Text="{Binding ActiveGatewayName}" />
+              <c:FluentIcon Icon="chevron_down" Width="12" Height="12" />
+            </StackPanel>
+            <Button.Flyout>
+              <Flyout Placement="BottomEdgeAlignedLeft">
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GatewayFlyoutTemplate}" />
+              </Flyout>
+            </Button.Flyout>
+          </Button>
+          <Button Name="CommandPaletteButton"
+                  Grid.Column="5"
+                  IsVisible="{Binding !IsMinimalMode}"
+                  IsEnabled="{Binding !IsPasswordChangeLocked}"
+                  Command="{Binding OpenCommandPaletteCommand}"
+                  ToolTip.Tip="{x:Static l:Tr.CommandPaletteTooltip}"
+                  AutomationProperties.Name="{x:Static l:Tr.SearchOrRunCommand}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+              <c:FluentIcon Icon="search"
+                            Width="14"
+                            Height="14"
+                            VerticalAlignment="Center"
+                            Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1"
+                         VerticalAlignment="Center"
+                         Classes="caption secondary truncate"
+                         Text="{x:Static l:Tr.SearchOrRunCommand}" />
+              <Border Grid.Column="2" Classes="kbd-badge pill" VerticalAlignment="Center">
+                <TextBlock Classes="caption secondary mono" Text="{Binding CommandPaletteShortcutText}" />
+              </Border>
+            </Grid>
+          </Button>
+          <Button Name="CommandPaletteCompactButton"
+                  Grid.Column="5"
+                  Classes="subtle icon"
+                  HorizontalAlignment="Right"
+                  VerticalAlignment="Center"
+                  Width="36"
+                  Height="36"
+                  IsVisible="{Binding IsMinimalMode}"
+                  IsEnabled="{Binding !IsPasswordChangeLocked}"
+                  Command="{Binding OpenCommandPaletteCommand}"
+                  ToolTip.Tip="{x:Static l:Tr.SearchOrRunCommand}"
+                  AutomationProperties.Name="{x:Static l:Tr.SearchOrRunCommand}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <c:FluentIcon Icon="search" />
+          </Button>
+        </Grid>
+      </Border>
+
+      <!-- Pane and content. The pane is drawn above the content so the compact overlay can cover it. -->
+      <Panel Grid.Row="1">
+        <Grid ColumnDefinitions="Auto,*">
+          <Border Name="PaneSpacer" Width="{Binding PaneReservedWidth}" />
+          <Border Name="ContentLayer" Grid.Column="1">
+            <c:PageHost Name="PageHost"
+                        Classes.compact="{Binding IsCompactMode}"
+                        Classes.minimal="{Binding IsMinimalMode}"
+                        Content="{Binding CurrentPage}" />
+          </Border>
+        </Grid>
+
+        <Border Name="PaneDismiss"
+                Margin="48,0,0,0"
+                Background="Transparent"
+                IsVisible="{Binding IsPaneOverlayOpen}" />
+
+        <Border Name="Pane"
+                HorizontalAlignment="Left"
+                Width="{Binding PaneWidth}"
+                ClipToBounds="True"
+                IsVisible="{Binding HasPane}"
+                IsEnabled="{Binding !IsPasswordChangeLocked}"
+                Classes.overlay="{Binding IsPaneOverlayOpen}">
+          <DockPanel Margin="0,4">
+            <Button Name="GatewayCard"
+                    DockPanel.Dock="Top"
+                    Margin="4,0,4,8"
+                    Classes="subtle"
+                    ToolTip.Tip="{Binding HealthTooltip}"
+                    AutomationProperties.Name="{Binding ActiveGatewayName}">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <Panel Width="40" Height="40">
+                  <Border Classes="gateway-avatar">
+                    <c:FluentIcon Icon="server"
+                                  Width="20"
+                                  Height="20"
+                                  Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+                  </Border>
+                  <Border Classes="gateway-badge">
+                    <c:StatusDot Width="10" Height="10" HorizontalAlignment="Center" Tone="{Binding HealthTone}" />
+                  </Border>
+                </Panel>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" IsVisible="{Binding IsPaneOpen}">
+                  <TextBlock Classes="body-strong truncate" Text="{Binding ActiveGatewayName}" />
+                  <TextBlock Classes="caption secondary truncate" Text="{Binding GatewaySummaryText}" />
+                </StackPanel>
+              </Grid>
+              <Button.Flyout>
+                <Flyout Placement="BottomEdgeAlignedLeft">
+                  <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GatewayFlyoutTemplate}" />
+                </Flyout>
+              </Button.Flyout>
+            </Button>
+            <ItemsControl DockPanel.Dock="Bottom" Margin="0,4,0,0" ItemsSource="{Binding FooterItems}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="2" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:NavigationItemViewModel">
+                  <c:NavigationViewItem Icon="{Binding Icon}"
+                                        IsSelected="{Binding IsSelected}"
+                                        Content="{Binding Label}"
+                                        Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                                        CommandParameter="{Binding Module}"
+                                        ToolTip.Tip="{Binding Label}"
+                                        ToolTip.ServiceEnabled="{Binding !$parent[UserControl].((vm:MainShellViewModel)DataContext).IsPaneOpen}"
+                                        AutomationProperties.Name="{Binding Label}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding PrimaryItems}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="2" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:NavigationItemViewModel">
+                    <c:NavigationViewItem Icon="{Binding Icon}"
+                                          IsSelected="{Binding IsSelected}"
+                                          Content="{Binding Label}"
+                                          Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                                          CommandParameter="{Binding Module}"
+                                          ToolTip.Tip="{Binding Label}"
+                                          ToolTip.ServiceEnabled="{Binding !$parent[UserControl].((vm:MainShellViewModel)DataContext).IsPaneOpen}"
+                                          AutomationProperties.Name="{Binding Label}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Panel>
+
+      <!-- Bottom tabs (narrow layout); hidden while the soft keyboard is open. -->
+      <Border Name="BottomTabs"
+              Grid.Row="2"
+              Padding="{Binding BottomTabsPadding}"
+              IsVisible="{Binding AreBottomTabsVisible}"
+              IsEnabled="{Binding !IsPasswordChangeLocked}">
+        <ItemsControl Margin="4,0" ItemsSource="{Binding BottomTabs}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <UniformGrid Rows="1" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:NavigationItemViewModel">
+              <c:NavigationViewItem Theme="{StaticResource NavigationTabItemTheme}"
+                                    Icon="{Binding Icon}"
+                                    IsSelected="{Binding IsSelected}"
+                                    Content="{Binding ShortLabel}"
+                                    Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).NavigateToCommand}"
+                                    CommandParameter="{Binding Module}"
+                                    AutomationProperties.Name="{Binding Label}" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Border>
+    </Grid>
+
+    <!-- InfoBar stack. Info and success close by themselves after a few seconds. -->
+    <Panel Margin="{Binding RootPadding}">
+      <ItemsControl Name="Toasts" ItemsSource="{Binding Notifications}" Classes.minimal="{Binding IsMinimalMode}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="8" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="svc:NotificationMessage">
+            <Border Classes="toast">
+              <c:InfoBar Severity="{Binding Severity}"
+                         Title="{Binding Title}"
+                         Message="{Binding Detail}"
+                         CloseCommand="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).DismissNotificationCommand}"
+                         CloseCommandParameter="{Binding}" />
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Panel>
+
+    <!-- Command palette overlay. -->
+    <Border Name="CommandPaletteLayer"
+            IsVisible="{Binding IsCommandPaletteOpen}"
+            Classes.minimal="{Binding IsMinimalMode}">
+      <Border Name="CommandPaletteCard" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Padding="12,8"
+                  BorderBrush="{DynamicResource Ais.DividerBrush}"
+                  BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+              <c:FluentIcon Icon="search"
+                            Width="16"
+                            Height="16"
+                            VerticalAlignment="Center"
+                            Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+              <TextBox Name="CommandPaletteInput"
+                       Grid.Column="1"
+                       PlaceholderText="{x:Static l:Tr.CommandPalettePlaceholder}"
+                       AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
+                       Text="{Binding CommandPalette.Query, Mode=TwoWay}" />
+              <Button Grid.Column="2"
+                      Classes="subtle icon"
+                      Width="28"
+                      Height="28"
+                      Command="{Binding CloseCommandPaletteCommand}"
+                      ToolTip.Tip="{x:Static l:Tr.Close}"
+                      AutomationProperties.Name="{x:Static l:Tr.Close}">
+                <c:FluentIcon Icon="dismiss" Width="12" Height="12" />
+              </Button>
+            </Grid>
+          </Border>
+          <Panel Grid.Row="1">
+            <ListBox Name="CommandPaletteList"
+                     MaxHeight="360"
+                     ItemsSource="{Binding CommandPalette.FilteredItems}"
+                     SelectedItem="{Binding CommandPalette.SelectedItem, Mode=TwoWay}"
+                     AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
+                     IsVisible="{Binding CommandPalette.HasResults}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:PaletteCommandItemViewModel">
+                  <Button Classes="subtle palette-row"
+                          Classes.selected="{Binding IsSelected}"
+                          IsEnabled="{Binding IsAvailable}"
+                          AutomationProperties.Name="{Binding Title}"
+                          Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).ExecutePaletteItemCommand}"
+                          CommandParameter="{Binding}">
+                    <Panel>
+                      <Border Width="3"
+                              Height="16"
+                              Margin="-8,0,0,0"
+                              CornerRadius="2"
+                              HorizontalAlignment="Left"
+                              VerticalAlignment="Center"
+                              Background="{DynamicResource Ais.AccentBrush}"
+                              IsVisible="{Binding IsSelected}" />
+                      <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                        <c:FluentIcon Grid.Column="0"
+                                      Icon="{Binding Icon}"
+                                      Width="16"
+                                      Height="16"
+                                      VerticalAlignment="Center"
+                                      Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+                        <TextBlock Grid.Column="1"
+                                   VerticalAlignment="Center"
+                                   Classes="body truncate"
+                                   Text="{Binding Title}" />
+                        <TextBlock Grid.Column="2"
+                                   VerticalAlignment="Center"
+                                   Classes="caption tertiary"
+                                   Text="{Binding Category}" />
+                        <Border Grid.Column="3"
+                                Classes="kbd-badge"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding HasShortcut}">
+                          <TextBlock Classes="caption secondary mono" Text="{Binding ShortcutText}" />
+                        </Border>
+                      </Grid>
+                    </Panel>
+                  </Button>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <StackPanel HorizontalAlignment="Center"
+                        Margin="24,32"
+                        Spacing="6"
+                        IsVisible="{Binding CommandPalette.ShowEmptyState}">
+              <c:FluentIcon Icon="search"
+                            Width="24"
+                            Height="24"
+                            HorizontalAlignment="Center"
+                            Foreground="{DynamicResource Ais.TextTertiaryBrush}" />
+              <TextBlock HorizontalAlignment="Center"
+                         Classes="body-strong"
+                         Text="{x:Static l:Tr.CommandPaletteEmptyTitle}" />
+              <TextBlock HorizontalAlignment="Center"
+                         Classes="caption secondary"
+                         Text="{x:Static l:Tr.CommandPaletteEmptyMessage}" />
+            </StackPanel>
+          </Panel>
+          <Border Grid.Row="2"
+                  Padding="12,8"
+                  Background="{DynamicResource Ais.DialogFooterBrush}"
+                  BorderBrush="{DynamicResource Ais.DividerBrush}"
+                  BorderThickness="0,1,0,0">
+            <TextBlock Classes="caption tertiary"
+                       TextWrapping="Wrap"
+                       Text="{x:Static l:Tr.CommandPaletteFooterHint}" />
+          </Border>
+        </Grid>
+      </Border>
     </Border>
-  </Border>
-  </Grid>
+
+    <!-- ContentDialog overlay, used on every platform. -->
+    <Border Name="DialogLayer" IsVisible="{Binding IsModalOpen}" Classes.minimal="{Binding IsMinimalMode}">
+      <Border Name="DialogCard" KeyboardNavigation.TabNavigation="Cycle" Classes.wide="{Binding IsModalWide}">
+        <Grid RowDefinitions="*,Auto">
+          <ScrollViewer Background="{DynamicResource Ais.DialogBodyBrush}">
+            <StackPanel Name="DialogBody" Margin="24" Spacing="12">
+              <TextBlock Margin="0,0,0,4" Classes="subtitle" TextWrapping="Wrap" Text="{Binding ModalTitle}" />
+              <SelectableTextBlock TextWrapping="Wrap" Text="{Binding ModalMessage}" IsVisible="{Binding HasModalMessage}" />
+              <ContentControl Name="DialogContent"
+                              HorizontalContentAlignment="Stretch"
+                              Content="{Binding ModalContent}"
+                              IsVisible="{Binding HasModalContent}" />
+              <TextBox Name="DialogPrompt"
+                       IsVisible="{Binding IsModalPromptVisible}"
+                       PlaceholderText="{Binding ModalPromptPlaceholder}"
+                       AutomationProperties.Name="{Binding ModalTitle}"
+                       Text="{Binding ModalPromptText}"
+                       PasswordChar="{Binding ModalPasswordChar}" />
+            </StackPanel>
+          </ScrollViewer>
+          <Border Name="DialogFooter"
+                  Grid.Row="1"
+                  Background="{DynamicResource Ais.DialogFooterBrush}"
+                  BorderBrush="{DynamicResource Ais.CardStrokeBrush}"
+                  BorderThickness="0,1,0,0">
+            <UniformGrid Rows="1" ColumnSpacing="8" Margin="{Binding BottomTabsPadding}">
+              <Button Name="DialogPrimary"
+                      Classes.accent="{Binding !IsModalDanger}"
+                      Classes.danger="{Binding IsModalDanger}"
+                      Classes="block"
+                      IsDefault="{Binding !HasModalContent}"
+                      IsCancel="{Binding !IsModalCancelVisible}"
+                      IsEnabled="{Binding IsModalPrimaryEnabled}"
+                      Content="{Binding ModalConfirmText}"
+                      Command="{Binding ConfirmModalCommand}" />
+              <Button Classes="block"
+                      IsVisible="{Binding IsModalSecondaryVisible}"
+                      Content="{Binding ModalSecondaryText}"
+                      Command="{Binding SecondaryModalCommand}" />
+              <Button Classes="block"
+                      IsCancel="{Binding IsModalCancelVisible}"
+                      IsVisible="{Binding IsModalCancelVisible}"
+                      IsEnabled="{Binding IsModalCloseEnabled}"
+                      Content="{Binding ModalCancelText}"
+                      Command="{Binding CancelModalCommand}" />
+            </UniformGrid>
+          </Border>
+        </Grid>
+      </Border>
+    </Border>
+  </Panel>
 </UserControl>

@@ -7,11 +7,13 @@
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
@@ -20,6 +22,8 @@ namespace Ais2Api.Client.UI.ViewModels;
 /// </summary>
 public sealed class UiAppContext
 {
+    private Func<IDisposable>? _intentionalLocalLifecycleFactory;
+
     public required MultiGatewayWorkspace Workspace { get; init; }
     public required ICredentialVault CredentialVault { get; init; }
     public required IPlatformPaths PlatformPaths { get; init; }
@@ -32,8 +36,39 @@ public sealed class UiAppContext
     public required IUiDispatcher Dispatcher { get; init; }
     public IGatewayProcessHost? LocalGatewayHost { get; init; }
 
+    /// <summary>The client's preferences; in memory unless the host passes the settings file's service.</summary>
+    public IClientSettingsService Settings { get; init; } = ClientSettingsService.InMemory();
+
+    /// <summary>Persisted workspace profiles and onboarding state; in memory unless the host passes a store-backed service.</summary>
+    public IWorkspaceStateService WorkspaceState { get; init; } = WorkspaceStateService.InMemory();
+
+    /// <summary>Clock for polling and timeouts; tests substitute a manual one.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Reports whether the main window or activity is visible in the foreground.</summary>
+    public IClientVisibilitySource Visibility { get; init; } = AlwaysVisibleClientVisibility.Instance;
+
+    /// <summary>The client's own event log for bug reports; drops events unless the host passes one.</summary>
+    public IClientEventLog Diagnostics { get; init; } = ClientEventLog.Null;
+
     public AcpSessionClient? ActiveSession => Workspace.GetActiveGateway()?.Session;
     public GatewayWorkspaceEntry? ActiveGateway => Workspace.GetActiveGateway();
+
+    internal void RegisterIntentionalLocalLifecycle(Func<IDisposable>? factory) =>
+        Volatile.Write(ref _intentionalLocalLifecycleFactory, factory);
+
+    /// <summary>
+    /// Suppresses false local <c>ServiceDown</c> alerts during user-initiated local setup,
+    /// restart, stop, or exit operations when a <see cref="ClientNotificationCenter"/> is active.
+    /// </summary>
+    public IDisposable BeginIntentionalLocalLifecycle() =>
+        Volatile.Read(ref _intentionalLocalLifecycleFactory)?.Invoke() ?? NoOpDisposable.Instance;
+
+    private sealed class NoOpDisposable : IDisposable
+    {
+        public static readonly NoOpDisposable Instance = new();
+        public void Dispose() { }
+    }
 }
 
 /// <summary>
@@ -44,16 +79,17 @@ public abstract partial class ModuleViewModelBase : ObservableObject
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly AsyncLocal<int> _reentrancyDepth = new();
 
-    protected ModuleViewModelBase(UiAppContext context, NavigationModule module, string title)
+    protected ModuleViewModelBase(UiAppContext context, NavigationModule module)
     {
         Context = context ?? throw new ArgumentNullException(nameof(context));
         Module = module;
-        Title = title;
     }
 
     public UiAppContext Context { get; }
     public NavigationModule Module { get; }
-    public string Title { get; }
+
+    /// <summary>The page's name in the current language, also the title of its error notifications.</summary>
+    public abstract string Title { get; }
 
     [ObservableProperty]
     private bool _isBusy;
@@ -65,9 +101,54 @@ public abstract partial class ModuleViewModelBase : ObservableObject
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
+    /// <summary>Raised when the page asks the shell to show another page, for example from a "manage accounts" link.</summary>
+    public event Action<NavigationModule>? NavigationRequested;
+
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
 
+    [RelayCommand]
+    private void RequestNavigation(NavigationModule module) => NavigationRequested?.Invoke(module);
+
+    /// <summary>
+    /// Whether the page shows a sub page (a drill-in such as account details) that the title bar back
+    /// button, the Android back key and the mouse back button leave. Raise a change with
+    /// <see cref="NotifyCanGoBackChanged"/>.
+    /// </summary>
+    public virtual bool CanGoBack => false;
+
+    /// <summary>Leaves the current sub page; only called while <see cref="CanGoBack"/> is true.</summary>
+    public virtual void GoBack()
+    {
+    }
+
+    protected void NotifyCanGoBackChanged() => OnPropertyChanged(nameof(CanGoBack));
+
+    /// <summary>Leaves the current sub page, for the parent segment of a breadcrumb.</summary>
+    [RelayCommand]
+    private void NavigateBack()
+    {
+        if (CanGoBack)
+        {
+            GoBack();
+        }
+    }
+
     public virtual Task ActivateAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>
+    /// Called by the shell after the language changed, before it rebuilds the views and activates the
+    /// current page again. Raises a change of every property, then lets the page rebuild texts it keeps.
+    /// </summary>
+    public void NotifyLanguageChanged()
+    {
+        OnLanguageChanged();
+        OnPropertyChanged(string.Empty);
+    }
+
+    /// <summary>Rebuilds texts the page computed in the old language, such as option lists.</summary>
+    protected virtual void OnLanguageChanged()
+    {
+    }
 
     public virtual Task DeactivateAsync() => Task.CompletedTask;
 
@@ -110,6 +191,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
             LastException = ex;
             string formatted = FormatException(ex);
             ErrorMessage = formatted;
+            Context.Diagnostics.RecordException("operation", "operation_failed", ex, ("page", Module));
             Context.Notifications.Notify(NotificationSeverity.Error, Title, formatted);
         }
         finally
@@ -123,7 +205,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
         }
     }
 
-    protected static string FormatException(Exception ex) => ex switch
+    protected internal static string FormatException(Exception ex) => ex switch
     {
         AcpRpcException rpc => GatewayFormatters.DescribeError(rpc.Status, rpc.Code, rpc.Message),
         AcpAuthenticationException auth => GatewayFormatters.DescribeError(auth.Status, auth.Code, auth.Message),

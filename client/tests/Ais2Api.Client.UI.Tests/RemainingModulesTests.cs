@@ -77,7 +77,7 @@ public sealed class RemainingModulesTests
         });
         await server.StartAsync();
 
-        var (ctx, _, _, _, sys, host) = TestContextFactory.Create((_, _) => clientT);
+        var (ctx, dialogs, _, _, sys, host) = TestContextFactory.Create((_, _) => clientT);
         await using var shell = new MainShellViewModel(ctx);
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
 
@@ -106,9 +106,32 @@ public sealed class RemainingModulesTests
         Assert.Contains(shell.Keys.Snippets, s => s.EndpointPath.EndsWith("/v1/messages", StringComparison.Ordinal));
         Assert.True(shell.Keys.CanLocalHotRestart);
 
+        Assert.Equal(["gemini-3.1-flash-lite"], shell.Keys.SampleModelOptions);
+        Assert.True(shell.Keys.RestartRequired);
+        Assert.Equal(KeysViewModel.DefaultSampleModel, shell.Keys.SnippetSampleModel);
+
+        // A new key is shown once in a dialog, and nothing keeps it after the dialog closes.
+        string? secretWhileOpen = null;
+        dialogs.ShowHandler = request =>
+        {
+            secretWhileOpen = shell.Keys.LastCreatedSecret;
+            return new DialogResult(DialogButton.Primary);
+        };
         shell.Keys.NewKeyName = "App Key";
         await shell.Keys.CreateKeyAsync();
-        Assert.Equal("sk-ais-secret-demo", shell.Keys.LastCreatedSecret);
+        var created = Assert.IsType<CreatedKeyViewModel>(dialogs.Requests[^1].Content);
+        Assert.Equal("sk-ais-secret-demo", created.Secret);
+        Assert.Equal("App Key", created.Name);
+        Assert.True(dialogs.Requests[^1].IsWide);
+        Assert.Equal("sk-ais-secret-demo", secretWhileOpen);
+        Assert.Equal(string.Empty, shell.Keys.LastCreatedSecret);
+        Assert.False(shell.Keys.HasCreatedSecret);
+        Assert.Equal(string.Empty, shell.Keys.NewKeyName);
+
+        // The dialog's primary button copies the key.
+        Assert.True(await created.SubmitAsync());
+        Assert.Equal("sk-ais-secret-demo", sys.LastCopiedText);
+        dialogs.ShowHandler = null;
 
         await shell.Keys.LocalHotRestartAsync();
         Assert.Equal(1, host.RestartCount);
@@ -182,7 +205,7 @@ public sealed class RemainingModulesTests
         });
         await server.StartAsync();
 
-        var (ctx, _, files, _, _, _) = TestContextFactory.Create((_, _) => clientT);
+        var (ctx, dialogs, files, _, _, _) = TestContextFactory.Create((_, _) => clientT);
         await using var shell = new MainShellViewModel(ctx);
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
 
@@ -197,8 +220,9 @@ public sealed class RemainingModulesTests
         Assert.Equal(2, shell.Stats.AggregateRows.Count);
 
         await shell.Stats.InspectRequestAsync(shell.Stats.Requests[0]);
-        Assert.Equal(2, shell.Stats.SelectedRequestAttempts.Count);
-        Assert.Contains("自动续接", shell.Stats.SelectedRequestAttemptsSummary);
+        var details = Assert.IsType<RequestDetailsViewModel>(dialogs.Requests[^1].Content);
+        Assert.Equal(2, details.Attempts.Count);
+        Assert.Contains("自动续接", details.AttemptsSummary);
 
         await shell.Stats.ExportCsvAsync();
         Assert.NotNull(files.LastSavedBytes);
@@ -313,7 +337,8 @@ public sealed class RemainingModulesTests
         dialogs.ConfirmResult = true;
         await shell.Config.SaveAsync();
         Assert.Equal(true, observedConfirmLockout);
-        Assert.Contains(dialogs.ConfirmTitles, t => t.Contains("关闭远程网页"));
+        DialogRequest lockout = Assert.Single(dialogs.Requests, static r => r.Title.Contains("关闭远程网页"));
+        Assert.True(lockout.IsDanger);
         Assert.False(shell.Config.RestartRequired);
 
         // Diagnostics: dual-backend counters + browser.recycle.
@@ -362,13 +387,16 @@ public sealed class RemainingModulesTests
             },
         });
         Assert.True(shell.Diagnostics.IsCamoufoxBundled);
-        Assert.Equal("校验随包内置 Camoufox（免下载）", shell.Diagnostics.MaintainCamoufoxButtonText);
+        Assert.Equal("校验", shell.Diagnostics.MaintainCamoufoxButtonText);
         Assert.Equal(
-            "当前运行随客户端一并打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端安装包统一更新，无需联网下载。",
-            shell.Diagnostics.BundledRuntimeNoteText);
-        Assert.Contains("随包内置 (bundle)", shell.Diagnostics.RuntimeSourcesText);
-        Assert.Contains("158.0.1-beta.41", shell.Diagnostics.RuntimeSourcesText);
-        Assert.Contains("二进制内嵌 (embedded)", shell.Diagnostics.RuntimeSourcesText);
+            "当前运行随客户端打包的锁定版 Camoufox 与内嵌 fpgen 模型，随客户端更新，无需联网下载。",
+            shell.Diagnostics.CamoufoxMaintenanceDescription);
+        Assert.Equal(
+            ["spidermonkey", "camoufox", "fpgen"],
+            shell.Diagnostics.RuntimeEngines.Select(static e => e.Id));
+        AssertEngine(shell.Diagnostics, "spidermonkey", "内置就绪", SemanticTone.Success);
+        AssertEngine(shell.Diagnostics, "camoufox", "随包内置 · 158.0.1-beta.41", SemanticTone.Success);
+        AssertEngine(shell.Diagnostics, "fpgen", "内嵌 · model-2/2026", SemanticTone.Success);
 
         // Non-bundled state resets button & note text, and accurately handles setup/missing, browser_executable, and unpinned.
         shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
@@ -383,11 +411,11 @@ public sealed class RemainingModulesTests
             },
         });
         Assert.False(shell.Diagnostics.IsCamoufoxBundled);
-        Assert.Equal("维护 / 更新 Camoufox 运行时", shell.Diagnostics.MaintainCamoufoxButtonText);
-        Assert.Equal(string.Empty, shell.Diagnostics.BundledRuntimeNoteText);
-        Assert.Contains("Camoufox：自定义路径", shell.Diagnostics.RuntimeSourcesText);
-        Assert.Contains("fpgen：setup（未安装）", shell.Diagnostics.RuntimeSourcesText);
-        Assert.Contains("SpiderMonkey：需准备 fpgen", shell.Diagnostics.RuntimeSourcesText);
+        Assert.Equal("检查并更新", shell.Diagnostics.MaintainCamoufoxButtonText);
+        Assert.Equal("下载或更新锁定版本的 Camoufox，需要联网", shell.Diagnostics.CamoufoxMaintenanceDescription);
+        AssertEngine(shell.Diagnostics, "camoufox", "自定义路径", SemanticTone.Success);
+        AssertEngine(shell.Diagnostics, "fpgen", "未安装（需 setup）", SemanticTone.Caution);
+        AssertEngine(shell.Diagnostics, "spidermonkey", "需准备 fpgen", SemanticTone.Caution);
 
         shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
         {
@@ -400,8 +428,8 @@ public sealed class RemainingModulesTests
                 Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
             },
         });
-        Assert.Contains("Camoufox：当前平台未固定", shell.Diagnostics.RuntimeSourcesText);
-        Assert.Contains("fpgen：setup 安装", shell.Diagnostics.RuntimeSourcesText);
+        AssertEngine(shell.Diagnostics, "camoufox", "当前平台没有锁定版本", SemanticTone.Neutral);
+        AssertEngine(shell.Diagnostics, "fpgen", "由 setup 安装 · model-2/2026", SemanticTone.Success);
 
         shell.Diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
         {
@@ -414,7 +442,7 @@ public sealed class RemainingModulesTests
                 Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
             },
         });
-        Assert.Contains("Camoufox：setup（需更新）", shell.Diagnostics.RuntimeSourcesText);
+        AssertEngine(shell.Diagnostics, "camoufox", "需要更新（setup）", SemanticTone.Caution);
 
         // Settings MPL-2.0 source offers + bundled notices directory + complete OSS notices without xUnit.net.
         Assert.Equal(3, shell.Settings.MplSourceOffers.Count);
@@ -437,6 +465,7 @@ public sealed class RemainingModulesTests
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "fpgen & Embedded Model (model-2/2026)" && n.License == "Apache-2.0");
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "curl-impersonate / BoringSSL / nghttp2 / brotli" && n.License == "curl / MIT / Apache-2.0 / OpenSSL / ISC");
         Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Tmds.DBus.Protocol");
+        Assert.Contains(shell.Settings.OssNotices, n => n.Component == "Fluent System Icons" && n.License == "MIT");
     }
 
     [Fact]
@@ -462,9 +491,9 @@ public sealed class RemainingModulesTests
 
             await using var shell = new MainShellViewModel(ctx);
 
-            // Narrow mode + SafeArea + soft keyboard inset calculation.
+            // Minimal layout + SafeArea + soft keyboard inset calculation.
             shell.UpdateViewportWidth(390);
-            Assert.True(shell.IsNarrowMode);
+            Assert.True(shell.IsMinimalMode);
             shell.UpdateSafeAreaPadding(new Avalonia.Thickness(4, 28, 4, 20));
             shell.UpdateInputPaneBottomInset(280);
             Assert.Equal(new Avalonia.Thickness(4, 28, 4, 280), shell.EffectiveShellPadding);
@@ -489,5 +518,12 @@ public sealed class RemainingModulesTests
         {
             Directory.Delete(tempNoticesDir, recursive: true);
         }
+    }
+
+    private static void AssertEngine(DiagnosticsViewModel diagnostics, string id, string text, SemanticTone tone)
+    {
+        RuntimeEngineViewModel engine = Assert.Single(diagnostics.RuntimeEngines, e => e.Id == id);
+        Assert.Equal(text, engine.StatusText);
+        Assert.Equal(tone, engine.Tone);
     }
 }

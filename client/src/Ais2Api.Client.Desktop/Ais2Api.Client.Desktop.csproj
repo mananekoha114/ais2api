@@ -7,10 +7,21 @@
     <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TrimMode>link</TrimMode>
+    <ApplicationIcon>..\..\assets\ais2api.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Window and tray icon. -->
+    <AvaloniaResource Include="..\..\assets\ais2api.ico" Link="Assets\ais2api.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Tmds.DBus.Protocol" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ais2Api.Client.Desktop.Tests" />
   </ItemGroup>
 
   <ItemGroup>

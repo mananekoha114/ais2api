@@ -5,6 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.UI.Localization;
 using Android;
 using Android.App;
 using Android.Content;
@@ -32,6 +34,27 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context.ApplicationContext ?? context;
+        EnsureAlertsChannel();
+        Locale.Changed += OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        EnsureAlertsChannel();
+    }
+
+    private void EnsureAlertsChannel()
+    {
+        if (_context.GetSystemService(AndroidContext.NotificationService) is not NotificationManager nm)
+        {
+            return;
+        }
+
+        using var channel = new NotificationChannel(AlertsChannelId, Tr.AlertsChannelName, NotificationImportance.Default)
+        {
+            Description = Tr.AlertsChannelDescription,
+        };
+        nm.CreateNotificationChannel(channel);
     }
 
     public bool SupportsTray => false;
@@ -42,23 +65,30 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
         ValueTask.FromResult(false);
 
     public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
-        throw new PlatformNotSupportedException("Android 不支持桌面式随登录自启配置。");
+        throw new PlatformNotSupportedException(Tr.AndroidNoAutoStart);
 
-    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
             _context.CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(false);
         }
 
         if (_context.GetSystemService(AndroidContext.NotificationService) is not NotificationManager nm)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(false);
         }
 
-        var channel = new NotificationChannel(AlertsChannelId, "客户端通知", NotificationImportance.Default);
-        nm.CreateNotificationChannel(channel);
+        EnsureAlertsChannel();
+
+        using var launchIntent = new Intent(_context, typeof(MainActivity));
+        launchIntent.AddFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
+        using PendingIntent? contentIntent = PendingIntent.GetActivity(
+            _context,
+            0,
+            launchIntent,
+            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
 
         using var builder = new Notification.Builder(_context, AlertsChannelId)
             .SetSmallIcon(Resource.Drawable.ic_stat_gateway)
@@ -66,13 +96,18 @@ public sealed class AndroidSystemIntegration : ISystemIntegration
             .SetContentText(message)
             .SetAutoCancel(true);
 
+        if (contentIntent is not null)
+        {
+            builder.SetContentIntent(contentIntent);
+        }
+
         int id = Interlocked.Increment(ref _nextNotificationId);
         nm.Notify(id, builder.Build());
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(true);
     }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) =>
-        throw new PlatformNotSupportedException("Android 应用私有目录无法直接通过外部文件管理器打开。");
+        throw new PlatformNotSupportedException(Tr.AndroidCannotOpenPrivateFolder);
 
     public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default)
     {

@@ -8,12 +8,14 @@ import PageHeader from '../components/PageHeader.vue'
 import RequestDetails from '../components/RequestDetails.vue'
 import StatTile from '../components/StatTile.vue'
 import SuccessMeter from '../components/SuccessMeter.vue'
+import TrendChart from '../components/TrendChart.vue'
 import { api, describeError } from '../api/client'
-import type { Account, PriceStatus, RequestDetail, RequestPage, UsageGroup, UsageSummary } from '../api/types'
+import type { Account, PriceStatus, RequestDetail, RequestPage, UsageGroup, UsageSummary, UsageTimeseries } from '../api/types'
 import { confirm, downloadFile, notify, notifyError } from '../stores/ui'
 import { accountLabel } from '../utils/accounts'
 import { formatCompact, formatNumber, formatPercent, formatTimestamp, usageTotals } from '../utils/format'
-import { activeRequest, dollars, estimateDollars, pricingCoverage, ranges, requestStatusLabel, requestStatuses, usageBounds, type UsageRange } from '../utils/usage'
+import { activeRequest, chooseBucketSeconds, dollars, estimateDollars, maxTrendSpan, mergeBuckets, pricingCoverage, ranges, requestStatusLabel, requestStatuses,
+  trendMetrics, trendUnit, trendWindow, usageBounds, type TrendMetric, type TrendSlot, type TrendUnit, type UsageRange } from '../utils/usage'
 
 const route = useRoute(), router = useRouter()
 const queryText = (key: string) => typeof route.query[key] === 'string' ? route.query[key] as string : ''
@@ -22,6 +24,8 @@ const summary = ref<UsageSummary | null>(null), page = ref<RequestPage | null>(n
 const accounts = ref<Account[]>([]), prices = ref<PriceStatus | null>(null)
 const loading = ref(false), loadError = ref(''), priceError = ref('')
 const group = ref<'model' | 'account' | 'detail'>('model')
+const trend = ref<{ slots: TrendSlot[]; unit: TrendUnit; clipped: boolean } | null>(null)
+const trendMetric = ref<TrendMetric>('requests'), trendError = ref(''), trendNote = ref('')
 const range = ref<UsageRange>('all'), start = ref(''), end = ref(''), model = ref(''), account = ref(''), status = ref(''), requestId = ref('')
 const clock = ref(new Date())
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -58,11 +62,29 @@ async function load() {
     } else {
       const scope = appliedRange.value === 'all' && !query.id && !query.status ? 'lifetime' : 'filtered'
       const result = await api.get<UsageSummary>('/usage/summary', { signal: current.signal, query: { ...query, scope } })
-      if (!current.signal.aborted) summary.value = result
+      if (current.signal.aborted) return
+      summary.value = result
+      await loadTrend(query, result.detail_since, current.signal)
     }
     if (!current.signal.aborted) loadError.value = ''
   } catch (error) { if (!current.signal.aborted) loadError.value = describeError(error) }
   finally { if (controller === current) loading.value = false }
+}
+/** The trend has its own error so a gateway without the endpoint still shows the rest of the page. */
+async function loadTrend(query: ReturnType<typeof filters>, detailSince: number, signal: AbortSignal) {
+  trendError.value = ''; trendNote.value = ''
+  const span = trendWindow(query, detailSince, clock.value)
+  if (query.status || query.id) { trend.value = null; trendNote.value = '趋势不支持按状态或请求编号筛选；清除这两项后显示。'; return }
+  if (span.to - span.from > maxTrendSpan) { trend.value = null; trendNote.value = '趋势最多显示 366 天，请缩小时间范围。'; return }
+  const bucket = chooseBucketSeconds(span.from, span.to), unit = trendUnit(span.from, span.to)
+  try {
+    const series = await api.get<UsageTimeseries>('/usage/timeseries', { signal, query: { from: span.from, to: span.to,
+      model: query.model, account: query.account, bucket_seconds: bucket } })
+    if (signal.aborted) return
+    trend.value = { slots: mergeBuckets(series.buckets, span.from, span.to, bucket, unit, clock.value.getTime()), unit, clipped: span.clipped }
+  } catch (error) {
+    if (!signal.aborted) { trend.value = null; trendError.value = describeError(error) }
+  }
 }
 function baseQuery(): LocationQueryRaw {
   const q = { ...route.query }
@@ -245,6 +267,25 @@ function exportCsv() {
           <StatTile label="Tokens" :value="formatCompact(usageTotals(totals?.usage).total)" icon="arrow_upload" :caption="`输入 ${formatCompact(usageTotals(totals?.usage).prompt)} · 输出 ${formatCompact(usageTotals(totals?.usage).output)}`" />
           <StatTile class="cost-tile" :label="summary?.scope === 'lifetime' ? '累计已知费用 · USD' : '范围已知费用 · USD'" :value="totals ? dollars(totals.known_amount_nano) : '—'" icon="data_bar_vertical" :caption="totals ? pricingCoverage(totals) : '正在加载…'" />
         </section>
+        <section class="card" aria-labelledby="trend-title">
+          <div class="row wrap section-head">
+            <div class="grow">
+              <h2 id="trend-title" class="t-body-strong">用量趋势</h2>
+              <p v-if="trend" class="t-caption t-secondary">{{ trend.unit === 'hour' ? '按小时' : '按天' }} · {{ timezone }}</p>
+            </div>
+            <div v-if="trend" class="segmented" role="group" aria-label="趋势指标">
+              <button v-for="(label, key) in trendMetrics" :key="key" :aria-pressed="trendMetric === key" @click="trendMetric = key">{{ label }}</button>
+            </div>
+          </div>
+          <div v-if="trendError" class="trend-message">
+            <FInfoBar severity="error" title="趋势加载失败" :message="trendError" />
+          </div>
+          <p v-else-if="trendNote" class="trend-message t-caption t-secondary">{{ trendNote }}</p>
+          <template v-else-if="trend">
+            <TrendChart :slots="trend.slots" :unit="trend.unit" :metric="trendMetric" :loading="loading" />
+            <p v-if="trend.clipped" class="trend-message t-caption t-secondary">“累计”的趋势只显示最近 366 天。</p>
+          </template>
+        </section>
         <section class="card">
           <div class="row wrap section-head">
             <h2 class="t-body-strong grow">分组明细</h2>
@@ -382,6 +423,7 @@ function exportCsv() {
 .filters label { display: grid; gap: 6px; flex: 1 1 160px; min-width: 0; }
 .filters .select, .filters .input { width: 100%; min-width: 0; }
 .section-head { padding: 16px; }
+.trend-message { padding: 0 16px 16px; margin: 0; }
 .name { max-width: 280px; overflow-wrap: anywhere; }
 .request-link { background: transparent; border: 0; color: var(--accent); text-align: left; padding: 0; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .requests tbody tr { cursor: pointer; }

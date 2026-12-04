@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Developer-only headless screenshot tool. Never referenced by the desktop or Android hosts
+       and never included in client packages. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ais2api-client-shots</AssemblyName>
+    <RootNamespace>Ais2Api.Client.Shots</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>false</IsAotCompatible>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" />
+    <PackageReference Include="Avalonia.Skia" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Ais2Api.Acp\Ais2Api.Acp.csproj" />
+    <ProjectReference Include="..\..\src\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
+    <ProjectReference Include="..\..\src\Ais2Api.Client.UI\Ais2Api.Client.UI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reuse the in-memory ACP server, platform fakes and demo gateway from the UI test harness. -->
+    <Compile Include="..\..\tests\Ais2Api.Client.UI.Tests\TestUiHarness.cs" Link="Shared\TestUiHarness.cs" />
+    <Compile Include="..\..\tests\Ais2Api.Client.UI.Tests\SyntheticGateway.cs" Link="Shared\SyntheticGateway.cs" />
+  </ItemGroup>
+</Project>

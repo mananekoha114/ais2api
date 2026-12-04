@@ -18,18 +18,28 @@ struct DiagnosticsSources {
     Config config;
     json::array accounts;  // Store::account_status(), with "backend" and "firefox_identity"
     json::object events;   // Store::backend_events()
-    json::array journal;   // journal records, oldest first
+    json::array journal;   // failure records, oldest first
+    json::array timeline;  // journal records of any kind, oldest first
     json::object logs;     // log_sources()
     std::string platform;  // runtime_platform()
 };
 // A report users can attach to a bug report: versions, runtime and browser
-// state, counters, account states and recent failure events. It never holds
-// cookies, emails, account names or ids, request content, file paths, proxy
-// hosts or credentials, keys, fingerprint seeds or hardware strings: fields
-// are copied from an allowlist, and accounts become "account-1", ... in
-// account order.
+// state, counters, account states, recent failure events and a timeline of
+// the latest events. It never holds cookies, emails, account names or ids,
+// request content or ids, file paths, proxy hosts or credentials, keys,
+// fingerprint seeds or hardware strings: fields are copied from an
+// allowlist, accounts become "account-1", ... in account order, and requests
+// become "r1", ... in the order the report first meets them.
 json::object safe_report(const DiagnosticsSources &sources);
-// The journal's last `limit` failure records (account failures, session
-// recoveries, browser and import failures, failed generations), oldest first.
+// The journal's latest records, oldest first: the last `failure_limit`
+// failure records (account failures, session recoveries, browser and import
+// failures, failed generations) and the last `timeline_limit` records of any
+// kind. One pass over the journal.
+struct JournalExcerpt {
+    json::array failures;
+    json::array timeline;
+};
+JournalExcerpt recent_journal_records(const logs::Journal &journal, std::size_t failure_limit = 50,
+                                      std::size_t timeline_limit = 300);
 json::array recent_failure_records(const logs::Journal &journal, std::size_t limit = 50);
 } // namespace ais2api

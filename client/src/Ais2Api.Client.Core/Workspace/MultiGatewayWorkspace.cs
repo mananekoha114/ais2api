@@ -26,14 +26,14 @@ public sealed record GatewayProfile
     public string? DataDir { get; init; }
     public string? RemoteEndpoint { get; init; }
     public string? CredentialKey { get; init; }
-    public bool AutoConnect { get; init; } = true;
+    public bool AutoConnect { get; set; } = true;
 }
 
 public sealed record WorkspaceProfilesDocument
 {
-    public int Version { get; init; } = 1;
-    public string? ActiveProfileId { get; init; }
-    public List<GatewayProfile> Profiles { get; init; } = [];
+    public int Version { get; set; } = 1;
+    public string? ActiveProfileId { get; set; }
+    public List<GatewayProfile> Profiles { get; set; } = [];
 }
 
 public sealed class GatewayWorkspaceEntry
@@ -85,6 +85,7 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
 
     public event Action<GatewayWorkspaceEntry>? GatewayAdded;
     public event Action<string>? GatewayRemoved;
+    public event Action<GatewayWorkspaceEntry>? GatewayUpdated;
     public event Action<string?>? ActiveGatewayChanged;
     public event Action<GatewayWorkspaceEntry>? GatewayStateChanged;
 
@@ -143,6 +144,34 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
         }
 
         return entry;
+    }
+
+    /// <summary>
+    /// Replaces an existing profile's saved metadata in place without disconnecting its live session.
+    /// </summary>
+    public GatewayWorkspaceEntry UpdateProfile(GatewayProfile profile)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ValidateProfile(profile);
+
+        if (!_entries.TryGetValue(profile.Id, out GatewayWorkspaceEntry? entry))
+        {
+            throw new KeyNotFoundException($"Gateway profile '{profile.Id}' not found.");
+        }
+
+        entry.Profile = profile;
+        GatewayUpdated?.Invoke(entry);
+        return entry;
+    }
+
+    /// <summary>Records or clears the last error message for a gateway profile and notifies listeners.</summary>
+    public void SetGatewayError(string profileId, string? error)
+    {
+        if (_entries.TryGetValue(profileId, out GatewayWorkspaceEntry? entry))
+        {
+            entry.LastError = string.IsNullOrWhiteSpace(error) ? null : error;
+            GatewayStateChanged?.Invoke(entry);
+        }
     }
 
     public void SetActiveGateway(string profileId)
@@ -308,8 +337,13 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(document);
         int loaded = 0;
 
-        foreach (GatewayProfile profile in document.Profiles)
+        foreach (GatewayProfile profile in document.Profiles ?? [])
         {
+            if (profile is null)
+            {
+                continue;
+            }
+
             if (profile.Kind == GatewayProfileKind.LocalIpc && !SupportsLocalGateways)
             {
                 continue;

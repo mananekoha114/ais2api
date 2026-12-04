@@ -6,9 +6,13 @@
 
   <ItemGroup>
     <PackageReference Include="Avalonia" />
-    <PackageReference Include="Avalonia.Themes.Fluent" />
-    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Avalonia.Themes.Fluent2" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Brand mark for the title bar; the packaging icons live in client/assets. -->
+    <AvaloniaResource Include="..\..\assets\ais2api-64.png" Link="Assets\ais2api-64.png" />
   </ItemGroup>
 
   <ItemGroup>

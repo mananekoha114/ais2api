@@ -1,130 +1,486 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.DashboardQueueView"
              x:DataType="vm:DashboardQueueViewModel">
+  <!--
+    Overview, laid out like the Windows 11 Settings home page: KPI tiles, then cards with a 20px icon
+    and a title (the live request with its tok/s trend and the waiting queue, account routing beside
+    the quick actions, account health) and, for a local gateway, the first-run setup as a settings
+    expander.
+  -->
+  <UserControl.Styles>
+    <!--
+      Routing and quick actions share a row (1.4fr / 1fr) and stack when the row is narrow. The grid
+      positions come from these styles only: a local Grid.Column would override them.
+    -->
+    <Style Selector="Grid.columns > Border.quick-actions">
+      <Setter Property="Grid.Column" Value="1" />
+    </Style>
+    <Style Selector="Grid.columns.narrow > Border">
+      <Setter Property="Grid.Column" Value="0" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+    </Style>
+    <Style Selector="Grid.columns.narrow > Border.quick-actions">
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Margin" Value="0,12,0,0" />
+    </Style>
+
+    <!-- Rows of the health list and the waiting queue, divided by lines. -->
+    <Style Selector="Border.row">
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="16,10" />
+    </Style>
+    <Style Selector="Border.row.inset">
+      <Setter Property="Padding" Value="0,8" />
+    </Style>
+
+    <!-- Live request metrics: a caption over a tabular value. -->
+    <Style Selector="StackPanel.metric">
+      <Setter Property="Spacing" Value="2" />
+      <Setter Property="MinWidth" Value="88" />
+    </Style>
+    <Style Selector="StackPanel.metric > TextBlock.value">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeSubtitle}" />
+      <Setter Property="LineHeight" Value="28" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontFeatures" Value="+tnum" />
+    </Style>
+
+    <!-- Card header: a 20px icon, the title and an optional command on the right. -->
+    <Style Selector="Grid.card-header">
+      <Setter Property="MinHeight" Value="32" />
+    </Style>
+    <Style Selector="Grid.card-header > c|FluentIcon">
+      <Setter Property="Width" Value="20" />
+      <Setter Property="Height" Value="20" />
+      <Setter Property="Margin" Value="0,0,12,0" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+    </Style>
+
+    <!-- Quick actions: clickable rows with an icon, a title, a description and a chevron. -->
+    <Style Selector="Button.action-row">
+      <Setter Property="Margin" Value="-8,0" />
+      <Setter Property="Padding" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.action-row c|FluentIcon.chevron">
+      <Setter Property="Width" Value="13" />
+      <Setter Property="Height" Value="13" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+
+    <Style Selector="c|FluentIcon.star">
+      <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBrush}" />
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+    </Style>
+  </UserControl.Styles>
+
   <ScrollViewer>
-    <StackPanel Spacing="16">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-          <Button Content="刷新" Command="{Binding RefreshCommand}" />
-          <Button Content="探测全账号" Command="{Binding ProbeAllAccountsCommand}" />
-          <Button Content="重载配置" Command="{Binding ReloadConfigCommand}" />
-        </StackPanel>
-        <TextBlock Text="服务概览与实时活动队列" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-      </DockPanel>
-
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
-
-      <!-- Status metrics -->
-      <WrapPanel Orientation="Horizontal">
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="服务状态" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding ServiceStateText}" FontSize="16" FontWeight="SemiBold" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.DashboardTitle}">
+        <Button Command="{Binding RefreshCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <c:FluentIcon Icon="arrow_clockwise" />
+            <TextBlock Text="{x:Static l:Tr.Refresh}" />
           </StackPanel>
-        </Border>
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="版本 / 运行时长" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding VersionText}" FontSize="15" FontWeight="SemiBold" />
-            <TextBlock Text="{Binding UptimeText}" FontSize="12" />
-          </StackPanel>
-        </Border>
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="当前执行账号" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding ActiveAccountText}" FontSize="15" FontWeight="SemiBold" />
-          </StackPanel>
-        </Border>
-        <Border Padding="12" Margin="0,0,10,10" MinWidth="150" BorderThickness="1" CornerRadius="4"
-                BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-          <StackPanel Spacing="4">
-            <TextBlock Text="排队 / 连接 / 日志" FontSize="12" Opacity="0.75" />
-            <TextBlock Text="{Binding QueuedCountText}" FontSize="15" FontWeight="SemiBold" />
-            <TextBlock Text="{Binding LoggingHealthText}" FontSize="12" />
-          </StackPanel>
-        </Border>
-      </WrapPanel>
+        </Button>
+      </c:PageHeader>
 
-      <Border Padding="12" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <StackPanel Spacing="4">
-          <TextBlock Text="内置运行引擎状态" FontSize="12" Opacity="0.75" />
-          <TextBlock Text="{Binding RuntimeEnginesSummaryText}" FontWeight="SemiBold" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
+      <StackPanel Spacing="12">
+        <c:InfoBar Severity="Error"
+                   Title="{x:Static l:Tr.LoadFailed}"
+                   Message="{Binding ErrorMessage}"
+                   IsClosable="False"
+                   IsVisible="{Binding HasError}" />
+        <c:InfoBar Severity="Warning"
+                   Title="{x:Static l:Tr.ServiceNotReady}"
+                   Message="{Binding ReadinessText}"
+                   IsClosable="False"
+                   IsVisible="{Binding IsNotReady}" />
+        <c:InfoBar Severity="Warning"
+                   Title="{x:Static l:Tr.LogBacklog}"
+                   Message="{Binding LoggingBacklogText}"
+                   IsClosable="False"
+                   IsVisible="{Binding IsLoggingBacklogged}" />
 
-      <!-- ACP Exclusive Live Active Queue Panel -->
-      <Border Padding="14" BorderThickness="1" CornerRadius="4"
-              BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <StackPanel Spacing="10">
-          <DockPanel LastChildFill="True">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-              <Button Content="取消当前请求"
+        <c:CardGrid Classes="kpis">
+          <c:StatTile Label="{x:Static l:Tr.ServiceStatus}"
+                      Icon="pulse"
+                      Value="{Binding ServiceStateText}"
+                      Caption="{Binding ServiceCaption}"
+                      StatusText="{Binding ServiceBadgeText}"
+                      StatusTone="{Binding ServiceBadgeTone}"
+                      StatusIcon="{Binding ServiceBadgeIcon}" />
+          <c:StatTile Label="{x:Static l:Tr.AvailableAccounts}"
+                      Icon="people"
+                      Value="{Binding AccountsValueText}"
+                      Caption="{Binding AccountsCaption}" />
+          <c:StatTile Label="{x:Static l:Tr.QueuedAndConnections}"
+                      Icon="timer"
+                      Value="{Binding QueueValueText}"
+                      Caption="{x:Static l:Tr.QueuedAndConnectionsCaption}" />
+          <c:StatTile Label="{x:Static l:Tr.TotalRequestsKpi}"
+                      Icon="data_bar_vertical"
+                      Value="{Binding RequestsValueText}"
+                      Caption="{Binding RequestsCaption}" />
+          <c:StatTile Label="{x:Static l:Tr.TotalTokensKpi}"
+                      Icon="sparkle"
+                      Value="{Binding TokensValueText}"
+                      Caption="{x:Static l:Tr.TotalTokensCaption}" />
+        </c:CardGrid>
+
+        <!-- Live request: pushed by request.live; the trend is the speed between pushes. -->
+        <Border Classes="card">
+          <StackPanel Spacing="12">
+            <Grid Classes="card-header" ColumnDefinitions="Auto,*,Auto">
+              <c:FluentIcon Icon="live" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.LiveRequest}" />
+                <c:StatusBadge Tone="Success" Text="{x:Static l:Tr.Generating}" IsVisible="{Binding HasActiveRequest}" />
+              </StackPanel>
+              <Button Grid.Column="2"
+                      Classes="subtle"
                       Command="{Binding CancelActiveRequestCommand}"
-                      IsEnabled="{Binding HasActiveRequest}" />
-              <Button Content="排空等待队列"
-                      Command="{Binding DrainWaitingQueueCommand}" />
+                      IsVisible="{Binding HasActiveRequest}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="dismiss" />
+                  <TextBlock Text="{x:Static l:Tr.CancelRequest}" />
+                </StackPanel>
+              </Button>
+            </Grid>
+
+            <TextBlock Classes="secondary"
+                       TextWrapping="Wrap"
+                       Text="{x:Static l:Tr.NoActiveRequest}"
+                       IsVisible="{Binding !HasActiveRequest}" />
+
+            <StackPanel Spacing="12" IsVisible="{Binding HasActiveRequest}">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="body-strong truncate">
+                  <Run Text="{Binding ActiveAccountText}" />
+                  <Run Foreground="{DynamicResource Ais.TextSecondaryBrush}" Text=" · " />
+                  <Run Text="{Binding ActiveModelText}" />
+                </TextBlock>
+                <TextBlock Classes="caption secondary"
+                           TextWrapping="Wrap"
+                           Text="{Binding ActiveDetailText}"
+                           IsVisible="{Binding ActiveDetailText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
+              <WrapPanel ItemSpacing="32" LineSpacing="12">
+                <StackPanel Classes="metric">
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.Elapsed}" />
+                  <TextBlock Classes="value" Text="{Binding ActiveElapsedText}" />
+                </StackPanel>
+                <StackPanel Classes="metric">
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.FirstToken}" />
+                  <TextBlock Classes="value" Text="{Binding ActiveTtftText}" />
+                </StackPanel>
+                <StackPanel Classes="metric">
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.SpeedTps}" />
+                  <TextBlock Classes="value" Text="{Binding ActiveTpsText}" />
+                </StackPanel>
+                <StackPanel Classes="metric">
+                  <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.TokensGenerated}" />
+                  <TextBlock Classes="value" Text="{Binding ActiveTokensText}" />
+                </StackPanel>
+              </WrapPanel>
+              <c:Sparkline Height="40"
+                           Values="{Binding TokensPerSecondSamples}"
+                           IsVisible="{Binding HasTokensPerSecondTrend}"
+                           AutomationProperties.Name="{x:Static l:Tr.SpeedTrend}" />
             </StackPanel>
-            <TextBlock Text="实时活动队列（ACP v2 独占）" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
-          </DockPanel>
 
-          <TextBlock Text="{Binding ActiveRequestSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding ActiveRequestMetrics}" IsVisible="{Binding HasActiveRequest}" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+            <Border Classes="divider" Margin="0" />
 
-          <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-            <StackPanel>
-              <Grid ColumnDefinitions="*,140,*,90,90" Margin="8,6">
-                <TextBlock Grid.Column="0" Text="请求 ID" FontWeight="SemiBold" />
-                <TextBlock Grid.Column="1" Text="接口" FontWeight="SemiBold" />
-                <TextBlock Grid.Column="2" Text="模型" FontWeight="SemiBold" />
-                <TextBlock Grid.Column="3" Text="等待" FontWeight="SemiBold" />
-                <TextBlock Grid.Column="4" Text="操作" FontWeight="SemiBold" />
-              </Grid>
-              <ListBox ItemsSource="{Binding WaitingRequests}" MinHeight="100">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
-                    <Grid ColumnDefinitions="*,140,*,90,90">
-                      <TextBlock Grid.Column="0" Text="{Binding RequestId}" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="1" Text="{Binding EndpointLabel}" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="2" Text="{Binding Model}" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="3" Text="{Binding WaitDisplay}" VerticalAlignment="Center" />
-                      <Button Grid.Column="4" Content="取消"
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <TextBlock Classes="body-strong" VerticalAlignment="Center">
+                <Run Text="{x:Static l:Tr.WaitingQueueOpen}" /><Run Text="{Binding WaitingRequests.Count}" /><Run Text="{x:Static l:Tr.ParenClose}" />
+              </TextBlock>
+              <Button Grid.Column="1"
+                      Classes="subtle"
+                      Command="{Binding DrainWaitingQueueCommand}"
+                      IsEnabled="{Binding HasWaitingRequests}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="eraser" />
+                  <TextBlock Text="{x:Static l:Tr.ClearQueue}" />
+                </StackPanel>
+              </Button>
+            </Grid>
+            <TextBlock Classes="caption secondary"
+                       Text="{x:Static l:Tr.NoQueuedRequests}"
+                       IsVisible="{Binding !HasWaitingRequests}" />
+            <ItemsControl ItemsSource="{Binding WaitingRequests}" IsVisible="{Binding HasWaitingRequests}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:WaitingRequestItemViewModel">
+                  <Border Classes="row inset">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Classes="truncate" Text="{Binding Model}" />
+                        <TextBlock Classes="caption secondary truncate">
+                          <Run Text="{Binding EndpointLabel}" />
+                          <Run Text=" · " />
+                          <Run Text="{Binding StreamLabel}" />
+                        </TextBlock>
+                      </StackPanel>
+                      <TextBlock Grid.Column="1"
+                                 Classes="caption secondary tabular"
+                                 VerticalAlignment="Center"
+                                 Text="{Binding WaitDisplay}" />
+                      <Button Grid.Column="2"
+                              Classes="subtle icon"
+                              ToolTip.Tip="{x:Static l:Tr.CancelThisRequest}"
+                              AutomationProperties.Name="{x:Static l:Tr.CancelThisRequest}"
                               Command="{Binding $parent[UserControl].((vm:DashboardQueueViewModel)DataContext).CancelRequestCommand}"
-                              CommandParameter="{Binding RequestId}" />
+                              CommandParameter="{Binding RequestId}">
+                        <c:FluentIcon Icon="dismiss" />
+                      </Button>
                     </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+
+        <Grid Classes="columns"
+              ColumnDefinitions="1.4*,*"
+              RowDefinitions="Auto,Auto"
+              ColumnSpacing="12"
+              c:Adaptive.NarrowWidth="720">
+          <Border Classes="card routing">
+            <StackPanel Spacing="12">
+              <Grid Classes="card-header" ColumnDefinitions="Auto,*,Auto">
+                <c:FluentIcon Icon="people" />
+                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.AccountRouting}" />
+                <Button Grid.Column="2"
+                        Classes="link"
+                        Content="{x:Static l:Tr.ManageAccounts}"
+                        Command="{Binding RequestNavigationCommand}"
+                        CommandParameter="{x:Static svc:NavigationModule.Accounts}" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="24" RowSpacing="10">
+                <TextBlock Classes="secondary" Text="{x:Static l:Tr.PreferredAccount}" />
+                <DockPanel Grid.Column="1">
+                  <c:FluentIcon Classes="star"
+                                Margin="0,0,6,0"
+                                Icon="star"
+                                IsFilled="True"
+                                IsVisible="{Binding HasPreferredAccount}" />
+                  <TextBlock Classes="truncate" Text="{Binding PreferredAccountText}" />
+                </DockPanel>
+                <TextBlock Grid.Row="1" Classes="secondary" Text="{x:Static l:Tr.NextCandidate}" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Classes="truncate" Text="{Binding NextAccountText}" />
+                <TextBlock Grid.Row="2" Classes="secondary" Text="{x:Static l:Tr.GeneratingNow}" />
+                <DockPanel Grid.Row="2" Grid.Column="1">
+                  <Ellipse Classes="dot success" Margin="0,0,8,0" IsVisible="{Binding IsGenerating}" />
+                  <TextBlock Classes="truncate"
+                             Classes.secondary="{Binding !IsGenerating}"
+                             Text="{Binding GeneratingAccountText}" />
+                </DockPanel>
+              </Grid>
+              <TextBlock Classes="caption tertiary"
+                         TextWrapping="Wrap"
+                         Text="{x:Static l:Tr.RoutingNote}" />
             </StackPanel>
           </Border>
-        </StackPanel>
-      </Border>
 
-      <!-- First-run local setup wizard -->
-      <Expander Header="本机首次环境准备向导（init / setup）"
-                IsVisible="{Binding HasLocalGatewayHost}"
-                IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
-        <StackPanel Spacing="8" Margin="0,8,0,0">
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <ComboBox Width="180"
-                      ItemsSource="{Binding SetupBackendOptions}"
-                      SelectedItem="{Binding SetupBackend}" />
-            <Button Content="执行本机环境初始化" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}" />
+          <Border Classes="card quick-actions">
+            <StackPanel Spacing="4">
+              <Grid Classes="card-header" Margin="0,0,0,4" ColumnDefinitions="Auto,*">
+                <c:FluentIcon Icon="options" />
+                <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.QuickActions}" />
+              </Grid>
+              <Button Classes="subtle action-row" Command="{Binding ProbeAllAccountsCommand}" IsEnabled="{Binding CanStartProbe}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="scan" IsVisible="{Binding !IsProbing}" />
+                    <c:ProgressRing IsActive="{Binding IsProbing}" IsVisible="{Binding IsProbing}" />
+                  </Panel>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.ProbeAllAccounts}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{x:Static l:Tr.ProbeAllAccountsHint}" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
+                </Grid>
+              </Button>
+              <Button Classes="subtle action-row" Command="{Binding RotateNextCommand}" IsEnabled="{Binding CanStartRotate}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="arrow_next" IsVisible="{Binding !IsRotating}" />
+                    <c:ProgressRing IsActive="{Binding IsRotating}" IsVisible="{Binding IsRotating}" />
+                  </Panel>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.SwitchToNextAccount}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{x:Static l:Tr.SwitchToNextAccountHint}" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
+                </Grid>
+              </Button>
+              <Button Classes="subtle action-row" Command="{Binding RefreshModelsCommand}" IsEnabled="{Binding CanStartAction}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="cube" IsVisible="{Binding !IsRefreshingModels}" />
+                    <c:ProgressRing IsActive="{Binding IsRefreshingModels}" IsVisible="{Binding IsRefreshingModels}" />
+                  </Panel>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.RefreshModelList}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{Binding ModelCountCaption}" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
+                </Grid>
+              </Button>
+              <Button Classes="subtle action-row" Command="{Binding ReloadConfigCommand}" IsEnabled="{Binding CanStartAction}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                  <Panel Width="20" Height="20">
+                    <c:FluentIcon Width="20" Height="20" Icon="arrow_sync" IsVisible="{Binding !IsReloading}" />
+                    <c:ProgressRing IsActive="{Binding IsReloading}" IsVisible="{Binding IsReloading}" />
+                  </Panel>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="truncate" Text="{x:Static l:Tr.ReloadConfigFile}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{x:Static l:Tr.ReloadConfigFileHint}" />
+                  </StackPanel>
+                  <c:FluentIcon Grid.Column="2" Classes="chevron" Icon="chevron_right" />
+                </Grid>
+              </Button>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <Border Classes="card flush">
+          <StackPanel>
+            <Grid Classes="card-header" Margin="16,16,16,8" ColumnDefinitions="Auto,*,Auto">
+              <c:FluentIcon Icon="shield" />
+              <TextBlock Grid.Column="1" Classes="body-strong" VerticalAlignment="Center" Text="{x:Static l:Tr.AccountHealthTitle}" />
+              <TextBlock Grid.Column="2" Classes="caption secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.SuccessRateAllModels}" />
+            </Grid>
+            <StackPanel Margin="16,0,16,16" Spacing="8" IsVisible="{Binding !HasLoaded}">
+              <Border Classes="skeleton" Height="40" />
+              <Border Classes="skeleton" Height="40" />
+              <Border Classes="skeleton" Height="40" />
+            </StackPanel>
+            <StackPanel Margin="16,0,16,16" Orientation="Horizontal" Spacing="4" IsVisible="{Binding ShowNoAccounts}">
+              <TextBlock Classes="secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.NoAccountsYet}" />
+              <Button Classes="link"
+                      Content="{x:Static l:Tr.GoImport}"
+                      Command="{Binding RequestNavigationCommand}"
+                      CommandParameter="{x:Static svc:NavigationModule.Accounts}" />
+            </StackPanel>
+            <ItemsControl Margin="0,0,0,4"
+                          ItemsSource="{Binding AccountHealth}"
+                          Grid.IsSharedSizeScope="True"
+                          c:Adaptive.NarrowWidth="560">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:AccountHealthItemViewModel">
+                  <Border Classes="row">
+                    <Grid RowDefinitions="Auto,Auto">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="HealthTier" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="HealthState" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center">
+                        <c:ShrinkFirstPanel>
+                          <TextBlock Classes="body-strong truncate" Text="{Binding Label}" />
+                          <c:FluentIcon Classes="star"
+                                        VerticalAlignment="Center"
+                                        Icon="star"
+                                        IsFilled="True"
+                                        IsVisible="{Binding IsPreferred}"
+                                        ToolTip.Tip="{x:Static l:Tr.PreferredAccount}" />
+                        </c:ShrinkFirstPanel>
+                        <TextBlock Classes="caption secondary truncate" Text="{Binding Caption}" />
+                      </StackPanel>
+                      <Border Grid.Column="1"
+                              Classes="badge"
+                              Classes.outline="{Binding TierKnown}"
+                              Margin="16,0,0,0"
+                              ToolTip.Tip="{Binding TierTitle}">
+                        <TextBlock VerticalAlignment="Center" Text="{Binding TierText}" />
+                      </Border>
+                      <c:StatusBadge Grid.Column="2"
+                                     Margin="8,0,0,0"
+                                     HorizontalAlignment="Left"
+                                     Tone="{Binding StateTone}"
+                                     Icon="{Binding StateIcon}"
+                                     Text="{Binding StateText}" />
+                      <c:SuccessMeter Grid.Column="3"
+                                      c:Adaptive.ShowWhen="Wide"
+                                      Width="200"
+                                      Margin="16,0,0,0"
+                                      Success="{Binding Success}"
+                                      Failure="{Binding Failure}" />
+                      <c:SuccessMeter Grid.Row="1"
+                                      Grid.ColumnSpan="4"
+                                      c:Adaptive.ShowWhen="Narrow"
+                                      Margin="0,8,0,0"
+                                      Success="{Binding Success}"
+                                      Failure="{Binding Failure}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
           </StackPanel>
-          <ListBox ItemsSource="{Binding SetupProgressLines}" MaxHeight="160">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="x:String">
-                <TextBlock Text="{Binding}" FontSize="12" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </StackPanel>
-      </Expander>
+        </Border>
+
+        <c:SettingsExpander Icon="arrow_download"
+                            Header="{x:Static l:Tr.LocalSetup}"
+                            Description="{Binding RuntimeEnginesSummaryText}"
+                            IsVisible="{Binding HasLocalGatewayHost}"
+                            IsExpanded="{Binding IsSetupWizardExpanded, Mode=TwoWay}">
+          <c:SettingsCard Header="{x:Static l:Tr.FirefoxBackend}" Description="{Binding SelectedSetupBackend.Hint}">
+            <ComboBox MinWidth="200"
+                      ItemsSource="{Binding SetupBackendChoices}"
+                      SelectedItem="{Binding SelectedSetupBackend}"
+                      AutomationProperties.Name="{x:Static l:Tr.FirefoxBackend}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:BackendChoice">
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </c:SettingsCard>
+          <c:SettingsCard Header="{x:Static l:Tr.PrepareRuntime}"
+                          Description="{x:Static l:Tr.PrepareRuntimeHint}">
+            <Button Classes="accent" Command="{Binding RunLocalSetupCommand}" IsEnabled="{Binding !IsSetupRunning}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <c:ProgressRing IsActive="{Binding IsSetupRunning}" IsVisible="{Binding IsSetupRunning}" />
+                <c:FluentIcon Icon="arrow_download" IsVisible="{Binding !IsSetupRunning}" />
+                <TextBlock Text="{x:Static l:Tr.Prepare}" />
+              </StackPanel>
+            </Button>
+          </c:SettingsCard>
+          <c:SettingsCard Header="{x:Static l:Tr.Output}" IsStacked="True" IsVisible="{Binding HasSetupProgress}">
+            <Border Classes="code-block" MaxHeight="220">
+              <ScrollViewer>
+                <ItemsControl ItemsSource="{Binding SetupProgressLines}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <TextBlock Text="{Binding}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </Border>
+          </c:SettingsCard>
+        </c:SettingsExpander>
+
+        <TextBlock Classes="caption tertiary"
+                   Margin="0,4,0,0"
+                   HorizontalAlignment="Center"
+                   TextAlignment="Center"
+                   TextWrapping="Wrap"
+                   Text="{Binding FooterText}"
+                   IsVisible="{Binding HasLoaded}" />
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

@@ -164,6 +164,27 @@ RequestQuery parse_request_query(const json::object &params, bool summary) {
     return q;
 }
 
+// The filter and bucket width (seconds, default 3600) of domain.usage.timeseries.
+std::pair<RequestQuery, std::int64_t> parse_timeseries_query(const json::object &params) {
+    for (const auto &entry : params) {
+        const auto k = entry.key();
+        if (k != "from" && k != "from_ms" && k != "to" && k != "to_ms" && k != "model" && k != "account" &&
+            k != "bucket_seconds")
+            throw Error(400, "invalid_request_query", "Unknown time series filter");
+    }
+    RequestQuery q;
+    const auto from_val = parse_nonneg_i64(params, "from");
+    const auto from_ms_val = parse_nonneg_i64(params, "from_ms");
+    q.from = (params.contains("from") && !params.at("from").is_null()) ? from_val : from_ms_val;
+    const auto to_val = parse_nonneg_i64(params, "to");
+    const auto to_ms_val = parse_nonneg_i64(params, "to_ms");
+    q.to = (params.contains("to") && !params.at("to").is_null()) ? to_val : to_ms_val;
+    q.model = string_or(params, "model");
+    q.account = string_or(params, "account");
+    const auto *bucket = params.if_contains("bucket_seconds");
+    return {std::move(q), bucket && !bucket->is_null() ? parse_nonneg_i64(params, "bucket_seconds") : 3600};
+}
+
 #ifdef _WIN32
 
 std::wstring utf8_to_wide(std::string_view input) {
@@ -982,6 +1003,10 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             }
             if (method == "domain.usage.requests") {
                 return server.host_.store().requests(parse_request_query(params, false));
+            }
+            if (method == "domain.usage.timeseries") {
+                const auto [query, bucket_seconds] = parse_timeseries_query(params);
+                return server.host_.store().usage_timeseries(query, bucket_seconds);
             }
             if (method == "domain.usage.request") {
                 const auto id = string_or(params, "id");

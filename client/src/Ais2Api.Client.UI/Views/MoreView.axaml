@@ -1,0 +1,94 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.MoreView"
+             x:DataType="vm:MoreViewModel">
+  <!--
+    "More" tab of the narrow layout, as a Windows 11 settings list: the remaining pages as clickable
+    cards, then the active gateway with its details and the local service.
+  -->
+  <ScrollViewer>
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.NavMore}" />
+
+      <TextBlock Classes="section first" Text="{x:Static l:Tr.MorePages}" />
+      <ItemsControl ItemsSource="{Binding Shell.MoreItems}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="4" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:NavigationItemViewModel">
+            <c:SettingsCard IsClickEnabled="True"
+                            Icon="{Binding Icon}"
+                            Header="{Binding Label}"
+                            Command="{Binding $parent[UserControl].((vm:MoreViewModel)DataContext).Shell.NavigateToCommand}"
+                            CommandParameter="{Binding Module}"
+                            AutomationProperties.Name="{Binding Label}" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+
+      <TextBlock Classes="section" Text="{x:Static l:Tr.MoreGateway}" />
+      <StackPanel Spacing="4">
+        <c:InfoBar Severity="Error"
+                   Title="{x:Static l:Tr.GatewayStatusFailed}"
+                   Message="{Binding Shell.GatewayErrorText}"
+                   IsClosable="False"
+                   IsVisible="{Binding Shell.HasGatewayError}" />
+        <c:SettingsExpander Icon="server"
+                            Header="{Binding Shell.ActiveGatewayName}"
+                            Description="{Binding Shell.ActiveGatewayKindText}"
+                            IsExpanded="True">
+          <c:SettingsExpander.Content>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:StatusDot Tone="{Binding Shell.HealthTone}" />
+              <TextBlock VerticalAlignment="Center" Text="{Binding Shell.HealthText}" />
+            </StackPanel>
+          </c:SettingsExpander.Content>
+          <c:SettingsCard Header="{x:Static l:Tr.Version}">
+            <SelectableTextBlock Classes="tabular secondary" Text="{Binding Shell.GatewayVersionText}" />
+          </c:SettingsCard>
+          <c:SettingsCard Header="{x:Static l:Tr.Uptime}">
+            <TextBlock Classes="tabular secondary" Text="{Binding Shell.GatewayUptimeText}" />
+          </c:SettingsCard>
+          <c:SettingsCard Header="{x:Static l:Tr.Address}">
+            <SelectableTextBlock Classes="secondary" TextWrapping="Wrap" Text="{Binding Shell.GatewayAddressText}" />
+          </c:SettingsCard>
+          <c:SettingsCard Header="{x:Static l:Tr.LocalService}"
+                          Description="{Binding Shell.LocalServiceStatusText}"
+                          IsVisible="{Binding Shell.SupportsLocalGatewayHost}">
+            <WrapPanel ItemSpacing="8" LineSpacing="8">
+              <Button Command="{Binding Shell.StartLocalServiceCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="play" />
+                  <TextBlock Text="{x:Static l:Tr.Start}" />
+                </StackPanel>
+              </Button>
+              <Button Command="{Binding Shell.StopLocalServiceCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="stop" />
+                  <TextBlock Text="{x:Static l:Tr.Stop}" />
+                </StackPanel>
+              </Button>
+              <Button Command="{Binding Shell.RestartLocalServiceCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon Icon="arrow_clockwise" />
+                  <TextBlock Text="{x:Static l:Tr.Restart}" />
+                </StackPanel>
+              </Button>
+            </WrapPanel>
+          </c:SettingsCard>
+          <c:SettingsCard IsClickEnabled="True"
+                          Header="{x:Static l:Tr.SwitchOrAddGateway}"
+                          Command="{Binding Shell.NavigateToCommand}"
+                          CommandParameter="{x:Static svc:NavigationModule.WorkspaceConnect}" />
+        </c:SettingsExpander>
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

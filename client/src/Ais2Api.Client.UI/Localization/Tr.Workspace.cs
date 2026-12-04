@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Mana Nekoha (mananekoha114)
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+namespace Ais2Api.Client.UI.Localization;
+
+/// <summary>The workspace page and the "add gateway" dialog: local and remote gateway profiles and connections.</summary>
+public static partial class Tr
+{
+    public static string WorkspaceTitle => T("工作区", "Workspace");
+    public static string GatewaysSection => T("网关", "Gateways");
+    public static string GatewayList => T("网关列表", "Gateway list");
+    public static string AddGateway => T("添加网关", "Add gateway");
+    public static string AddAndConnect => T("添加并连接", "Add and connect");
+    public static string GatewayKind => T("网关类型", "Gateway type");
+    public static string GatewayKindLocal => T("本机", "Local");
+    public static string GatewayKindRemote => T("远程", "Remote");
+    public static string LocalGatewayHint => T(
+        "经系统管道或 Unix 套接字连接这台设备上的网关，不需要密码。",
+        "Connects to the gateway on this device over a system pipe or Unix socket, without a password.");
+    public static string RemoteGatewayHint => T(
+        "经 WSS 连接远程网关的 /api/acp/v1，用管理密钥应答它的挑战。",
+        "Connects to a remote gateway's /api/acp/v1 over WSS, answering its challenge with the admin key.");
+    public static string GatewayNameLabel => T("名称", "Name");
+    public static string GatewayDataDirLabel => T("数据目录", "Data folder");
+    public static string GatewayDataDirHint => T("包含 acp.endpoint.json 的目录。", "The folder that contains acp.endpoint.json.");
+    public static string GatewayAddressLabel => T("地址", "Address");
+    public static string AdminKeyLabel => T("管理密钥", "Admin key");
+    public static string RememberAdminKey => T("在系统凭据库中记住管理密钥（取消则仅本次会话有效）", "Remember the admin key in the system credential store (otherwise only for this session)");
+    public static string ConnectingGateway => T("正在连接…", "Connecting…");
+    public static string CurrentGateway => T("当前", "Current");
+    public static string Connect => T("连接", "Connect");
+    public static string Disconnect => T("断开", "Disconnect");
+    public static string ConnectOnStartup => T("启动时自动连接", "Connect on startup");
+    public static string Remove => T("移除", "Remove");
+    public static string RemoveGatewayTitle(string name) => T($"移除网关“{name}”？", $"Remove the gateway “{name}”?");
+    public static string RemoveGatewayMessage => T(
+        "只移除这个档案和记住的管理密钥，网关本身不受影响。",
+        "Only the profile and its remembered admin key are removed; the gateway itself is not affected.");
+    public static string NoGatewaysTitle => T("还没有网关", "No gateways yet");
+    public static string NoGatewaysMessage => T(
+        "添加本机或远程网关后，就可以管理它的账号、密钥和用量。",
+        "Add a local or remote gateway to manage its accounts, keys and usage.");
+    public static string LocalIpcKind => T("本机 IPC（免密）", "Local IPC (no password)");
+    public static string RemoteWssKind => T("远程 WSS", "Remote WSS");
+    public static string DefaultLocalProfileName => T("本机托管网关", "Local gateway");
+    public static string DefaultRemoteProfileName => T("远程网关", "Remote gateway");
+    public static string MacOsRemoteOnly => T("macOS 仅支持远程 WSS 网关模式。", "macOS supports remote WSS gateways only.");
+    public static string EnterLocalDataDir => T("请填写本机网关数据目录。", "Enter the local gateway's data folder.");
+    public static string ConnectedLocalIpc => T("已通过本机 IPC 免密连接", "Connected over local IPC");
+    public static string EnterRemoteAddress => T("请输入有效的远程 WSS / HTTP(S) 网关地址。", "Enter a valid remote WSS or HTTP(S) gateway address.");
+    public static string RemoteNeedsAdminKey => T("远程连接必须提供管理密钥。", "A remote connection needs the admin key.");
+    public static string RemoteConnected => T("已连接远程网关", "Connected to the remote gateway");
+    public static string GatewayConnectedOk => T("网关连接成功", "Gateway connected");
+    public static string Disconnected => T("已断开连接", "Disconnected");
+    public static string ProfileRemoved => T("已移除网关档案", "Gateway profile removed");
+}

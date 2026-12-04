@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Workspace;
+
 namespace Ais2Api.Client.Core.Abstractions;
 
 /// <summary>
@@ -280,5 +282,56 @@ public static class PathResolutionRules
         }
 
         return $"{scheme}://{host}:{port}";
+    }
+
+    /// <summary>
+    /// Derives the HTTP(S) base URL for API requests (<c>/v1</c> parent) from the active gateway profile
+    /// and optional gateway config listener settings. Remote WSS profiles convert <c>ws</c>/<c>wss</c>
+    /// to <c>http</c>/<c>https</c> and strip a trailing <c>/api/acp/v1</c> segment; local IPC profiles
+    /// fall back to <see cref="BuildLocalBaseUrl"/>.
+    /// </summary>
+    public static string ResolveGatewayHttpBaseUrl(GatewayProfile? profile, string? configBind, int? configPort)
+    {
+        if (profile is { Kind: GatewayProfileKind.RemoteWss, RemoteEndpoint: { Length: > 0 } endpoint } &&
+            Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out Uri? uri))
+        {
+            string? scheme = uri.Scheme.ToLowerInvariant() switch
+            {
+                "ws" or "http" => "http",
+                "wss" or "https" => "https",
+                _ => null,
+            };
+
+            if (scheme is not null)
+            {
+                var builder = new UriBuilder(uri)
+                {
+                    Scheme = scheme,
+                    Query = string.Empty,
+                    Fragment = string.Empty,
+                };
+
+                if ((scheme == "https" && uri.Scheme.Equals("wss", StringComparison.OrdinalIgnoreCase) && uri.IsDefaultPort) ||
+                    (scheme == "http" && uri.Scheme.Equals("ws", StringComparison.OrdinalIgnoreCase) && uri.IsDefaultPort))
+                {
+                    builder.Port = -1;
+                }
+
+                string path = builder.Path.TrimEnd('/');
+                const string acpSuffix = "/api/acp/v1";
+                if (path.EndsWith(acpSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    path = path[..^acpSuffix.Length].TrimEnd('/');
+                }
+
+                builder.Path = path;
+                return builder.Uri
+                    .GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)
+                    .TrimEnd('/');
+            }
+        }
+
+        ushort port = configPort is > 0 and <= 65535 ? (ushort)configPort.Value : (ushort)18451;
+        return BuildLocalBaseUrl(configBind, port);
     }
 }

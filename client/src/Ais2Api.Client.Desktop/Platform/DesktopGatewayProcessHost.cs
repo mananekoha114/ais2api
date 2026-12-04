@@ -12,6 +12,7 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 
 namespace Ais2Api.Client.Desktop.Platform;
 
@@ -27,8 +28,11 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     private readonly string? _executableOverride;
     private readonly TimeSpan _startupTimeout;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly IClientEventLog _events;
+    private readonly GatewayOutputTail _outputTail = new();
 
     private Process? _ownedProcess;
+    private volatile Process? _stopRequestedFor;
     private StreamWriter? _stderrWriter;
     private GatewayHostState _state = new();
     private int _disposed;
@@ -36,11 +40,13 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     public DesktopGatewayProcessHost(
         IPlatformPaths platformPaths,
         string? executableOverride = null,
-        TimeSpan? startupTimeout = null)
+        TimeSpan? startupTimeout = null,
+        IClientEventLog? events = null)
     {
         _platformPaths = platformPaths ?? throw new ArgumentNullException(nameof(platformPaths));
         _executableOverride = executableOverride;
         _startupTimeout = startupTimeout ?? TimeSpan.FromSeconds(10);
+        _events = events ?? ClientEventLog.Null;
         Paths = _platformPaths.Resolve();
     }
 
@@ -55,6 +61,9 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
 
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
         RunCliJsonAsync(["doctor", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+
+    public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) =>
+        RunCliJsonAsync(["diagnostics", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
 
     public static IReadOnlyList<string> BuildSetupArguments(string configFile, string dataDir, string? backend = null)
     {
@@ -120,78 +129,103 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
                 return BuildBootstrapResult(initializedNow: false, attachedExternal: true);
             }
 
-            // 3. Ensure config.json exists via `ais2api init`.
-            bool initializedNow = false;
-            if (!File.Exists(Paths.ConfigFile))
+            string stage = "init";
+            try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(Paths.ConfigFile)!);
-                Directory.CreateDirectory(Paths.DataDir);
-                await RunCliJsonAsync(["init", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken)
-                    .ConfigureAwait(false);
-                initializedNow = true;
+                return await SpawnOwnedLockedAsync(s => stage = s, cancellationToken).ConfigureAwait(false);
             }
-
-            // 4. Rotate service.log if >= 8 MiB and spawn `ais2api serve`.
-            Directory.CreateDirectory(Paths.DataDir);
-            RotateServiceLogIfNeeded(Paths.ServiceLogFile, Paths.ServiceLogRotatedFile);
-
-            string exe = ResolveExecutableOrThrow();
-            var psi = new ProcessStartInfo(exe)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                WorkingDirectory = Paths.AppDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-            };
-            psi.ArgumentList.Add("serve");
-            psi.ArgumentList.Add("--config");
-            psi.ArgumentList.Add(Paths.ConfigFile);
-            psi.ArgumentList.Add("--data-dir");
-            psi.ArgumentList.Add(Paths.DataDir);
-
-            var proc = Process.Start(psi)
-                ?? throw new InvalidOperationException($"Failed to start local gateway executable '{exe}'.");
-
-            _stderrWriter?.Dispose();
-            var logStream = new FileStream(Paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            _stderrWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
-
-            proc.OutputDataReceived += (_, e) => WriteLogLineSafe(e.Data);
-            proc.ErrorDataReceived += (_, e) => WriteLogLineSafe(e.Data);
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
-            proc.EnableRaisingEvents = true;
-            proc.Exited += (_, _) =>
-            {
-                if (ReferenceEquals(_ownedProcess, proc))
-                {
-                    UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
-                }
-            };
-
-            _ownedProcess = proc;
-
-            // 5. Wait for ACP IPC handshake readiness.
-            StatusDto? readyStatus = await WaitForLocalIpcReadyAsync(proc, _startupTimeout, cancellationToken)
-                .ConfigureAwait(false);
-
-            UpdateState(new GatewayHostState
-            {
-                Running = true,
-                AttachedExternal = false,
-                OwnedProcessId = proc.Id,
-                Status = readyStatus,
-            });
-
-            return BuildBootstrapResult(initializedNow, attachedExternal: false);
+                _events.RecordException("gateway", "gateway_start_failed", ex, ("stage", stage));
+                throw;
+            }
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>Runs <c>init</c> when needed, spawns <c>serve</c> and waits for it; the caller holds the gate.</summary>
+    private async Task<GatewayBootstrapResult> SpawnOwnedLockedAsync(Action<string> reportStage, CancellationToken cancellationToken)
+    {
+        // 3. Ensure config.json exists via `ais2api init`.
+        bool initializedNow = false;
+        if (!File.Exists(Paths.ConfigFile))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Paths.ConfigFile)!);
+            Directory.CreateDirectory(Paths.DataDir);
+            await RunCliJsonAsync(["init", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken)
+                .ConfigureAwait(false);
+            initializedNow = true;
+        }
+
+        reportStage("spawn");
+
+        // 4. Rotate service.log if >= 8 MiB and spawn `ais2api serve`.
+        Directory.CreateDirectory(Paths.DataDir);
+        RotateServiceLogIfNeeded(Paths.ServiceLogFile, Paths.ServiceLogRotatedFile);
+
+        string exe = ResolveExecutableOrThrow();
+        var psi = new ProcessStartInfo(exe)
+        {
+            WorkingDirectory = Paths.AppDir,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("serve");
+        psi.ArgumentList.Add("--config");
+        psi.ArgumentList.Add(Paths.ConfigFile);
+        psi.ArgumentList.Add("--data-dir");
+        psi.ArgumentList.Add(Paths.DataDir);
+
+        var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException($"Failed to start local gateway executable '{exe}'.");
+
+        _stderrWriter?.Dispose();
+        var logStream = new FileStream(Paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        _stderrWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+
+        _outputTail.Clear();
+        long startedAt = Environment.TickCount64;
+        proc.OutputDataReceived += (_, e) => OnChildOutput(e.Data);
+        proc.ErrorDataReceived += (_, e) => OnChildOutput(e.Data);
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        proc.EnableRaisingEvents = true;
+        proc.Exited += (_, _) =>
+        {
+            if (ReferenceEquals(_ownedProcess, proc))
+            {
+                UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
+            }
+
+            RecordExit(proc, startedAt);
+        };
+
+        _ownedProcess = proc;
+
+        // 5. Wait for ACP IPC handshake readiness.
+        reportStage("ready");
+        StatusDto? readyStatus = await WaitForLocalIpcReadyAsync(proc, _startupTimeout, cancellationToken)
+            .ConfigureAwait(false);
+
+        UpdateState(new GatewayHostState
+        {
+            Running = true,
+            AttachedExternal = false,
+            OwnedProcessId = proc.Id,
+            Status = readyStatus,
+        });
+
+        _events.Record(ClientEventLevel.Info, "gateway", "gateway_started",
+            ("initialized_now", initializedNow),
+            ("startup_ms", Environment.TickCount64 - startedAt));
+        return BuildBootstrapResult(initializedNow, attachedExternal: false);
     }
 
     /// <summary>
@@ -283,6 +317,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
             return;
         }
 
+        _stopRequestedFor = proc;
         try
         {
             if (!proc.HasExited)
@@ -531,6 +566,51 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     {
         if (line is null) return;
         try { _stderrWriter?.WriteLine(line); } catch { }
+    }
+
+    private void OnChildOutput(string? line)
+    {
+        WriteLogLineSafe(line);
+        _outputTail.Add(line);
+    }
+
+    /// <summary>
+    /// Records how the owned gateway ended: its exit code, whether this host asked it to stop, how long
+    /// it ran and, for an unexpected exit, the last lines it wrote.
+    /// </summary>
+    private void RecordExit(Process proc, long startedAt)
+    {
+        int? exitCode = null;
+        try
+        {
+            exitCode = proc.ExitCode;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+        }
+
+        bool intentional = ReferenceEquals(_stopRequestedFor, proc);
+        long uptimeMs = Environment.TickCount64 - startedAt;
+        if (intentional)
+        {
+            _events.Record(ClientEventLevel.Info, "gateway", "gateway_exited",
+                ("exit_code", exitCode), ("intentional", true), ("uptime_ms", uptimeMs));
+            return;
+        }
+
+        // Exited can run before the last output lines are handled; the parameterless WaitForExit
+        // waits for the redirected streams to end, bounded in case another process holds them open.
+        try
+        {
+            Task.Run(proc.WaitForExit).Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception ex) when (ex is AggregateException or InvalidOperationException or ObjectDisposedException)
+        {
+        }
+
+        _events.Record(ClientEventLevel.Error, "gateway", "gateway_exited",
+            ("exit_code", exitCode), ("intentional", false), ("uptime_ms", uptimeMs),
+            ("output_tail", _outputTail.Snapshot(20)));
     }
 
     private void UpdateState(GatewayHostState next)

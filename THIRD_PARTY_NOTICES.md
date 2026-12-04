@@ -84,13 +84,23 @@ Google 的 WAA 解释器和 challenge program 不纳入仓库。上述许可不�
 
 | 组件 | 许可 | 许可文本 |
 |---|---|---|
-| Avalonia UI | MIT License | [Avalonia-LICENSE.txt](licenses/client/Avalonia-LICENSE.txt) |
+| Avalonia UI（含 `Avalonia.Themes.Fluent2`） | MIT License | [Avalonia-LICENSE.txt](licenses/client/Avalonia-LICENSE.txt) |
 | .NET Runtime & Libraries | MIT License | [dotnet-runtime-LICENSE.txt](licenses/client/dotnet-runtime-LICENSE.txt) |
 | CommunityToolkit.Mvvm | MIT License | [CommunityToolkit-Mvvm-LICENSE.txt](licenses/client/CommunityToolkit-Mvvm-LICENSE.txt) |
 | SkiaSharp | MIT License | [SkiaSharp-LICENSE.txt](licenses/client/SkiaSharp-LICENSE.txt) |
 | HarfBuzzSharp | MIT License | [HarfBuzzSharp-LICENSE.txt](licenses/client/HarfBuzzSharp-LICENSE.txt) |
 | ANGLE (`av_libglesv2`) | BSD-3-Clause License | [ANGLE-LICENSE.txt](licenses/client/ANGLE-LICENSE.txt) |
 | Tmds.DBus.Protocol | MIT License | [Tmds-DBus-Protocol-LICENSE.txt](licenses/client/Tmds-DBus-Protocol-LICENSE.txt) |
+| Fluent System Icons | MIT License | [Fluent-System-Icons-LICENSE.txt](licenses/client/Fluent-System-Icons-LICENSE.txt) |
+
+Android 安装包（APK）还经由 .NET for Android 绑定包（`Xamarin.*` NuGet 包）附带以下 Java / Kotlin 库，许可文本保存在 [`licenses/client/android/`](licenses/client/android/)，随 APK 放在 `assets/notices/share/doc/ais2api/licenses/client/android/`：
+
+| 组件 | 许可 | 许可文本 |
+|---|---|---|
+| AndroidX（Activity、AppCompat、Core、Fragment、Lifecycle、SavedState、Window 等） | Apache License 2.0 | [android-java-libraries-NOTICES.txt](licenses/client/android/android-java-libraries-NOTICES.txt) |
+| Kotlin 标准库、kotlinx.coroutines、kotlinx.serialization | Apache License 2.0 | 同上 |
+| Guava ListenableFuture、JSpecify、JetBrains Java Annotations | Apache License 2.0 | 同上 |
+| .NET for Android 绑定（`Xamarin.AndroidX.*`、`Xamarin.Kotlin.*` 等） | MIT License | [dotnet-android-bindings-LICENSE.txt](licenses/client/android/dotnet-android-bindings-LICENSE.txt) |
 
 仅用于开发与测试的依赖（如单元测试框架）不随客户端发行包分发。上述组件的许可与版权声明不因 ais2api 采用 MPL 2.0 而改变。
 

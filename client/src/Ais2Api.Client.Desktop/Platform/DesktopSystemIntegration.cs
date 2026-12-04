@@ -9,9 +9,12 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Desktop.Platform.Linux;
+using Ais2Api.Client.Desktop.Platform.MacOs;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input.Platform;
 
 namespace Ais2Api.Client.Desktop.Platform;
 
@@ -20,13 +23,18 @@ namespace Ais2Api.Client.Desktop.Platform;
 /// <c>StatusNotifierWatcher</c> tray detection + XDG autostart <c>.desktop</c> + <c>xdg-open</c>,
 /// macOS MenuBar tray + <c>open</c>, and Avalonia clipboard access).
 /// </summary>
-public sealed partial class DesktopSystemIntegration : ISystemIntegration
+public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisposable
 {
     private const string WindowsRunSubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AutoStartAppName = "ais2api-client";
 
     private readonly string _executablePath;
     private readonly string _linuxAutostartFile;
+    private readonly MacOsNotificationSender _macOsNotifier = new();
+    private readonly Lock _notifierLock = new();
+    private LinuxDbusNotifier? _linuxNotifier;
+    private Func<SystemNotificationSeverity, string, string, bool>? _windowsNotifier;
+    private bool _disposed;
 
     public DesktopSystemIntegration(
         string? executablePathOverride = null,
@@ -98,10 +106,73 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration
         throw new PlatformNotSupportedException("Auto-start toggle is supported on Windows and Linux.");
     }
 
-    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    internal void SetWindowsNotificationHandler(Func<SystemNotificationSeverity, string, string, bool>? handler)
     {
-        // Non-blocking notifications are rendered via MainShellView's InfoBar banner.
-        return ValueTask.CompletedTask;
+        Volatile.Write(ref _windowsNotifier, handler);
+    }
+
+    public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) =>
+        ShowNotificationAsync(title, message, SystemNotificationSeverity.Info, cancellationToken);
+
+    public ValueTask<bool> ShowNotificationAsync(
+        string title,
+        string message,
+        SystemNotificationSeverity severity,
+        CancellationToken cancellationToken = default)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Func<SystemNotificationSeverity, string, string, bool>? handler = Volatile.Read(ref _windowsNotifier);
+            return ValueTask.FromResult(handler is not null && handler(severity, title, message));
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            LinuxDbusNotifier? linuxNotifier = GetOrCreateLinuxNotifier();
+            return linuxNotifier is not null
+                ? linuxNotifier.ShowNotificationAsync(title, message, cancellationToken)
+                : ValueTask.FromResult(false);
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            return _macOsNotifier.ShowNotificationAsync(title, message, cancellationToken);
+        }
+
+        return ValueTask.FromResult(false);
+    }
+
+    private LinuxDbusNotifier? GetOrCreateLinuxNotifier()
+    {
+        lock (_notifierLock)
+        {
+            if (_disposed)
+            {
+                return null;
+            }
+
+            _linuxNotifier ??= new LinuxDbusNotifier();
+            return _linuxNotifier;
+        }
+    }
+
+    public void Dispose()
+    {
+        LinuxDbusNotifier? linuxNotifier;
+        lock (_notifierLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            linuxNotifier = _linuxNotifier;
+            _linuxNotifier = null;
+        }
+
+        Volatile.Write(ref _windowsNotifier, null);
+        linuxNotifier?.Dispose();
     }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)

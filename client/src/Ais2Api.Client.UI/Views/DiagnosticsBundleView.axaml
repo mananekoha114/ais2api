@@ -1,0 +1,69 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.DiagnosticsBundleView"
+             x:DataType="vm:DiagnosticsBundleDialogViewModel">
+  <!-- The "export diagnostics" dialog; its primary button saves the zip. -->
+  <UserControl.Styles>
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel Spacing="12">
+    <TextBlock Classes="secondary" TextWrapping="Wrap" Text="{x:Static l:Tr.BundleIntro}" />
+
+    <StackPanel Spacing="6" IsVisible="{Binding IsPreparing}">
+      <ProgressBar IsIndeterminate="True" />
+      <TextBlock Classes="caption secondary" Text="{x:Static l:Tr.BundleCollecting}" />
+    </StackPanel>
+
+    <Border Classes="card" Padding="12,8" IsVisible="{Binding !IsPreparing}">
+      <ItemsControl ItemsSource="{Binding Sections}" Grid.IsSharedSizeScope="True">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:DiagnosticsBundleSectionRow">
+            <Grid ColumnSpacing="16" Margin="0,4">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" SharedSizeGroup="BundleLabel" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="{Binding Label}" />
+              <TextBlock Grid.Column="1"
+                         Classes="secondary"
+                         TextWrapping="Wrap"
+                         Text="{Binding Status}" />
+            </Grid>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Border>
+
+    <CheckBox IsChecked="{Binding IncludeLogs}" IsEnabled="{Binding !IsSaving}">
+      <TextBlock TextWrapping="Wrap" Text="{x:Static l:Tr.IncludeLogExcerpts}" />
+    </CheckBox>
+
+    <StackPanel Spacing="4">
+      <TextBlock Classes="field-label" Text="{x:Static l:Tr.ProblemDescription}" />
+      <TextBox Height="96"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               MaxLength="4000"
+               VerticalContentAlignment="Top"
+               Text="{Binding Description}"
+               PlaceholderText="{x:Static l:Tr.ProblemDescriptionPlaceholder}"
+               IsEnabled="{Binding !IsSaving}"
+               AutomationProperties.Name="{x:Static l:Tr.ProblemDescription}" />
+    </StackPanel>
+
+    <Button HorizontalAlignment="Left" Command="{Binding CopySummaryCommand}">
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <c:FluentIcon Icon="copy" />
+        <TextBlock Text="{x:Static l:Tr.CopySummary}" />
+      </StackPanel>
+    </Button>
+  </StackPanel>
+</UserControl>

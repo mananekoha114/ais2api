@@ -1,0 +1,93 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.AccountImportView"
+             x:DataType="vm:AccountImportViewModel">
+  <!-- Form of the "import accounts" dialog; the dialog's primary button submits it. -->
+  <UserControl.Styles>
+    <Style Selector="TextBlock.field-label">
+      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    </Style>
+    <Style Selector="TextBox.mono">
+      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel Spacing="12">
+    <ListBox Classes="segmented"
+             HorizontalAlignment="Left"
+             ItemsSource="{Binding Modes}"
+             SelectedIndex="{Binding ModeIndex}"
+             IsEnabled="{Binding CanEdit}"
+             AutomationProperties.Name="{x:Static l:Tr.ImportMode}">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:SegmentOption">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <c:FluentIcon Width="16" Height="16" VerticalAlignment="Center" Icon="{Binding Icon}" />
+            <TextBlock VerticalAlignment="Center" Text="{Binding Label}" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Description}" />
+    <c:InfoBar Severity="Error"
+               Message="{Binding Error}"
+               IsClosable="False"
+               IsVisible="{Binding HasError}" />
+    <StackPanel Spacing="4">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Classes="field-label" VerticalAlignment="Center" Text="{x:Static l:Tr.Credentials}" />
+        <Button Grid.Column="1"
+                Classes="subtle"
+                Command="{Binding ImportFromFileCommand}"
+                IsEnabled="{Binding CanEdit}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <c:FluentIcon Icon="document_arrow_down" />
+            <TextBlock Text="{x:Static l:Tr.ReadFromFile}" />
+          </StackPanel>
+        </Button>
+      </Grid>
+      <TextBox Name="CookieInput"
+               Classes="mono"
+               Height="160"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               VerticalContentAlignment="Top"
+               Text="{Binding CookieText}"
+               PlaceholderText="{x:Static l:Tr.CredentialsPlaceholder}"
+               IsEnabled="{Binding CanEdit}"
+               AutomationProperties.Name="{x:Static l:Tr.Credentials}" />
+    </StackPanel>
+    <StackPanel Spacing="4">
+      <TextBlock Classes="field-label" Text="{Binding NameLabel}" />
+      <TextBox MaxLength="128"
+               Text="{Binding AccountName}"
+               IsEnabled="{Binding CanEdit}"
+               AutomationProperties.Name="{Binding NameLabel}" />
+    </StackPanel>
+    <Grid ColumnDefinitions="*,*" ColumnSpacing="12" IsVisible="{Binding IsVerify}">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.AccountIndexOptional}" />
+        <TextBox Text="{Binding AuthUser}"
+                 PlaceholderText="0"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.AccountIndex}" />
+        <TextBlock Classes="caption critical" Text="{x:Static l:Tr.EnterOneOrTwoDigits}" IsVisible="{Binding IsAuthUserInvalid}" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Spacing="4">
+        <TextBlock Classes="field-label" Text="{x:Static l:Tr.ExpectedEmailOptional}" />
+        <TextBox Text="{Binding Email}"
+                 IsEnabled="{Binding CanEdit}"
+                 AutomationProperties.Name="{x:Static l:Tr.ExpectedEmail}" />
+      </StackPanel>
+    </Grid>
+    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsImporting}">
+      <c:ProgressRing IsActive="{Binding IsImporting}" />
+      <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{Binding BusyText}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

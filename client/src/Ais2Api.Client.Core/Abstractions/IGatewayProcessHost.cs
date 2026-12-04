@@ -15,6 +15,12 @@ public sealed record GatewayHostState
     public bool AttachedExternal { get; init; }
     public int? OwnedProcessId { get; init; }
     public StatusDto? Status { get; init; }
+
+    /// <summary>
+    /// True when a host-driven stop or restart (for example an Android notification quick action)
+    /// is user-initiated and should not trigger an unexpected service-down alert.
+    /// </summary>
+    public bool IntentionalStop { get; init; }
 }
 
 public sealed record GatewayBootstrapResult
@@ -41,6 +47,12 @@ public interface IGatewayProcessHost : IAsyncDisposable
 
     Task<JsonElement> InitAsync(CancellationToken cancellationToken = default);
     Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The gateway's allowlisted diagnostics report (<c>ais2api diagnostics</c>): from the running
+    /// service, or built from the local data when it is stopped.
+    /// </summary>
+    Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default);
 
     Task<JsonElement> RunSetupAsync(
         string? backend = null,

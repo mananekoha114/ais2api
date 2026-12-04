@@ -10,6 +10,7 @@
 #include <cctype>
 #include <deque>
 #include <map>
+#include <vector>
 
 namespace ais2api {
 namespace {
@@ -43,6 +44,56 @@ std::string proxy_scheme(std::string_view proxy) {
     for (auto known : {"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
         if (scheme == known) return scheme;
     return "other";
+}
+// The timeline's fields per journal event, beside "timestamp", "event" and
+// the account and request labels. Each is a code, flag, count or duration;
+// free text (model_discovery_not_scheduled's "reason" is an exception
+// message) and wire locations or parameter names are never copied. An event
+// missing here keeps its name and time only.
+const std::map<std::string, std::vector<std::string_view>, std::less<>> &timeline_fields() {
+    static const std::map<std::string, std::vector<std::string_view>, std::less<>> fields{
+        {"generation", {"stream", "queue_ms", "normalize_ms", "generation_ms", "input_bytes", "event_bytes",
+                        "attempts", "error"}},
+        {"generation_attempt", {"attempt"}},
+        {"generation_continuation", {"attempt", "round"}},
+        {"generation_continuation_retry", {"attempt", "round"}},
+        {"output_budget_exceeded", {"budget", "output"}},
+        {"tier_skip", {"tier", "code"}},
+        {"template_refresh", {"code"}},
+        {"session_recovery", {"code", "action"}},
+        {"backend_switch", {"from_backend", "to_backend", "code"}},
+        {"account_failure", {"kind", "code"}},
+        {"browser_failure", {"code", "phase", "status", "templateCaptured", "bridgeSource", "bridgeSha256"}},
+        {"http_request", {"category", "status", "error"}},
+        {"cookie_import", {"imported_count", "elapsed_ms"}},
+        {"cookie_import_failed", {"reason", "status", "elapsed_ms"}},
+        {"maintenance_started", {"action"}},
+        {"maintenance_failed", {"code"}},
+        {"config_saved", {"restart_required"}},
+        {"browser_recycled", {"force"}},
+        {"browser_idle_released", {"idle_seconds"}},
+        {"runtime_leftovers_removed", {"count"}},
+        {"request_history_error", {"code"}},
+        {"generation_parameters_ignored", {}},
+        {"upstream_fields_ignored", {}},
+        {"anthropic_parts_dropped", {}},
+        {"model_discovery_scheduled", {}},
+        {"model_discovery_not_scheduled", {}},
+        {"maintenance_done", {}},
+        {"admin_password_changed", {}},
+        {"journal_rotated", {}},
+        {"listening", {}},
+        {"stopped", {}},
+    };
+    return fields;
+}
+// Lists whose entries name client parameters or wire locations: only how
+// many there were.
+constexpr std::string_view counted_timeline_fields[] = {"parameters", "locations", "parts"};
+std::string event_name(std::string_view event) {
+    const bool plain = !event.empty() && event.size() <= 48 &&
+                       std::all_of(event.begin(), event.end(), [](unsigned char c) { return std::islower(c) || c == '_'; });
+    return plain ? std::string(event) : "other";
 }
 bool failure_record(const json::object &record) {
     const auto event = string_or(record, "event");
@@ -197,6 +248,42 @@ json::object safe_report(const DiagnosticsSources &sources) {
         out["cooldowns"] = std::move(cooldowns);
         accounts.push_back(std::move(out));
     }
+    // Request ids become "r1", "r2", ... so one request's attempts, failures
+    // and result still line up across the timeline and the failures.
+    std::map<std::string, std::string, std::less<>> requests;
+    auto label_ids = [&](json::object &out, const json::object &record) {
+        if (auto id = record.if_contains("account_id"); id && id->is_string()) {
+            const auto found = labels.find(std::string_view(id->as_string()));
+            out["account"] = found == labels.end() ? "removed" : found->second;
+        }
+        if (auto id = record.if_contains("request_id"); id && id->is_string() && !id->as_string().empty()) {
+            auto [it, added] = requests.try_emplace(std::string(id->as_string()), "");
+            if (added) it->second = "r" + std::to_string(requests.size());
+            out["request"] = it->second;
+        }
+    };
+    json::array timeline;
+    for (const auto &value : sources.timeline) {
+        if (!value.is_object()) continue;
+        const auto &record = value.as_object();
+        const auto event = event_name(string_or(record, "event"));
+        json::object out{{"event", event}};
+        copy(out, record, {"timestamp"});
+        const auto &known = timeline_fields();
+        if (auto fields = known.find(event); fields != known.end()) {
+            for (auto key : fields->second)
+                if (auto field = record.if_contains(key); field && safe_scalar(*field)) out[key] = *field;
+            for (auto key : counted_timeline_fields)
+                if (auto field = record.if_contains(key)) {
+                    if (field->is_array()) out[key] = field->as_array().size();
+                    else if (field->is_int64() || field->is_uint64()) out[key] = *field;
+                }
+            if (auto model = record.if_contains("model"); model && model->is_string())
+                out["model"] = model_name(model->as_string());
+            label_ids(out, record);
+        }
+        timeline.push_back(std::move(out));
+    }
     json::array recent;
     for (const auto &value : sources.journal) {
         if (!value.is_object() || !failure_record(value.as_object())) continue;
@@ -206,10 +293,7 @@ json::object safe_report(const DiagnosticsSources &sources) {
                            "reason", "status", "phase", "from_backend", "to_backend"});
         if (auto model = record.if_contains("model"); model && model->is_string())
             out["model"] = model_name(model->as_string());
-        if (auto id = record.if_contains("account_id"); id && id->is_string()) {
-            const auto found = labels.find(std::string_view(id->as_string()));
-            out["account"] = found == labels.end() ? "removed" : found->second;
-        }
+        label_ids(out, record);
         recent.push_back(std::move(out));
     }
     json::array logs;
@@ -217,13 +301,13 @@ json::object safe_report(const DiagnosticsSources &sources) {
         for (const auto &item : list->as_array())
             if (item.is_object()) {
                 json::object out;
-                copy(out, item.as_object(), {"id", "bytes"});
+                copy(out, item.as_object(), {"id", "bytes", "modified"});
                 logs.push_back(std::move(out));
             }
     json::object build;
     copy(build, sources.status, {"version", "build_mode"});
     copy(build, sources.runtime, {"build_mode"});
-    return {{"report", "ais2api-diagnostics"}, {"format", 1}, {"generated_at", unix_seconds()},
+    return {{"report", "ais2api-diagnostics"}, {"format", 2}, {"generated_at", unix_seconds()},
             {"version", build.if_contains("version") ? build.at("version") : json::value(version())},
             {"build_mode", build.if_contains("build_mode") ? build.at("build_mode") : json::value(build_mode())},
             {"platform", sources.platform.empty() ? "unsupported" : sources.platform},
@@ -234,26 +318,38 @@ json::object safe_report(const DiagnosticsSources &sources) {
             {"events", events_part(sources.events)},
             {"accounts", std::move(accounts)},
             {"recent", std::move(recent)},
+            {"timeline", std::move(timeline)},
             {"logs", std::move(logs)}};
 }
 
-json::array recent_failure_records(const logs::Journal &journal, std::size_t limit) {
-    std::deque<json::object> kept;
+JournalExcerpt recent_journal_records(const logs::Journal &journal, std::size_t failure_limit,
+                                      std::size_t timeline_limit) {
+    std::deque<json::object> failures, timeline;
     std::string cursor = "0";
     for (;;) {
         const auto page = journal.read(cursor, 500);
         if (auto entries = page.if_contains("entries"); entries && entries->is_array())
             for (const auto &entry : entries->as_array()) {
                 auto record = entry.as_object().if_contains("record");
-                if (!record || !record->is_object() || !failure_record(record->as_object())) continue;
-                kept.push_back(record->as_object());
-                if (kept.size() > limit) kept.pop_front();
+                if (!record || !record->is_object()) continue;
+                if (timeline_limit) {
+                    timeline.push_back(record->as_object());
+                    if (timeline.size() > timeline_limit) timeline.pop_front();
+                }
+                if (failure_limit && failure_record(record->as_object())) {
+                    failures.push_back(record->as_object());
+                    if (failures.size() > failure_limit) failures.pop_front();
+                }
             }
         if (!bool_or(page, "has_more")) break;
         const auto next = string_or(page, "next_cursor");
         if (next.empty() || next == cursor) break;
         cursor = next;
     }
-    return json::array(kept.begin(), kept.end());
+    return {json::array(failures.begin(), failures.end()), json::array(timeline.begin(), timeline.end())};
+}
+
+json::array recent_failure_records(const logs::Journal &journal, std::size_t limit) {
+    return recent_journal_records(journal, limit, 0).failures;
 }
 } // namespace ais2api

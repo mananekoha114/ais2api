@@ -21,8 +21,6 @@
     <RunAOTCompilation>true</RunAOTCompilation>
     <AndroidLinkTool>r8</AndroidLinkTool>
     <AndroidEnableSGenConcurrent>true</AndroidEnableSGenConcurrent>
-    <!-- Suppress upstream third-party NuGet ILLink warnings (Avalonia.Android 11.3.0 IL2075; SkiaSharp/HarfBuzzSharp/Xamarin.Kotlin.StdLib IL2122) while keeping Roslyn trim analyzers strict on all Ais2Api.* code. -->
-    <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --nowarn IL2075 --nowarn IL2122</_ExtraTrimmerArgs>
   </PropertyGroup>
 
   <PropertyGroup>

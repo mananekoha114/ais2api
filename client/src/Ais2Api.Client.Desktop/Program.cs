@@ -10,6 +10,8 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.Desktop.Platform;
@@ -45,11 +47,16 @@ public static class Program
             return 0;
         }
 
-        // 3. Boot Avalonia desktop shell with built-in FluentTheme.
+        // 3. Open the client's event log and record unhandled exceptions (recording only).
+        IClientEventLog events = StartDiagnostics(resolved.ClientStateDir);
+
+        // 4. Boot the Avalonia desktop shell (Fluent2Theme).
         TrayService? trayService = null;
+        using var systemIntegration = new DesktopSystemIntegration();
+        using var visibilitySource = new DesktopWindowVisibilitySource();
         try
         {
-            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, ts => trayService = ts);
+            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, systemIntegration, visibilitySource, events, ts => trayService = ts);
             return builder.StartWithClassicDesktopLifetime(args);
         }
         finally
@@ -103,7 +110,7 @@ public static class Program
                 VaultSync = new VaultSyncService(),
                 Dialogs = new HeadlessDialogService(),
                 Files = new HeadlessFileTransferService(),
-                Theme = new HeadlessThemeService(),
+                Theme = new InMemoryThemeService(),
                 Notifications = new InlineNotificationService(),
                 Dispatcher = new HeadlessDispatcher(),
                 LocalGatewayHost = null,
@@ -152,29 +159,65 @@ public static class Program
         }
     }
 
+    /// <summary>
+    /// Opens the client's event log and hooks unhandled exceptions. The hooks write a crash report or an
+    /// event and change nothing else: a crash still ends the process as before.
+    /// </summary>
+    private static IClientEventLog StartDiagnostics(string clientStateDir)
+    {
+        try
+        {
+            var events = new ClientEventLog(clientStateDir, AppInfo.Version);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            {
+                if (e.ExceptionObject is Exception ex)
+                {
+                    events.WriteCrashReport(ex, "AppDomain.UnhandledException", e.IsTerminating);
+                }
+            };
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+                events.RecordException("crash", "unobserved_task_exception", e.Exception);
+            events.Record(ClientEventLevel.Info, "client", "client_started", ClientEnvironmentFields.Startup());
+            return events;
+        }
+        catch
+        {
+            return ClientEventLog.Null;
+        }
+    }
+
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<Ais2ApiApp>()
             .UsePlatformDetect()
-            .WithInterFont()
             .LogToTrace();
 
     private static AppBuilder BuildAvaloniaApp(
         DesktopPlatformPaths paths,
         PlatformPaths resolved,
         SingleInstanceCoordinator singleInstance,
+        DesktopSystemIntegration systemIntegration,
+        DesktopWindowVisibilitySource visibilitySource,
+        IClientEventLog events,
         Action<TrayService> onTrayCreated)
     {
         return AppBuilder.Configure(() =>
             {
                 var app = new Ais2ApiApp
                 {
-                    ShellFactory = () => CreateDesktopShell(paths, resolved),
+                    ShellFactory = () => CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource, events),
                     ConfigureDesktopWindow = (window, shell) =>
                     {
+                        window.Icon = DesktopIcons.Load();
+                        visibilitySource.Attach(window);
                         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
                         {
                             var tray = new TrayService(window, shell, desktop);
                             onTrayCreated(tray);
+                            desktop.Exit += (_, _) =>
+                            {
+                                shell.Context.Settings.Flush();
+                                shell.Context.WorkspaceState.SaveNow();
+                            };
                             singleInstance.ActivationRequested += () =>
                                 shell.Context.Dispatcher.Post(tray.ShowAndActivateWindow);
                         }
@@ -183,24 +226,30 @@ public static class Program
                 return app;
             })
             .UsePlatformDetect()
-            .WithInterFont()
             .LogToTrace();
     }
 
-    private static MainShellViewModel CreateDesktopShell(DesktopPlatformPaths paths, PlatformPaths resolved)
+    private static MainShellViewModel CreateDesktopShell(
+        DesktopPlatformPaths paths,
+        PlatformPaths resolved,
+        DesktopSystemIntegration systemIntegration,
+        IClientVisibilitySource visibilitySource,
+        IClientEventLog events)
     {
         ICredentialVault vault = DesktopCredentialVaultFactory.Create(resolved.ClientStateDir);
         var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: !paths.SupportsLocalGatewayHost);
         IGatewayProcessHost? host = paths.SupportsLocalGatewayHost
-            ? new DesktopGatewayProcessHost(paths)
+            ? new DesktopGatewayProcessHost(paths, events: events)
             : null;
+        IClientSettingsService settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir, events));
+        IWorkspaceStateService workspaceState = WorkspaceStateService.ForStore(new WorkspaceStore(resolved.ClientStateDir, events), workspace);
 
         var ctx = new UiAppContext
         {
             Workspace = workspace,
             CredentialVault = vault,
             PlatformPaths = paths,
-            SystemIntegration = new DesktopSystemIntegration(),
+            SystemIntegration = systemIntegration,
             VaultSync = new VaultSyncService(),
             Dialogs = new AvaloniaDialogService(),
             Files = new AvaloniaFileTransferService(),
@@ -208,8 +257,14 @@ public static class Program
             Notifications = new InlineNotificationService(),
             Dispatcher = new AvaloniaUiDispatcher(),
             LocalGatewayHost = host,
+            Settings = settings,
+            WorkspaceState = workspaceState,
+            Visibility = visibilitySource,
+            Diagnostics = events,
         };
 
+        // The saved language and theme apply before the shell builds its texts and views.
+        ClientBootstrap.Apply(ctx);
         return new MainShellViewModel(ctx);
     }
 
@@ -218,16 +273,11 @@ public static class Program
         public void Post(Action action) => action();
     }
 
-    private sealed class HeadlessThemeService : IThemeService
-    {
-        public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
-        public void ApplyTheme(ClientThemeMode mode) => CurrentMode = mode;
-    }
-
     private sealed class HeadlessDialogService : IDialogService
     {
-        public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消") => Task.FromResult(false);
-        public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string confirmText = "确定") => Task.FromResult<string?>(null);
+        public Task<DialogResult> ShowAsync(DialogRequest request) => Task.FromResult(DialogResult.None);
+        public Task<bool> ConfirmAsync(string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
+        public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string? confirmText = null) => Task.FromResult<string?>(null);
         public Task ShowInfoAsync(string title, string message) => Task.CompletedTask;
     }
 
@@ -244,7 +294,7 @@ public static class Program
         public bool SupportsAutoStart => false;
         public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
         public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
-        public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
         public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
         public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }

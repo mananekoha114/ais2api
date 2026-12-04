@@ -9,6 +9,8 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -16,11 +18,15 @@ using CommunityToolkit.Mvvm.Input;
 namespace Ais2Api.Client.UI.ViewModels;
 
 public sealed record ApiKeyRowViewModel(
+    KeysViewModel Owner,
     string Id,
     string Name,
     string SourceLabel,
     string CreatedText,
-    bool IsManaged);
+    bool IsManaged)
+{
+    public string Description => Tr.KeyDescription(SourceLabel, CreatedText);
+}
 
 public sealed record IntegrationSnippetViewModel(string Title, string EndpointPath, string Snippet);
 
@@ -28,16 +34,34 @@ public sealed record IntegrationSnippetViewModel(string Title, string EndpointPa
 /// Module 5: Managed and config API key administration, copyable OpenAI / Anthropic / Gemini /
 /// Responses integration snippets, and one-click local hot-restart when <c>restart_required</c>.
 /// </summary>
-public sealed partial class KeysViewModel : ModuleViewModelBase
+public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
 {
+    /// <summary>Model of the examples until the catalog offers others.</summary>
+    public const string DefaultSampleModel = "gemini-3.1-flash-lite";
+
+    private bool _rebuildingSampleModels;
+    private bool _configKeyConfigured;
+
     public KeysViewModel(UiAppContext context)
-        : base(context, NavigationModule.Keys, "API 密钥")
+        : base(context, NavigationModule.Keys)
     {
         RebuildSnippets();
     }
 
+    public override string Title => Tr.KeysTitle;
+
+    protected override void OnLanguageChanged()
+    {
+        ConfigKeySummary = _configKeyConfigured ? Tr.ConfigKeyConfigured : Tr.ConfigKeyNotConfigured;
+    }
+
     public ObservableCollection<ApiKeyRowViewModel> Keys { get; } = [];
     public ObservableCollection<IntegrationSnippetViewModel> Snippets { get; } = [];
+
+    /// <summary>Models to pick for the examples, from the gateway's catalog.</summary>
+    public ObservableCollection<string> SampleModelOptions { get; } = [DefaultSampleModel];
+
+    public bool HasKeys => Keys.Count > 0;
 
     [ObservableProperty]
     private string _configKeySummary = "—";
@@ -52,11 +76,12 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     private string _gatewayBaseUrl = "http://127.0.0.1:18451";
 
     [ObservableProperty]
-    private string _snippetSampleModel = "gemini-3.1-flash-lite";
+    private string _snippetSampleModel = DefaultSampleModel;
 
     [ObservableProperty]
     private bool _restartRequired;
 
+    /// <summary>Whether a key created just now is still shown (only while its dialog is open).</summary>
     public bool HasCreatedSecret => !string.IsNullOrEmpty(LastCreatedSecret);
     public bool CanLocalHotRestart => RestartRequired && Context.LocalGatewayHost is { IsSupported: true };
 
@@ -67,7 +92,17 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     }
 
     partial void OnGatewayBaseUrlChanged(string value) => RebuildSnippets();
-    partial void OnSnippetSampleModelChanged(string value) => RebuildSnippets();
+    partial void OnSnippetSampleModelChanged(string? oldValue, string newValue)
+    {
+        // Rebuilding the options clears the combo box's selection; keep the model it had.
+        if (_rebuildingSampleModels && string.IsNullOrEmpty(newValue) && !string.IsNullOrEmpty(oldValue))
+        {
+            SnippetSampleModel = oldValue;
+            return;
+        }
+
+        RebuildSnippets();
+    }
     partial void OnRestartRequiredChanged(bool value) => OnPropertyChanged(nameof(CanLocalHotRestart));
 
     public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
@@ -92,52 +127,132 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             // Keep key list even if config fetch fails.
         }
 
+        ModelCatalogDto? catalog = null;
+        try
+        {
+            catalog = await session.GetModelCatalogAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // The examples keep the default model without a catalog.
+        }
+
         Context.Dispatcher.Post(() =>
         {
-            ConfigKeySummary = list.ConfigKeyConfigured == true
-                ? "配置文件 api_key：已配置"
-                : "配置文件 api_key：未配置（仅使用托管密钥或免鉴权）";
+            _configKeyConfigured = list.ConfigKeyConfigured == true;
+            ConfigKeySummary = _configKeyConfigured
+                ? Tr.ConfigKeyConfigured
+                : Tr.ConfigKeyNotConfigured;
+            ApplySampleModels(catalog);
             if (cfg is not null)
             {
                 RestartRequired = cfg.RestartRequired;
-                if (cfg.Config.Port is > 0 and <= 65535)
-                {
-                    GatewayBaseUrl = PathResolutionRules.BuildLocalBaseUrl(cfg.Config.Bind, (ushort)cfg.Config.Port.Value);
-                }
+            }
+
+            GatewayProfile? activeProfile = Context.ActiveGateway?.Profile;
+            if (activeProfile?.Kind == GatewayProfileKind.RemoteWss || cfg?.Config.Port is > 0 and <= 65535)
+            {
+                GatewayBaseUrl = PathResolutionRules.ResolveGatewayHttpBaseUrl(
+                    activeProfile,
+                    cfg?.Config.Bind,
+                    cfg?.Config.Port);
             }
 
             Keys.Clear();
-            foreach (KeyDto key in list.Keys)
+            foreach (KeyDto key in list.Keys ?? [])
             {
                 bool isManaged = !string.Equals(key.Source, "config", StringComparison.OrdinalIgnoreCase);
                 Keys.Add(new ApiKeyRowViewModel(
+                    this,
                     key.Id,
                     string.IsNullOrEmpty(key.Name) ? key.Id : key.Name,
-                    isManaged ? "托管密钥" : "配置密钥",
+                    isManaged ? Tr.ManagedKey : Tr.ConfigKey,
                     GatewayFormatters.FormatTimestamp(key.Created),
                     isManaged));
             }
+
+            OnPropertyChanged(nameof(HasKeys));
         });
     });
 
-    [RelayCommand]
-    public Task CreateKeyAsync() => RunSafelyAsync(async () =>
+    private void ApplySampleModels(ModelCatalogDto? catalog)
     {
-        string name = NewKeyName.Trim();
-        if (string.IsNullOrEmpty(name))
+        var ids = new List<string>();
+        foreach (ModelDto model in catalog?.Models ?? [])
         {
-            throw new InvalidOperationException("请输入密钥名称。");
+            string id = GatewayFormatters.ModelId(model.Name ?? string.Empty);
+            if (id.Length > 0 && !ids.Contains(id, StringComparer.Ordinal))
+            {
+                ids.Add(id);
+            }
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
-        KeyCreatedDto created = await session.CreateKeyAsync(name).ConfigureAwait(false);
-        Context.Dispatcher.Post(() =>
+        string current = string.IsNullOrWhiteSpace(SnippetSampleModel) ? DefaultSampleModel : SnippetSampleModel;
+        if (!ids.Contains(current, StringComparer.Ordinal))
         {
-            LastCreatedSecret = created.Secret;
-            NewKeyName = string.Empty;
-        });
-        await RefreshAsync().ConfigureAwait(false);
-    }, "已创建新 API 密钥", "明文密钥仅显示一次，请及时复制保存。");
+            ids.Insert(0, current);
+        }
+
+        _rebuildingSampleModels = true;
+        try
+        {
+            SampleModelOptions.Clear();
+            foreach (string id in ids)
+            {
+                SampleModelOptions.Add(id);
+            }
+        }
+        finally
+        {
+            _rebuildingSampleModels = false;
+        }
+
+        if (!string.Equals(SnippetSampleModel, current, StringComparison.Ordinal))
+        {
+            SnippetSampleModel = current;
+        }
+    }
+
+    /// <summary>Creates a managed key, then shows it once in a dialog; closing the dialog forgets it.</summary>
+    [RelayCommand]
+    public async Task CreateKeyAsync()
+    {
+        KeyCreatedDto? created = null;
+        await RunSafelyAsync(async () =>
+        {
+            string name = NewKeyName.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new InvalidOperationException(Tr.EnterKeyName);
+            }
+
+            AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
+            created = await session.CreateKeyAsync(name).ConfigureAwait(false);
+            Context.Dispatcher.Post(() => NewKeyName = string.Empty);
+            await RefreshAsync().ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        if (created is null || string.IsNullOrEmpty(created.Secret))
+        {
+            return;
+        }
+
+        LastCreatedSecret = created.Secret;
+        try
+        {
+            await Context.Dialogs.ShowAsync(new DialogRequest(Tr.KeyCreated, string.Empty)
+            {
+                Content = new CreatedKeyViewModel(Context, created.Name, created.Secret),
+                PrimaryText = Tr.CopyAndClose,
+                CloseText = Tr.Done,
+                IsWide = true,
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            LastCreatedSecret = string.Empty;
+        }
+    }
 
     [RelayCommand]
     public Task RenameKeyAsync(ApiKeyRowViewModel? item) => RunSafelyAsync(async () =>
@@ -147,17 +262,17 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             return;
         }
 
-        string? nextName = await Context.Dialogs.PromptAsync("重命名 API 密钥", $"请输入密钥 {item.Name} 的新名称：", item.Name)
+        string? nextName = await Context.Dialogs.PromptAsync(Tr.RenameKeyTitle, Tr.RenameKeyMessage(item.Name), item.Name)
             .ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(nextName))
         {
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.RenameKeyAsync(item.Id, nextName.Trim()).ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "密钥名称已更新");
+    }, Tr.KeyRenamed);
 
     [RelayCommand]
     public Task RevokeKeyAsync(ApiKeyRowViewModel? item) => RunSafelyAsync(async () =>
@@ -167,17 +282,17 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
             return;
         }
 
-        bool ok = await Context.Dialogs.ConfirmAsync("吊销 API 密钥", $"确定要吊销密钥 {item.Name} 吗？", "吊销")
+        bool ok = await Context.Dialogs.ConfirmAsync(Tr.RevokeKeyTitle, Tr.RevokeKeyMessage(item.Name), Tr.Revoke)
             .ConfigureAwait(false);
         if (!ok)
         {
             return;
         }
 
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException("未连接网关。");
+        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         await session.RevokeKeyAsync(item.Id).ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
-    }, "密钥已吊销");
+    }, Tr.KeyRevoked);
 
     [RelayCommand]
     public async Task CopyTextAsync(string? text)
@@ -188,7 +303,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
         }
 
         await Context.SystemIntegration.CopyTextAsync(text).ConfigureAwait(false);
-        Context.Notifications.Notify(NotificationSeverity.Info, "已复制到剪贴板");
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.CopiedToClipboard);
     }
 
     [RelayCommand]
@@ -196,18 +311,22 @@ public sealed partial class KeysViewModel : ModuleViewModelBase
     {
         if (Context.LocalGatewayHost is not { IsSupported: true } host)
         {
-            throw new PlatformNotSupportedException("当前平台不支持本机服务热重启。");
+            throw new PlatformNotSupportedException(Tr.HotRestartUnsupported);
         }
 
-        await host.RestartAsync().ConfigureAwait(false);
+        using (Context.BeginIntentionalLocalLifecycle())
+        {
+            await host.RestartAsync().ConfigureAwait(false);
+        }
+
         RestartRequired = false;
-    }, "本机服务已重启并应用配置");
+    }, Tr.LocalServiceRestartedApplied);
 
     public void RebuildSnippets()
     {
         string baseUrl = GatewayBaseUrl.TrimEnd('/');
         string key = string.IsNullOrEmpty(LastCreatedSecret) ? "YOUR_API_KEY" : LastCreatedSecret;
-        string model = string.IsNullOrWhiteSpace(SnippetSampleModel) ? "gemini-3.1-flash-lite" : SnippetSampleModel.Trim();
+        string model = string.IsNullOrWhiteSpace(SnippetSampleModel) ? DefaultSampleModel : SnippetSampleModel.Trim();
 
         Snippets.Clear();
         Snippets.Add(new IntegrationSnippetViewModel(

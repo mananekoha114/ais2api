@@ -45,7 +45,7 @@ public static class AcpSessionClientExtensions
     public static Task<RotationDto> GetActiveRotationAsync(this AcpSessionClient client, CancellationToken ct = default) =>
         client.CallAsync(AcpMethods.AccountsActive, AcpJsonContext.Default.RotationDto, ct);
 
-    public static Task<JsonElement> ImportAccountAsync(
+    public static Task<AccountImportResponse> ImportAccountAsync(
         this AcpSessionClient client,
         AccountImportRequest request,
         CancellationToken ct = default) =>
@@ -53,18 +53,19 @@ public static class AcpSessionClientExtensions
             AcpMethods.AccountsImport,
             request,
             AcpJsonContext.Default.AccountImportRequest,
-            AcpJsonContext.Default.JsonElement,
+            AcpJsonContext.Default.AccountImportResponse,
             ct);
 
-    public static Task<OperationDto> ProbeImportAccountAsync(
+    /// <summary>Verifies the Google identity in a browser before saving; answers when the import finishes.</summary>
+    public static Task<AccountProbeImportResponse> ProbeImportAccountAsync(
         this AcpSessionClient client,
-        AccountImportRequest request,
+        AccountProbeImportRequest request,
         CancellationToken ct = default) =>
         client.CallAsync(
             AcpMethods.AccountsProbeImport,
             request,
-            AcpJsonContext.Default.AccountImportRequest,
-            AcpJsonContext.Default.OperationDto,
+            AcpJsonContext.Default.AccountProbeImportRequest,
+            AcpJsonContext.Default.AccountProbeImportResponse,
             ct);
 
     public static Task<AccountDto> UpdateAccountAsync(
@@ -252,6 +253,18 @@ public static class AcpSessionClientExtensions
             query,
             query is null ? null : AcpJsonContext.Default.UsageSummaryQuery,
             AcpJsonContext.Default.UsageSummaryDto,
+            ct);
+
+    /// <summary>Usage of terminal requests in UTC-aligned buckets, for the trend chart.</summary>
+    public static Task<UsageTimeseriesDto> GetUsageTimeseriesAsync(
+        this AcpSessionClient client,
+        UsageTimeseriesQuery query,
+        CancellationToken ct = default) =>
+        client.CallAsync(
+            AcpMethods.UsageTimeseries,
+            query,
+            AcpJsonContext.Default.UsageTimeseriesQuery,
+            AcpJsonContext.Default.UsageTimeseriesDto,
             ct);
 
     public static Task<RequestPageDto> GetUsageRequestsAsync(

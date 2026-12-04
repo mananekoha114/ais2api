@@ -1671,6 +1671,45 @@ json::object Store::stats(const std::optional<RequestQuery> &query) {
     });
     return result;
 }
+json::object Store::usage_timeseries(const RequestQuery &query, std::int64_t bucket_seconds) {
+    return impl_->usage->run([&] {
+        validate_query(query);
+        constexpr std::int64_t max_span_ms = 367LL * 24 * 60 * 60 * 1000;
+        if (query.from <= 0 || query.to <= query.from || query.to - query.from > max_span_ms)
+            throw Error(400, "invalid_request_query", "Time series need from and to at most 367 days apart");
+        if (bucket_seconds != 900 && bucket_seconds != 1800 && bucket_seconds != 3600)
+            throw Error(400, "invalid_request_query", "bucket_seconds must be 900, 1800 or 3600");
+        const std::int64_t bucket_ms = bucket_seconds * 1000;
+        if (!query.status.empty() || !query.id.empty())
+            throw Error(400, "invalid_request_query", "Time series only support model and account filters");
+        auto result = usage_metadata(impl_->usage->db);
+        // As in a filtered stats(): attempts count toward the account that made them.
+        auto sql = std::string("SELECT created_at,detail FROM request_history") + request_where + " AND terminal=1";
+        auto selection = query;
+        selection.account.clear();
+        const auto account = query.account == ":unassigned" ? std::string{} : query.account;
+        std::map<std::int64_t, json::object> buckets;
+        Statement s(impl_->usage->db, sql.c_str()); bind_query(s, selection);
+        while (s.row()) {
+            // created_at >= from > 0, so the remainder rounds down to the bucket start.
+            const auto created_at = sqlite3_column_int64(s.p, 0);
+            const auto start = created_at - created_at % bucket_ms;
+            for (auto &[key, value] : request_contributions(json::parse(s.str(1)).as_object())) {
+                if (!query.account.empty() && key.first != account) continue;
+                auto &total = buckets[start]; if (total.empty()) total = empty_total(); merge_total(total, value);
+            }
+        }
+        json::array rows;
+        for (auto &[start, total] : buckets) {
+            json::object row{{"start", start}};
+            for (auto &entry : total) row.emplace(entry.key(), std::move(entry.value()));
+            rows.push_back(std::move(row));
+        }
+        result["bucket_seconds"] = bucket_seconds; result["from"] = query.from; result["to"] = query.to;
+        result["buckets"] = std::move(rows);
+        return result;
+    });
+}
 void Store::recover_requests() {
     impl_->usage->run([&] {
         exec(impl_->usage->db, "BEGIN IMMEDIATE");

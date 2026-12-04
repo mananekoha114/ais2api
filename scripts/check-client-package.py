@@ -69,9 +69,23 @@ REQUIRED_CLIENT_LICENSES = frozenset({
     'Avalonia-LICENSE.txt',
     'CommunityToolkit-Mvvm-LICENSE.txt',
     'dotnet-runtime-LICENSE.txt',
+    'Fluent-System-Icons-LICENSE.txt',
     'HarfBuzzSharp-LICENSE.txt',
     'SkiaSharp-LICENSE.txt',
     'Tmds-DBus-Protocol-LICENSE.txt',
+})
+
+# The APK ships the shared UI stack plus AndroidX / Kotlin libraries through the
+# .NET for Android bindings (MIT bindings, Apache-2.0 Java libraries).
+REQUIRED_ANDROID_LICENSES = frozenset({
+    'Avalonia-LICENSE.txt',
+    'CommunityToolkit-Mvvm-LICENSE.txt',
+    'dotnet-runtime-LICENSE.txt',
+    'Fluent-System-Icons-LICENSE.txt',
+    'HarfBuzzSharp-LICENSE.txt',
+    'SkiaSharp-LICENSE.txt',
+    'android/dotnet-android-bindings-LICENSE.txt',
+    'android/android-java-libraries-NOTICES.txt',
 })
 
 REQUIRED_DOC_FILES = frozenset({
@@ -223,7 +237,8 @@ def check_macho_arm64(data: bytes) -> None:
     raise ValueError('expected_MachO_ARM64')
 
 
-def check_notices(relative: set[str], read, doc_prefix: str, *, require_client_licenses: bool = True) -> None:
+def check_notices(relative: set[str], read, doc_prefix: str, *,
+                  client_licenses: frozenset[str] = REQUIRED_CLIENT_LICENSES) -> None:
     lic_path = f'{doc_prefix}/LICENSE'
     if lic_path not in relative or not read(lic_path, 100000).startswith(b'Mozilla Public License Version 2.0'):
         raise ValueError('project_license_is_not_MPL_2_0')
@@ -231,11 +246,10 @@ def check_notices(relative: set[str], read, doc_prefix: str, *, require_client_l
         path = f'{doc_prefix}/{name}'
         if path not in relative or not read(path, 100000).strip():
             raise ValueError(f'missing_or_empty_doc:{name}')
-    if require_client_licenses:
-        for lic_name in REQUIRED_CLIENT_LICENSES:
-            path = f'{doc_prefix}/licenses/client/{lic_name}'
-            if path not in relative or not read(path, 100000).strip():
-                raise ValueError(f'missing_client_license:{lic_name}')
+    for lic_name in sorted(client_licenses):
+        path = f'{doc_prefix}/licenses/client/{lic_name}'
+        if path not in relative or not read(path, 100000).strip():
+            raise ValueError(f'missing_client_license:{lic_name}')
 
 
 def check_desktop_payload(relative: set[str], read, platform: str, *,
@@ -265,7 +279,7 @@ def check_desktop_payload(relative: set[str], read, platform: str, *,
             if BIN_FORBIDDEN_LIB.search(name):
                 raise ValueError('unexpected_bundled_library_in_bin')
 
-    check_notices(relative, read, 'share/doc/ais2api', require_client_licenses=True)
+    check_notices(relative, read, 'share/doc/ais2api')
 
     client_bytes = read(client_exe, 250_000_000)
     core_bytes = read(core_exe, 250_000_000)
@@ -674,7 +688,6 @@ def check_macos_bundle_dir(dmg_root: Path, *, verify_codesign: bool = False) -> 
             (app_dir / name).read_bytes()[:limit] if limit is not None else (app_dir / name).read_bytes()
         ),
         'Contents/Resources/share/doc/ais2api',
-        require_client_licenses=True,
     )
 
     if verify_codesign:
@@ -796,7 +809,8 @@ def check_apk(path: Path) -> int:
             data = zf.read(orig[rel_name])
             return data if limit is None else data[:limit]
 
-        check_notices(entries, read, 'assets/notices/share/doc/ais2api', require_client_licenses=False)
+        check_notices(entries, read, 'assets/notices/share/doc/ais2api',
+                      client_licenses=REQUIRED_ANDROID_LICENSES)
         return len(entries)
 
 

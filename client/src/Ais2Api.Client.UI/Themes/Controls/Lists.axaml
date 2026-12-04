@@ -1,0 +1,219 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:Ais2Api.Client.UI.Controls">
+  <!--
+    Row lists (WebUI table rows and health lists). ListBox.rows draws flat rows divided by lines,
+    meant for a flush card: a subtle fill on hover and, when selected, the subtle fill with a 3x16
+    accent indicator as in the navigation pane. It replaces the old Fluent list highlight colors.
+    The page scrolls, so the list does not.
+  -->
+  <Styles.Resources>
+    <ControlTheme x:Key="Ais.RowItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.DividerBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="16,10" />
+      <Setter Property="MinHeight" Value="56" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Panel>
+            <ContentPresenter Name="PART_ContentPresenter"
+                              Background="{TemplateBinding Background}"
+                              BorderBrush="{TemplateBinding BorderBrush}"
+                              BorderThickness="{TemplateBinding BorderThickness}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Content="{TemplateBinding Content}"
+                              Padding="{TemplateBinding Padding}"
+                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" />
+            <Border Name="PART_Indicator"
+                    Width="3"
+                    Height="16"
+                    Margin="2,0,0,0"
+                    CornerRadius="2"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    Background="{DynamicResource Ais.AccentBrush}"
+                    IsVisible="False" />
+          </Panel>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:nth-child(1)">
+        <Setter Property="BorderThickness" Value="0" />
+      </Style>
+      <Style Selector="^:pointerover">
+        <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+      </Style>
+      <Style Selector="^:pressed">
+        <Setter Property="Background" Value="{DynamicResource Ais.SubtleTertiaryBrush}" />
+      </Style>
+      <Style Selector="^:selected">
+        <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+      </Style>
+      <Style Selector="^:selected /template/ Border#PART_Indicator">
+        <Setter Property="IsVisible" Value="True" />
+      </Style>
+    </ControlTheme>
+
+    <!-- A round color swatch with a ring around the chosen one (Windows 11 Settings, accent colors). -->
+    <ControlTheme x:Key="Ais.SwatchItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Padding" Value="3" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="PART_Ring"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="2"
+                  CornerRadius="999"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter Name="PART_ContentPresenter"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Content="{TemplateBinding Content}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrongStrokeBrush}" />
+      </Style>
+      <Style Selector="^:selected">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      </Style>
+      <Style Selector="^:focus-visible">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.AccentBrush}" />
+      </Style>
+    </ControlTheme>
+
+    <!--
+      A theme card (settings page): an 8px rounded rectangle around the item's content (a preview and
+      its name). The ring follows the accent swatches: strong stroke on hover, primary text when
+      chosen, accent with keyboard focus.
+    -->
+    <ControlTheme x:Key="Ais.ThemeCardItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeSecondaryBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="PART_Ring"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="2"
+                  CornerRadius="8"
+                  ClipToBounds="True">
+            <ContentPresenter Name="PART_ContentPresenter"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Content="{TemplateBinding Content}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrongStrokeBrush}" />
+      </Style>
+      <Style Selector="^:selected">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+      </Style>
+      <Style Selector="^:focus-visible">
+        <Setter Property="BorderBrush" Value="{DynamicResource Ais.AccentBrush}" />
+      </Style>
+    </ControlTheme>
+  </Styles.Resources>
+
+  <Style Selector="ListBox.rows">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ItemContainerTheme" Value="{StaticResource Ais.RowItemTheme}" />
+    <Setter Property="ItemsPanel">
+      <ItemsPanelTemplate>
+        <StackPanel />
+      </ItemsPanelTemplate>
+    </Setter>
+  </Style>
+
+  <!-- A row of accent swatches (settings page). -->
+  <Style Selector="ListBox.swatches">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ItemContainerTheme" Value="{StaticResource Ais.SwatchItemTheme}" />
+    <Setter Property="ItemsPanel">
+      <ItemsPanelTemplate>
+        <WrapPanel ItemSpacing="4" LineSpacing="4" />
+      </ItemsPanelTemplate>
+    </Setter>
+  </Style>
+
+  <!-- The theme cards (settings page), each preview drawn with the accent shade of its theme. -->
+  <Style Selector="ListBox.theme-cards">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ItemContainerTheme" Value="{StaticResource Ais.ThemeCardItemTheme}" />
+    <Setter Property="ItemsPanel">
+      <ItemsPanelTemplate>
+        <WrapPanel ItemSpacing="12" LineSpacing="12" />
+      </ItemsPanelTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.theme-cards c|ThemePreview">
+    <Setter Property="LightAccent" Value="{DynamicResource SystemAccentColorDark1}" />
+    <Setter Property="DarkAccent" Value="{DynamicResource SystemAccentColorLight2}" />
+  </Style>
+
+  <!-- Column headings above a ListBox.rows table (WebUI th). -->
+  <Style Selector="Grid.table-head">
+    <Setter Property="Margin" Value="16,10" />
+  </Style>
+  <Style Selector="Grid.table-head > TextBlock">
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="LineHeight" Value="16" />
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <!-- Round initial of an account (WebUI .avatar). -->
+  <Style Selector="Border.avatar">
+    <Setter Property="Width" Value="40" />
+    <Setter Property="Height" Value="40" />
+    <Setter Property="CornerRadius" Value="20" />
+    <Setter Property="Background" Value="{DynamicResource Ais.AccentTrackBrush}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.avatar > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <!--
+    KPI tiles: at least 170px, spread evenly over the rows they need (five tiles: one row when wide,
+    3 + 2 at medium widths). On phones they sit closer, narrower and with smaller values.
+  -->
+  <Style Selector="c|CardGrid.kpis">
+    <Setter Property="MinItemWidth" Value="170" />
+    <Setter Property="BalanceRows" Value="True" />
+  </Style>
+  <Style Selector="c|PageHost.minimal c|CardGrid.kpis">
+    <Setter Property="MinItemWidth" Value="140" />
+    <Setter Property="ColumnSpacing" Value="8" />
+    <Setter Property="RowSpacing" Value="8" />
+  </Style>
+  <Style Selector="c|PageHost.minimal c|CardGrid.kpis c|StatTile /template/ TextBlock#PART_Value">
+    <Setter Property="FontSize" Value="22" />
+    <Setter Property="LineHeight" Value="28" />
+  </Style>
+</Styles>

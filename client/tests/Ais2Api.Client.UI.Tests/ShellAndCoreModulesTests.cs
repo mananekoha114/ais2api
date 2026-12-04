@@ -22,7 +22,7 @@ namespace Ais2Api.Client.UI.Tests;
 public sealed class ShellAndCoreModulesTests
 {
     [Fact]
-    public async Task MainShell_SwitchesResponsiveLayoutAt720Px_AndEnforcesForcedPasswordChange()
+    public async Task MainShell_SwitchesAdaptiveLayout_AndEnforcesForcedPasswordChange()
     {
         (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ws");
         bool passwordUpdated = false;
@@ -63,21 +63,26 @@ public sealed class ShellAndCoreModulesTests
         Assert.False(shell.SupportsLocalGatewayHost);
         Assert.False(shell.WorkspaceConnect.SupportsLocalGateways);
 
-        // Responsive breakpoint (< 720px narrow vs >= 720px desktop) + SafeArea.
+        // Adaptive layout (expanded >= 1008px, compact 641-1007px, minimal <= 640px) + SafeArea.
         shell.UpdateViewportWidth(1024);
-        Assert.True(shell.IsDesktopMode);
-        Assert.False(shell.IsNarrowMode);
+        Assert.Equal(ShellLayoutMode.Expanded, shell.LayoutMode);
+        Assert.False(shell.IsMinimalMode);
 
         shell.UpdateViewportWidth(480);
-        Assert.True(shell.IsNarrowMode);
-        Assert.False(shell.IsDesktopMode);
+        Assert.Equal(ShellLayoutMode.Minimal, shell.LayoutMode);
+        Assert.True(shell.IsMinimalMode);
         shell.UpdateSafeAreaPadding(new Thickness(0, 24, 0, 16));
         Assert.Equal(24, shell.SafeAreaPadding.Top);
 
         // Connect remote WSS with forced password change -> shell locks to ChangePasswordViewModel.
-        shell.WorkspaceConnect.RemoteEndpointInput = "wss://gateway.example.com:18451/api/acp/v1";
-        shell.WorkspaceConnect.RemoteAdminKeyInput = "admin";
-        await shell.WorkspaceConnect.AddAndConnectRemoteAsync();
+        AddGatewayViewModel addGateway = shell.WorkspaceConnect.AddGateway;
+        Assert.False(addGateway.SupportsLocal);
+        Assert.True(addGateway.IsRemote);
+        addGateway.RemoteEndpoint = "wss://gateway.example.com:18451/api/acp/v1";
+        addGateway.RemoteAdminKey = "admin";
+        Assert.True(addGateway.CanSubmit);
+        Assert.True(await addGateway.SubmitAsync(), addGateway.Error);
+        Assert.Equal(string.Empty, addGateway.RemoteAdminKey);
 
         Assert.True(shell.IsPasswordChangeLocked);
         Assert.Same(shell.ChangePassword, shell.CurrentPage);
@@ -168,10 +173,16 @@ public sealed class ShellAndCoreModulesTests
         await shell.WorkspaceConnect.AttachLocalIpcAsync();
         await shell.DashboardQueue.RefreshAsync();
 
+        Assert.True(string.IsNullOrEmpty(shell.DashboardQueue.ErrorMessage), shell.DashboardQueue.LastException?.ToString());
         Assert.Equal("就绪", shell.DashboardQueue.ServiceStateText);
         Assert.Equal("1 小时 2 分", shell.DashboardQueue.UptimeText);
         Assert.True(shell.DashboardQueue.HasActiveRequest);
-        Assert.Contains("41.5 tok/s", shell.DashboardQueue.ActiveRequestMetrics);
+        Assert.Equal("41.5", shell.DashboardQueue.ActiveTpsText);
+        Assert.Equal("95 ms", shell.DashboardQueue.ActiveTtftText);
+        Assert.Equal("120", shell.DashboardQueue.ActiveTokensText);
+        Assert.Equal("Anthropic Messages · 流式 · SpiderMonkey · 第 1 次尝试 · 第 2 轮", shell.DashboardQueue.ActiveDetailText);
+        Assert.Equal([41.5], shell.DashboardQueue.TokensPerSecondSamples);
+        Assert.Equal("1 · 3", shell.DashboardQueue.QueueValueText);
         Assert.Single(shell.DashboardQueue.WaitingRequests);
 
         await shell.DashboardQueue.CancelRequestAsync("req-wait-2");
@@ -234,13 +245,15 @@ public sealed class ShellAndCoreModulesTests
             "开箱即用已就绪：SpiderMonkey 内置就绪 · Camoufox 随包内置 (158.0.1-beta.41) · fpgen 已内嵌",
             shell.DashboardQueue.RuntimeEnginesSummaryText);
 
-        Assert.Equal(["auto", "camoufox", "spidermonkey"], shell.DashboardQueue.SetupBackendOptions);
+        Assert.Equal(["auto", "camoufox", "spidermonkey"], shell.DashboardQueue.SetupBackendChoices.Select(static choice => choice.Key));
         Assert.Equal("auto", shell.DashboardQueue.SetupBackend);
+        Assert.Same(BackendChoice.Auto, shell.DashboardQueue.SelectedSetupBackend);
 
         await shell.DashboardQueue.RunLocalSetupAsync();
         Assert.Null(host.LastSetupBackend);
 
-        shell.DashboardQueue.SetupBackend = "camoufox";
+        shell.DashboardQueue.SelectedSetupBackend = BackendChoice.Camoufox;
+        Assert.Equal("camoufox", shell.DashboardQueue.SetupBackend);
         await shell.DashboardQueue.RunLocalSetupAsync();
         Assert.Equal("camoufox", host.LastSetupBackend);
 

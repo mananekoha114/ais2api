@@ -657,6 +657,23 @@ TEST_CASE("Service generate fails over auto Firefox accounts for 6 hours after r
                    string_or(obj, "account") == "account-1";
         });
         CHECK(found_switch_event);
+        // The timeline holds the same switch with the request's label, which
+        // the attempt before it shares.
+        const auto &timeline = export_json.at("timeline").as_array();
+        const auto timeline_switch = std::find_if(timeline.begin(), timeline.end(), [](const json::value &item) {
+            const auto &obj = item.as_object();
+            return string_or(obj, "event") == "backend_switch" && string_or(obj, "account") == "account-1" &&
+                   string_or(obj, "to_backend") == "spidermonkey";
+        });
+        REQUIRE(timeline_switch != timeline.end());
+        const auto request_label = string_or(timeline_switch->as_object(), "request");
+        CHECK(request_label.starts_with("r"));
+        const bool attempt_shares_label = std::any_of(timeline.begin(), timeline_switch, [&](const json::value &item) {
+            return string_or(item.as_object(), "event") == "generation_attempt" &&
+                   string_or(item.as_object(), "request") == request_label;
+        });
+        CHECK(attempt_shares_label);
+        CHECK(export_res.body().find("acc_") == std::string::npos);
     }
 
     SECTION("Termux SpiderMonkey fails over to Camoufox only when Camoufox is ready") {

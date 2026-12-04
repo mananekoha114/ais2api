@@ -6,221 +6,364 @@
 
 using System.Collections.ObjectModel;
 using Ais2Api.Acp.Client;
+using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Workspace;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
+/// <summary>Tone and text of a gateway's connection state, shared by the workspace cards and the gateway switcher.</summary>
+public static class GatewayConnectionDisplay
+{
+    public static SemanticTone Tone(AcpConnectionState state) => state switch
+    {
+        AcpConnectionState.Connected => SemanticTone.Success,
+        AcpConnectionState.Reconnecting => SemanticTone.Caution,
+        _ => SemanticTone.Neutral,
+    };
+
+    public static string Text(AcpConnectionState state) => state switch
+    {
+        AcpConnectionState.Connected => Tr.GatewayConnected,
+        AcpConnectionState.Connecting or AcpConnectionState.Handshaking => Tr.GatewayConnecting,
+        AcpConnectionState.Reconnecting => Tr.GatewayReconnecting,
+        _ => Tr.NotConnected,
+    };
+}
+
+/// <summary>A saved gateway profile on the workspace page; updated in place as its connection changes.</summary>
 public sealed partial class GatewayProfileItemViewModel : ObservableObject
 {
-    public GatewayProfileItemViewModel(GatewayWorkspaceEntry entry, bool isActive)
+    private readonly string _savedName;
+
+    public GatewayProfileItemViewModel(WorkspaceConnectViewModel owner, GatewayWorkspaceEntry entry, bool isActive)
     {
+        Owner = owner ?? throw new ArgumentNullException(nameof(owner));
         Id = entry.Profile.Id;
-        Name = entry.Profile.Name;
+        _savedName = entry.Profile.Name;
         Kind = entry.Profile.Kind;
         EndpointDisplay = entry.Profile.Kind == GatewayProfileKind.LocalIpc
             ? entry.Profile.DataDir ?? "Local IPC"
             : entry.Profile.RemoteEndpoint ?? string.Empty;
-        ConnectionState = entry.ConnectionState;
-        LastError = entry.LastError ?? string.Empty;
-        IsActive = isActive;
+        Update(entry, isActive);
     }
 
+    /// <summary>The page, for the commands of the card's buttons and menu.</summary>
+    public WorkspaceConnectViewModel Owner { get; }
+
     public string Id { get; }
-    public string Name { get; }
+    public string Name => Tr.GatewayName(_savedName);
     public GatewayProfileKind Kind { get; }
-    public string KindLabel => Kind == GatewayProfileKind.LocalIpc ? "本机 IPC（免密）" : "远程 WSS";
+    public string KindLabel => Kind == GatewayProfileKind.LocalIpc ? Tr.LocalIpcKind : Tr.RemoteWssKind;
+    public string Icon => Kind == GatewayProfileKind.LocalIpc ? "server" : "cloud";
     public string EndpointDisplay { get; }
+    public string Description => $"{KindLabel} · {EndpointDisplay}";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsConnected), nameof(Tone), nameof(StateText))]
     private AcpConnectionState _connectionState;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasError))]
     private string _lastError = string.Empty;
 
     [ObservableProperty]
     private bool _isActive;
 
-    public bool IsConnected => ConnectionState == AcpConnectionState.Connected;
+    [ObservableProperty]
+    private bool _autoConnect;
 
-    partial void OnConnectionStateChanged(AcpConnectionState value) => OnPropertyChanged(nameof(IsConnected));
+    public bool CanToggleAutoConnect => !string.Equals(Id, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal);
+
+    public bool IsConnected => ConnectionState == AcpConnectionState.Connected;
+    public bool HasError => LastError.Length > 0;
+    public SemanticTone Tone => GatewayConnectionDisplay.Tone(ConnectionState);
+    public string StateText => GatewayConnectionDisplay.Text(ConnectionState);
+
+    public void Update(GatewayWorkspaceEntry entry, bool isActive)
+    {
+        ConnectionState = entry.ConnectionState;
+        LastError = entry.LastError ?? string.Empty;
+        IsActive = isActive;
+        AutoConnect = entry.Profile.AutoConnect;
+    }
+
+    /// <summary>Raises a change of the texts after the language changed.</summary>
+    public void RefreshLabels()
+    {
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(KindLabel));
+        OnPropertyChanged(nameof(Description));
+        OnPropertyChanged(nameof(StateText));
+    }
 }
 
 /// <summary>
-/// Module 1a: Multi-gateway workspace connection manager supporting local IPC passwordless attach
-/// (Win/Linux/Android; auto-hidden on macOS) and concurrent remote WSS profiles.
+/// The workspace page: one card per saved gateway profile (local IPC without a password on
+/// Windows, Linux and Android; remote WSS everywhere) with its connection state and last error.
+/// New gateways are added in the "add gateway" dialog (<see cref="AddGatewayViewModel"/>).
 /// </summary>
-public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
+public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRefreshable
 {
+    /// <summary>Id of the local gateway's profile; there is one per client.</summary>
+    public const string LocalProfileId = "local-ipc";
+
     public WorkspaceConnectViewModel(UiAppContext context)
-        : base(context, NavigationModule.WorkspaceConnect, "工作区与连接")
+        : base(context, NavigationModule.WorkspaceConnect)
     {
-        LocalDataDirInput = context.PlatformPaths.Resolve().DataDir;
+        DefaultLocalDataDir = context.PlatformPaths.Resolve().DataDir;
+        AddGateway = new AddGatewayViewModel(this);
         RefreshProfiles();
+    }
+
+    public override string Title => Tr.WorkspaceTitle;
+
+    protected override void OnLanguageChanged()
+    {
+        foreach (GatewayProfileItemViewModel item in Profiles)
+        {
+            item.RefreshLabels();
+        }
+
+        AddGateway.ApplyLanguage();
     }
 
     public bool SupportsLocalGateways => Context.Workspace.SupportsLocalGateways;
 
+    /// <summary>Data folder of this device's gateway, suggested for the local profile.</summary>
+    public string DefaultLocalDataDir { get; }
+
+    /// <summary>The form of the "add gateway" dialog.</summary>
+    public AddGatewayViewModel AddGateway { get; }
+
     public ObservableCollection<GatewayProfileItemViewModel> Profiles { get; } = [];
 
-    [ObservableProperty]
-    private GatewayProfileItemViewModel? _selectedProfile;
-
-    [ObservableProperty]
-    private string _localProfileName = "本机托管网关";
-
-    [ObservableProperty]
-    private string _localDataDirInput = string.Empty;
-
-    [ObservableProperty]
-    private string _remoteProfileName = "远程网关";
-
-    [ObservableProperty]
-    private string _remoteEndpointInput = "wss://127.0.0.1:18451/api/acp/v1";
-
-    [ObservableProperty]
-    private string _remoteAdminKeyInput = string.Empty;
-
-    [ObservableProperty]
-    private bool _rememberRemoteCredential = true;
+    public bool HasProfiles => Profiles.Count > 0;
 
     public event Action<AcpSessionClient>? ConnectedAndReady;
+
+    /// <summary>Brings the cards up to date with the workspace: updates them in place, adds new profiles and drops removed ones.</summary>
+    public Task RefreshAsync()
+    {
+        RefreshProfiles();
+        return Task.CompletedTask;
+    }
 
     public void RefreshProfiles()
     {
         string? activeId = Context.Workspace.ActiveGatewayId;
-        string? selectedId = SelectedProfile?.Id;
+        IReadOnlyList<GatewayWorkspaceEntry> entries = Context.Workspace.GetGateways();
 
-        Profiles.Clear();
-        foreach (GatewayWorkspaceEntry entry in Context.Workspace.GetGateways())
+        for (int i = Profiles.Count - 1; i >= 0; i--)
         {
-            var item = new GatewayProfileItemViewModel(entry, string.Equals(entry.Profile.Id, activeId, StringComparison.Ordinal));
-            Profiles.Add(item);
-            if (selectedId is not null && string.Equals(item.Id, selectedId, StringComparison.Ordinal))
+            if (!entries.Any(entry => string.Equals(entry.Profile.Id, Profiles[i].Id, StringComparison.Ordinal)))
             {
-                SelectedProfile = item;
+                Profiles.RemoveAt(i);
             }
         }
 
-        SelectedProfile ??= Profiles.FirstOrDefault(static p => p.IsActive) ?? Profiles.FirstOrDefault();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            GatewayWorkspaceEntry entry = entries[i];
+            bool isActive = string.Equals(entry.Profile.Id, activeId, StringComparison.Ordinal);
+            int existing = IndexOfProfile(entry.Profile.Id);
+            if (existing < 0)
+            {
+                Profiles.Insert(Math.Min(i, Profiles.Count), new GatewayProfileItemViewModel(this, entry, isActive));
+                continue;
+            }
+
+            Profiles[existing].Update(entry, isActive);
+            if (existing != i && i < Profiles.Count)
+            {
+                Profiles.Move(existing, i);
+            }
+        }
+
+        OnPropertyChanged(nameof(HasProfiles));
     }
 
+    private int IndexOfProfile(string id)
+    {
+        for (int i = 0; i < Profiles.Count; i++)
+        {
+            if (string.Equals(Profiles[i].Id, id, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Opens the "add gateway" dialog.</summary>
     [RelayCommand]
-    public Task AttachLocalIpcAsync() => RunSafelyAsync(async () =>
+    private void OpenAddGateway()
+    {
+        AddGateway.Reset();
+        _ = Context.Dialogs.ShowAsync(new DialogRequest(Tr.AddGateway, string.Empty)
+        {
+            Content = AddGateway,
+            PrimaryText = Tr.AddAndConnect,
+            IsWide = true,
+        });
+    }
+
+    /// <summary>Connects to this device's gateway, adding its profile first if needed.</summary>
+    public Task AttachLocalIpcAsync(string? dataDir = null) => RunSafelyAsync(async () =>
+    {
+        AcpSessionClient session = await AddLocalGatewayAsync(Tr.DefaultLocalProfileName, dataDir ?? DefaultLocalDataDir).ConfigureAwait(false);
+        CompleteConnection(session, successTitle: null);
+    }, Tr.ConnectedLocalIpc);
+
+    /// <summary>Adds the local profile (once) and connects to it; throws when the input is invalid or the connection fails.</summary>
+    internal async Task<AcpSessionClient> AddLocalGatewayAsync(string name, string dataDir)
     {
         if (!SupportsLocalGateways)
         {
-            throw new PlatformNotSupportedException("macOS 仅支持远程 WSS 网关模式。");
+            throw new PlatformNotSupportedException(Tr.MacOsRemoteOnly);
         }
 
-        string dataDir = LocalDataDirInput.Trim();
+        dataDir = dataDir.Trim();
         if (string.IsNullOrWhiteSpace(dataDir))
         {
-            throw new InvalidOperationException("请填写本机网关数据目录。");
+            throw new InvalidOperationException(Tr.EnterLocalDataDir);
         }
 
-        string id = "local-ipc";
-        if (Context.Workspace.GetGateway(id) is null)
+        if (Context.Workspace.GetGateway(LocalProfileId) is null)
         {
             Context.Workspace.AddProfile(new GatewayProfile
             {
-                Id = id,
-                Name = string.IsNullOrWhiteSpace(LocalProfileName) ? "本机托管网关" : LocalProfileName.Trim(),
+                Id = LocalProfileId,
+                Name = string.IsNullOrWhiteSpace(name) ? Tr.DefaultLocalProfileName : name.Trim(),
                 Kind = GatewayProfileKind.LocalIpc,
                 DataDir = dataDir,
             });
         }
 
-        Context.Workspace.SetActiveGateway(id);
-        AcpSessionClient session = await Context.Workspace.ConnectAsync(id).ConfigureAwait(false);
-        RefreshProfiles();
-        ConnectedAndReady?.Invoke(session);
-    }, "已通过本机 IPC 免密连接");
+        Context.Workspace.SetActiveGateway(LocalProfileId);
+        return await Context.Workspace.ConnectAsync(LocalProfileId).ConfigureAwait(false);
+    }
 
-    [RelayCommand]
-    public Task AddAndConnectRemoteAsync() => RunSafelyAsync(async () =>
+    /// <summary>Adds a remote profile, keeps its admin key in the vault and connects; throws when the input is invalid or the connection fails.</summary>
+    internal async Task<AcpSessionClient> AddRemoteGatewayAsync(string name, string endpoint, string adminKey, bool remember)
     {
-        string endpoint = RemoteEndpointInput.Trim();
+        endpoint = endpoint.Trim();
         if (string.IsNullOrWhiteSpace(endpoint) || !Uri.TryCreate(endpoint, UriKind.Absolute, out _))
         {
-            throw new InvalidOperationException("请输入有效的远程 WSS / HTTP(S) 网关地址。");
+            throw new InvalidOperationException(Tr.EnterRemoteAddress);
         }
 
-        if (string.IsNullOrEmpty(RemoteAdminKeyInput))
+        if (string.IsNullOrEmpty(adminKey))
         {
-            throw new InvalidOperationException("远程连接必须提供管理密钥。");
+            throw new InvalidOperationException(Tr.RemoteNeedsAdminKey);
         }
 
         string id = $"remote-{Guid.NewGuid():N}"[..15];
         string credKey = $"gateway:{id}:admin_key";
-        await Context.CredentialVault.SaveSecretAsync(
-                credKey,
-                RemoteAdminKeyInput,
-                sessionOnly: !RememberRemoteCredential)
-            .ConfigureAwait(false);
+        await Context.CredentialVault.SaveSecretAsync(credKey, adminKey, sessionOnly: !remember).ConfigureAwait(false);
 
         Context.Workspace.AddProfile(new GatewayProfile
         {
             Id = id,
-            Name = string.IsNullOrWhiteSpace(RemoteProfileName) ? endpoint : RemoteProfileName.Trim(),
+            Name = string.IsNullOrWhiteSpace(name) ? endpoint : name.Trim(),
             Kind = GatewayProfileKind.RemoteWss,
             RemoteEndpoint = endpoint,
             CredentialKey = credKey,
         });
 
         Context.Workspace.SetActiveGateway(id);
-        AcpSessionClient session = await Context.Workspace.ConnectAsync(id).ConfigureAwait(false);
-        RemoteAdminKeyInput = string.Empty;
-        RefreshProfiles();
+        return await Context.Workspace.ConnectAsync(id).ConfigureAwait(false);
+    }
+
+    /// <summary>Refreshes the cards and hands a new connection to the shell.</summary>
+    internal void CompleteConnection(AcpSessionClient session, string? successTitle)
+    {
+        Context.Dispatcher.Post(RefreshProfiles);
+        if (successTitle is not null)
+        {
+            Context.Notifications.Notify(NotificationSeverity.Success, successTitle, string.Empty);
+        }
+
         ConnectedAndReady?.Invoke(session);
-    }, "已连接远程网关");
+    }
 
     [RelayCommand]
     public Task ConnectProfileAsync(GatewayProfileItemViewModel? item) => RunSafelyAsync(async () =>
     {
-        GatewayProfileItemViewModel? target = item ?? SelectedProfile;
-        if (target is null)
+        if (item is null)
         {
             return;
         }
 
-        Context.Workspace.SetActiveGateway(target.Id);
-        AcpSessionClient session = await Context.Workspace.ConnectAsync(target.Id).ConfigureAwait(false);
-        RefreshProfiles();
-        ConnectedAndReady?.Invoke(session);
-    }, "网关连接成功");
+        Context.Workspace.SetActiveGateway(item.Id);
+        AcpSessionClient session = await Context.Workspace.ConnectAsync(item.Id).ConfigureAwait(false);
+        CompleteConnection(session, successTitle: null);
+    }, Tr.GatewayConnectedOk);
 
     [RelayCommand]
     public Task DisconnectProfileAsync(GatewayProfileItemViewModel? item) => RunSafelyAsync(async () =>
     {
-        GatewayProfileItemViewModel? target = item ?? SelectedProfile;
-        if (target is null)
+        if (item is null)
         {
             return;
         }
 
-        await Context.Workspace.DisconnectAsync(target.Id).ConfigureAwait(false);
-        RefreshProfiles();
-    }, "已断开连接");
+        await Context.Workspace.DisconnectAsync(item.Id).ConfigureAwait(false);
+        Context.Dispatcher.Post(RefreshProfiles);
+    }, Tr.Disconnected);
 
+    /// <summary>Toggles whether a remote gateway profile reconnects automatically on startup.</summary>
     [RelayCommand]
-    public Task RemoveProfileAsync(GatewayProfileItemViewModel? item) => RunSafelyAsync(async () =>
+    public void ToggleAutoConnect(GatewayProfileItemViewModel? item)
     {
-        GatewayProfileItemViewModel? target = item ?? SelectedProfile;
-        if (target is null)
+        if (item is null || !item.CanToggleAutoConnect)
         {
             return;
         }
 
-        GatewayWorkspaceEntry? entry = Context.Workspace.GetGateway(target.Id);
-        await Context.Workspace.RemoveProfileAsync(target.Id).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(entry?.Profile.CredentialKey))
+        GatewayWorkspaceEntry? entry = Context.Workspace.GetGateway(item.Id);
+        if (entry is null)
         {
-            await Context.CredentialVault.DeleteSecretAsync(entry.Profile.CredentialKey).ConfigureAwait(false);
+            return;
         }
 
+        Context.Workspace.UpdateProfile(entry.Profile with { AutoConnect = !entry.Profile.AutoConnect });
         RefreshProfiles();
-    }, "已移除网关档案");
+    }
+
+    /// <summary>Removes a profile and its remembered admin key, after the user confirms.</summary>
+    [RelayCommand]
+    public async Task RemoveProfileAsync(GatewayProfileItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(Tr.RemoveGatewayTitle(item.Name), Tr.RemoveGatewayMessage)
+        {
+            PrimaryText = Tr.Remove,
+            IsDanger = true,
+        }).ConfigureAwait(false);
+        if (answer.Button != DialogButton.Primary)
+        {
+            return;
+        }
+
+        await RunSafelyAsync(async () =>
+        {
+            GatewayWorkspaceEntry? entry = Context.Workspace.GetGateway(item.Id);
+            await Context.Workspace.RemoveProfileAsync(item.Id).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(entry?.Profile.CredentialKey))
+            {
+                await Context.CredentialVault.DeleteSecretAsync(entry.Profile.CredentialKey).ConfigureAwait(false);
+            }
+
+            Context.Dispatcher.Post(RefreshProfiles);
+        }, Tr.ProfileRemoved).ConfigureAwait(false);
+    }
 }

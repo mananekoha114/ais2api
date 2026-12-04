@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using Ais2Api.Acp.Models;
+using Ais2Api.Client.Core.Localization;
 
 namespace Ais2Api.Client.Core.Validation;
 
@@ -20,6 +21,8 @@ public sealed record ConfigValidationResult(IReadOnlyList<ConfigValidationIssue>
 
 /// <summary>
 /// Client-side mirror of <c>Config::validate()</c> and <c>restart_required()</c> from <c>src/config.cpp</c>.
+/// Issue messages are in the client language and describe the field's own value, since the page shows
+/// each one under its setting.
 /// </summary>
 public static class ConfigValidator
 {
@@ -40,24 +43,24 @@ public static class ConfigValidator
             {
                 if (!IsValidAdminOrigin(origin))
                 {
-                    issues.Add(new ConfigValidationIssue("admin_origins", $"Invalid HTTP(S) origin: '{origin}'."));
+                    issues.Add(new ConfigValidationIssue("admin_origins", Locale.T($"不是有效的 http(s) 来源：{origin}", $"Not a valid http(s) origin: {origin}")));
                 }
             }
         }
 
         if (string.IsNullOrWhiteSpace(config.Bind))
         {
-            issues.Add(new ConfigValidationIssue("bind", "Bind address is required."));
+            issues.Add(new ConfigValidationIssue("bind", Locale.T("请填写监听地址。", "Enter a listen address.")));
         }
 
         if (string.IsNullOrWhiteSpace(config.DataDir))
         {
-            issues.Add(new ConfigValidationIssue("data_dir", "Data directory is required."));
+            issues.Add(new ConfigValidationIssue("data_dir", Locale.T("请填写数据目录。", "Enter a data folder.")));
         }
 
         if (config.Port is null or < 1 or > 65535)
         {
-            issues.Add(new ConfigValidationIssue("port", "Port must be between 1 and 65535."));
+            issues.Add(new ConfigValidationIssue("port", Range(1, 65535)));
         }
 
         if (config.BrowserProxyRelay == true && !string.IsNullOrWhiteSpace(config.Proxy))
@@ -66,33 +69,35 @@ public static class ConfigValidator
             {
                 issues.Add(new ConfigValidationIssue(
                     "proxy",
-                    "browser_proxy_relay requires proxy as http://[user:pass@]host:port or socks5://[user:pass@]host:port."));
+                    Locale.T(
+                        "使用本机代理转发时，代理必须写成 http://[用户名:密码@]主机:端口 或 socks5://[用户名:密码@]主机:端口。",
+                        "With the local proxy relay, the proxy must be http://[user:pass@]host:port or socks5://[user:pass@]host:port.")));
             }
         }
 
         if (config.BrowserIdleSeconds is int idle && idle != 0 && (idle < 10 || idle > 86400))
         {
-            issues.Add(new ConfigValidationIssue("browser_idle_seconds", "browser_idle_seconds must be 0 or 10..86400."));
+            issues.Add(new ConfigValidationIssue("browser_idle_seconds", Locale.T("必须是 0，或在 10–86400 之间。", "Must be 0 or 10–86400.")));
         }
 
         if (config.NonstreamKeepaliveSeconds is int keepalive && (keepalive < 0 || keepalive > 120))
         {
-            issues.Add(new ConfigValidationIssue("nonstream_keepalive_seconds", "nonstream_keepalive_seconds must be 0..120."));
+            issues.Add(new ConfigValidationIssue("nonstream_keepalive_seconds", Range(0, 120)));
         }
 
         if (config.RequestRetentionDays is int retention && (retention < 1 || retention > 3650))
         {
-            issues.Add(new ConfigValidationIssue("request_retention_days", "request_retention_days must be 1..3650."));
+            issues.Add(new ConfigValidationIssue("request_retention_days", Range(1, 3650)));
         }
 
         if (config.CookieImportMaxAccounts is int maxAcc && (maxAcc < 1 || maxAcc > 32))
         {
-            issues.Add(new ConfigValidationIssue("cookie_import_max_accounts", "cookie_import_max_accounts must be 1..32."));
+            issues.Add(new ConfigValidationIssue("cookie_import_max_accounts", Range(1, 32)));
         }
 
         if (config.CookieImportTimeoutSeconds is int importTimeout && (importTimeout < 1 || importTimeout > 240))
         {
-            issues.Add(new ConfigValidationIssue("cookie_import_timeout_seconds", "cookie_import_timeout_seconds must be 1..240."));
+            issues.Add(new ConfigValidationIssue("cookie_import_timeout_seconds", Range(1, 240)));
         }
 
         if (config.ModelAliases is not null)
@@ -101,7 +106,7 @@ public static class ConfigValidator
             {
                 if (string.IsNullOrWhiteSpace(alias) || string.IsNullOrWhiteSpace(target))
                 {
-                    issues.Add(new ConfigValidationIssue("model_aliases", "Model aliases must map to nonempty strings."));
+                    issues.Add(new ConfigValidationIssue("model_aliases", Locale.T("别名和目标模型都不能为空。", "Aliases and their target models can't be empty.")));
                     break;
                 }
             }
@@ -113,7 +118,7 @@ public static class ConfigValidator
             {
                 if (model.ValueKind is not (JsonValueKind.String or JsonValueKind.Object))
                 {
-                    issues.Add(new ConfigValidationIssue("configured_models", "Configured model entries must be strings or objects."));
+                    issues.Add(new ConfigValidationIssue("configured_models", Locale.T("每一项必须是字符串或对象。", "Each entry must be a string or an object.")));
                     break;
                 }
             }
@@ -123,59 +128,59 @@ public static class ConfigValidator
         {
             if (limits.RequestBytes is ulong reqBytes && (reqBytes == 0 || reqBytes > MaxRequestBytes))
             {
-                issues.Add(new ConfigValidationIssue("limits.request_bytes", "limits.request_bytes must be 1..67108864 (64 MiB)."));
+                issues.Add(new ConfigValidationIssue("limits.request_bytes", Locale.T("必须在 1–67108864（64 MiB）之间。", "Must be 1–67108864 (64 MiB).")));
             }
 
             if (limits.ObjectBytes is ulong objBytes && objBytes == 0)
             {
-                issues.Add(new ConfigValidationIssue("limits.object_bytes", "limits.object_bytes must be > 0."));
+                issues.Add(new ConfigValidationIssue("limits.object_bytes", Positive()));
             }
 
             if (limits.RelayBytes is ulong relayBytes)
             {
                 if (relayBytes == 0)
                 {
-                    issues.Add(new ConfigValidationIssue("limits.relay_bytes", "limits.relay_bytes must be > 0."));
+                    issues.Add(new ConfigValidationIssue("limits.relay_bytes", Positive()));
                 }
                 else if (limits.ObjectBytes is ulong ob && relayBytes > ob)
                 {
-                    issues.Add(new ConfigValidationIssue("limits.relay_bytes", "limits.relay_bytes cannot exceed limits.object_bytes."));
+                    issues.Add(new ConfigValidationIssue("limits.relay_bytes", Locale.T("不能大于单个对象上限（limits.object_bytes）。", "Can't exceed the object limit (limits.object_bytes).")));
                 }
             }
 
             if (limits.QueueSize is int qs && (qs < 1 || qs > 4096))
             {
-                issues.Add(new ConfigValidationIssue("limits.queue_size", "limits.queue_size must be 1..4096."));
+                issues.Add(new ConfigValidationIssue("limits.queue_size", Range(1, 4096)));
             }
 
             if (limits.QueueSeconds is int qSec && qSec < 1)
             {
-                issues.Add(new ConfigValidationIssue("limits.queue_seconds", "limits.queue_seconds must be > 0."));
+                issues.Add(new ConfigValidationIssue("limits.queue_seconds", Positive()));
             }
 
             if (limits.ResponseHeaderSeconds is int rhSec && rhSec < 1)
             {
-                issues.Add(new ConfigValidationIssue("limits.response_header_seconds", "limits.response_header_seconds must be > 0."));
+                issues.Add(new ConfigValidationIssue("limits.response_header_seconds", Positive()));
             }
 
             if (limits.GenerationSeconds is int genSec && genSec < 1)
             {
-                issues.Add(new ConfigValidationIssue("limits.generation_seconds", "limits.generation_seconds must be > 0."));
+                issues.Add(new ConfigValidationIssue("limits.generation_seconds", Positive()));
             }
 
             if (limits.StreamIdleSeconds is int idleSec && idleSec < 1)
             {
-                issues.Add(new ConfigValidationIssue("limits.stream_idle_seconds", "limits.stream_idle_seconds must be > 0."));
+                issues.Add(new ConfigValidationIssue("limits.stream_idle_seconds", Positive()));
             }
 
             if (limits.MaxAttempts is int attempts && (attempts < 1 || attempts > 16))
             {
-                issues.Add(new ConfigValidationIssue("limits.max_attempts", "limits.max_attempts must be 1..16."));
+                issues.Add(new ConfigValidationIssue("limits.max_attempts", Range(1, 16)));
             }
 
             if (limits.MaxContinuationRetries is int contRetries && (contRetries < 1 || contRetries > 16))
             {
-                issues.Add(new ConfigValidationIssue("limits.max_continuation_retries", "limits.max_continuation_retries must be 1..16."));
+                issues.Add(new ConfigValidationIssue("limits.max_continuation_retries", Range(1, 16)));
             }
         }
 
@@ -340,6 +345,11 @@ public static class ConfigValidator
         return true;
     }
 
+    private static string Range(int min, int max) =>
+        Locale.T($"必须在 {min}–{max} 之间。", $"Must be {min}–{max}.");
+
+    private static string Positive() => Locale.T("必须大于 0。", "Must be greater than 0.");
+
     private static void ValidateSecret(string? secret, string field, List<ConfigValidationIssue> issues)
     {
         if (string.IsNullOrEmpty(secret))
@@ -349,7 +359,7 @@ public static class ConfigValidator
 
         if (string.Equals(secret, "***", StringComparison.Ordinal))
         {
-            issues.Add(new ConfigValidationIssue(field, "Redacted secrets cannot be saved."));
+            issues.Add(new ConfigValidationIssue(field, Locale.T("不能保存隐藏后的密钥（***）。", "A hidden secret (***) can't be saved.")));
             return;
         }
 
@@ -357,7 +367,7 @@ public static class ConfigValidator
         {
             issues.Add(new ConfigValidationIssue(
                 field,
-                $"{field} must be empty or at most 4096 visible ASCII characters without whitespace."));
+                Locale.T("最多 4096 个可见 ASCII 字符，不能包含空白。", "At most 4096 visible ASCII characters, without whitespace.")));
         }
     }
 

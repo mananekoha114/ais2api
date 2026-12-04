@@ -1,0 +1,89 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    Type ramp from webui/src/styles/tokens.css: caption 12/16, body 14/20, subtitle 600 20/28,
+    title 600 28/36, title-large 600 40/52 and 13px monospace. Size and color classes combine,
+    for example Classes="caption secondary". :is(TextBlock) also matches SelectableTextBlock.
+  -->
+  <Style Selector=":is(TextBlock).caption">
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="LineHeight" Value="16" />
+  </Style>
+  <Style Selector=":is(TextBlock).body">
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="LineHeight" Value="20" />
+  </Style>
+  <Style Selector=":is(TextBlock).body-strong">
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="LineHeight" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector=":is(TextBlock).subtitle">
+    <Setter Property="FontFamily" Value="{DynamicResource Ais.FontDisplay}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeSubtitle}" />
+    <Setter Property="LineHeight" Value="28" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector=":is(TextBlock).title">
+    <Setter Property="FontFamily" Value="{DynamicResource Ais.FontDisplay}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeTitle}" />
+    <Setter Property="LineHeight" Value="36" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector=":is(TextBlock).title-large">
+    <Setter Property="FontFamily" Value="{DynamicResource Ais.FontDisplay}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeTitleLarge}" />
+    <Setter Property="LineHeight" Value="52" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <!--
+    Group heading of a settings list (Windows 11 Settings): body strong, 30px above and 6px below. Put
+    the cards of a group in a StackPanel with Spacing="4"; "first" drops the top gap.
+  -->
+  <Style Selector=":is(TextBlock).section">
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="LineHeight" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Margin" Value="1,30,0,6" />
+  </Style>
+  <Style Selector=":is(TextBlock).section.first">
+    <Setter Property="Margin" Value="1,0,0,6" />
+  </Style>
+  <Style Selector=":is(TextBlock).mono">
+    <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeMono}" />
+  </Style>
+  <Style Selector=":is(TextBlock).tabular">
+    <Setter Property="FontFeatures" Value="+tnum" />
+  </Style>
+  <Style Selector=":is(TextBlock).truncate">
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    <Setter Property="TextWrapping" Value="NoWrap" />
+  </Style>
+
+  <!-- Color roles. -->
+  <Style Selector=":is(TextBlock).primary">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).secondary">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).tertiary">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextTertiaryBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).disabled">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.TextDisabledBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).accent">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.AccentTextBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).success">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.SuccessBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).caution">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBadgeForegroundBrush}" />
+  </Style>
+  <Style Selector=":is(TextBlock).critical">
+    <Setter Property="Foreground" Value="{DynamicResource Ais.CriticalBrush}" />
+  </Style>
+</Styles>

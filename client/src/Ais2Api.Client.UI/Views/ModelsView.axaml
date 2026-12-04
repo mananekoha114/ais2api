@@ -1,62 +1,138 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:svc="using:Ais2Api.Client.UI.Services"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.ModelsView"
              x:DataType="vm:ModelsViewModel">
+  <!-- Models, as a Windows 11 settings list: the catalog's source, search, one card per model and the aliases. -->
   <ScrollViewer>
-    <StackPanel Spacing="14">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-          <Button Content="刷新" Command="{Binding RefreshCommand}" />
-          <Button Content="实时发现模型（零轮询）" Command="{Binding DiscoverModelsCommand}" IsEnabled="{Binding !IsDiscovering}" />
+    <StackPanel Classes="page">
+      <c:PageHeader Title="{x:Static l:Tr.ModelsTitle}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Classes="accent" Command="{Binding DiscoverModelsCommand}" IsEnabled="{Binding !IsDiscovering}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:ProgressRing IsActive="{Binding IsDiscovering}" IsVisible="{Binding IsDiscovering}" />
+              <c:FluentIcon Icon="search" IsVisible="{Binding !IsDiscovering}" />
+              <TextBlock Text="{x:Static l:Tr.DiscoverModels}" />
+            </StackPanel>
+          </Button>
+          <Button Command="{Binding RefreshCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="arrow_clockwise" />
+              <TextBlock Text="{x:Static l:Tr.Refresh}" />
+            </StackPanel>
+          </Button>
         </StackPanel>
-        <TextBlock Text="模型目录与别名" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-      </DockPanel>
+      </c:PageHeader>
 
-      <TextBlock Text="{Binding CatalogSourceText}" FontSize="12" Opacity="0.8" />
-      <TextBlock Text="{Binding DiscoveryStatusText}" FontSize="12" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+      <StackPanel Spacing="12">
+        <c:InfoBar Severity="Error"
+                   Title="{x:Static l:Tr.ModelsTitle}"
+                   Message="{Binding ErrorMessage}"
+                   IsClosable="False"
+                   IsVisible="{Binding HasError}" />
+        <c:InfoBar Severity="{Binding DiscoverySeverity}"
+                   Title="{x:Static l:Tr.DiscoveringTitle}"
+                   Message="{Binding DiscoveryStatusText}"
+                   IsClosable="{Binding IsDiscoveryClosable}"
+                   CloseCommand="{Binding DismissDiscoveryStatusCommand}"
+                   IsVisible="{Binding HasDiscoveryStatus}" />
 
-      <TextBox Width="300" HorizontalAlignment="Left" Watermark="搜索模型 ID 或名称" Text="{Binding SearchQuery}" />
+        <c:SettingsCard Icon="database" Header="{x:Static l:Tr.CatalogHeader}" Description="{Binding CatalogSourceText}" />
 
-      <Border BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}">
-        <StackPanel>
-          <Grid ColumnDefinitions="*,*,110,90" Margin="8,6">
-            <TextBlock Grid.Column="0" Text="模型 ID" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="显示名" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="2" Text="输入上限" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="3" Text="操作" FontWeight="SemiBold" />
-          </Grid>
-          <ListBox ItemsSource="{Binding Models}" MinHeight="220">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:ModelRowViewModel">
-                <Grid ColumnDefinitions="*,*,110,90">
-                  <TextBlock Grid.Column="0" Text="{Binding StrippedId}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding DisplayName}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="2" Text="{Binding InputLimitText}" VerticalAlignment="Center" />
-                  <Button Grid.Column="3" Content="复制 ID"
-                          Command="{Binding $parent[UserControl].((vm:ModelsViewModel)DataContext).CopyModelIdCommand}"
-                          CommandParameter="{Binding StrippedId}" />
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </StackPanel>
+        <TextBox Name="PageSearchBox"
+                 Width="320"
+                 HorizontalAlignment="Left"
+                 Text="{Binding SearchQuery}"
+                 PlaceholderText="{x:Static l:Tr.SearchModelsPlaceholder}"
+                 AutomationProperties.Name="{x:Static l:Tr.SearchModels}">
+          <TextBox.InnerLeftContent>
+            <c:FluentIcon Margin="10,0,0,0"
+                          VerticalAlignment="Center"
+                          Icon="search"
+                          Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+          </TextBox.InnerLeftContent>
+        </TextBox>
+      </StackPanel>
+
+      <TextBlock Classes="section" Text="{Binding ModelsSectionText}" />
+      <Border Classes="card" IsVisible="{Binding !HasModels}">
+        <c:EmptyState Icon="cube"
+                      Title="{x:Static l:Tr.NoModelsTitle}"
+                      Message="{x:Static l:Tr.NoModelsMessage}">
+          <Button Classes="accent" Command="{Binding DiscoverModelsCommand}" IsEnabled="{Binding !IsDiscovering}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <c:FluentIcon Icon="search" />
+              <TextBlock Text="{x:Static l:Tr.DiscoverModels}" />
+            </StackPanel>
+          </Button>
+        </c:EmptyState>
       </Border>
+      <Border Classes="card" IsVisible="{Binding HasNoMatch}">
+        <c:EmptyState Icon="filter_dismiss" Title="{x:Static l:Tr.NoMatchingModels}" />
+      </Border>
+      <ItemsControl ItemsSource="{Binding Models}" AutomationProperties.Name="{x:Static l:Tr.ModelList}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="4" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:ModelRowViewModel">
+            <c:SettingsCard Icon="cube" AutomationProperties.Name="{Binding StrippedId}">
+              <!-- The copy button sits in the header so it stays beside the text on narrow cards. -->
+              <c:SettingsCard.HeaderContent>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Classes="mono truncate" Text="{Binding StrippedId}" ToolTip.Tip="{Binding RawName}" />
+                    <TextBlock Classes="caption secondary truncate" Text="{Binding DisplayName}" />
+                    <TextBlock Classes="caption tertiary tabular" TextWrapping="Wrap" Text="{Binding LimitsText}" />
+                    <TextBlock Classes="caption tertiary" TextWrapping="Wrap" Text="{Binding MethodsText}" />
+                  </StackPanel>
+                  <Button Grid.Column="1"
+                          Classes="subtle icon"
+                          VerticalAlignment="Center"
+                          Command="{Binding $parent[UserControl].((vm:ModelsViewModel)DataContext).CopyModelIdCommand}"
+                          CommandParameter="{Binding StrippedId}"
+                          ToolTip.Tip="{x:Static l:Tr.CopyId}"
+                          AutomationProperties.Name="{x:Static l:Tr.CopyId}">
+                    <c:FluentIcon Icon="copy" />
+                  </Button>
+                </Grid>
+              </c:SettingsCard.HeaderContent>
+            </c:SettingsCard>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
 
-      <Expander Header="模型别名映射（model_aliases）">
-        <ItemsControl ItemsSource="{Binding Aliases}" Margin="0,6,0,0">
-          <ItemsControl.ItemTemplate>
+      <StackPanel Margin="0,24,0,0" IsVisible="{Binding HasAliases}">
+        <c:SettingsExpander Icon="link"
+                            Header="{x:Static l:Tr.ModelAliases}"
+                            Description="{Binding AliasesDescription}"
+                            ItemsSource="{Binding Aliases}">
+          <c:SettingsExpander.Content>
+            <Button Classes="link"
+                    Content="{x:Static l:Tr.GoToConfig}"
+                    Command="{Binding RequestNavigationCommand}"
+                    CommandParameter="{x:Static svc:NavigationModule.Config}" />
+          </c:SettingsExpander.Content>
+          <c:SettingsExpander.ItemTemplate>
             <DataTemplate x:DataType="vm:ModelAliasRowViewModel">
-              <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2">
-                <TextBlock Text="{Binding Alias}" FontWeight="SemiBold" />
-                <TextBlock Text="→" />
-                <TextBlock Text="{Binding Target}" />
-              </StackPanel>
+              <c:SettingsCard>
+                <c:SettingsCard.HeaderContent>
+                  <TextBlock Classes="mono truncate" VerticalAlignment="Center" Text="{Binding Alias}" />
+                </c:SettingsCard.HeaderContent>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:FluentIcon VerticalAlignment="Center" Icon="arrow_next" Foreground="{DynamicResource Ais.TextTertiaryBrush}" />
+                  <TextBlock Classes="mono" VerticalAlignment="Center" Text="{Binding Target}" />
+                </StackPanel>
+              </c:SettingsCard>
             </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Expander>
+          </c:SettingsExpander.ItemTemplate>
+        </c:SettingsExpander>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

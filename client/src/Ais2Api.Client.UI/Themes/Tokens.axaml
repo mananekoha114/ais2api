@@ -1,0 +1,281 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    Design tokens for the client's own controls and views. Values are the WinUI 3 theme resources,
+    copied from webui/src/styles/tokens.css; Fluent2Theme styles the standard controls with the same
+    WinUI 3 tokens, and ThemeResourceTests keeps the two in step. Key names follow the CSS variables:
+    (text-secondary) becomes Ais.TextSecondaryBrush.
+  -->
+  <!--
+    Like Fluent2Theme, light values live under "Default": lookups for the Light variant fall back to it,
+    and brushes declared under Default (including the theme's own) resolve their colors from it.
+  -->
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Default">
+        <SolidColorBrush x:Key="Ais.TextPrimaryBrush" Color="#E4000000" />
+        <SolidColorBrush x:Key="Ais.TextSecondaryBrush" Color="#9E000000" />
+        <SolidColorBrush x:Key="Ais.TextTertiaryBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.TextDisabledBrush" Color="#5C000000" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentSecondaryBrush" Color="#B3FFFFFF" />
+        <SolidColorBrush x:Key="Ais.SolidBaseBrush" Color="#FFF3F3F3" />
+        <SolidColorBrush x:Key="Ais.SolidSecondaryBrush" Color="#FFEEEEEE" />
+        <SolidColorBrush x:Key="Ais.SolidTertiaryBrush" Color="#FFF9F9F9" />
+        <SolidColorBrush x:Key="Ais.LayerDefaultBrush" Color="#80FFFFFF" />
+        <SolidColorBrush x:Key="Ais.LayerAltBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardDefaultBrush" Color="#B3FFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardSecondaryBrush" Color="#80F6F6F6" />
+        <SolidColorBrush x:Key="Ais.CardStrokeBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.SurfaceStrokeBrush" Color="#66757575" />
+        <SolidColorBrush x:Key="Ais.DividerBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.ControlDefaultBrush" Color="#B3FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlSecondaryBrush" Color="#80F9F9F9" />
+        <SolidColorBrush x:Key="Ais.ControlTertiaryBrush" Color="#4DF9F9F9" />
+        <SolidColorBrush x:Key="Ais.ControlDisabledBrush" Color="#4DF9F9F9" />
+        <SolidColorBrush x:Key="Ais.ControlInputActiveBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeSecondaryBrush" Color="#29000000" />
+        <SolidColorBrush x:Key="Ais.ControlStrongStrokeBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.ControlStrongFillBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.ControlAltSecondaryBrush" Color="#06000000" />
+        <SolidColorBrush x:Key="Ais.ControlAltTertiaryBrush" Color="#0F000000" />
+        <SolidColorBrush x:Key="Ais.ControlOnImageBrush" Color="#C9FFFFFF" />
+        <SolidColorBrush x:Key="Ais.SubtleSecondaryBrush" Color="#09000000" />
+        <SolidColorBrush x:Key="Ais.SubtleTertiaryBrush" Color="#06000000" />
+        <SolidColorBrush x:Key="Ais.AcrylicBrush" Color="#EBFCFCFC" />
+        <SolidColorBrush x:Key="Ais.AcrylicBaseBrush" Color="#E6F3F3F3" />
+        <!-- Opaque acrylic tint for surfaces over page content: there is no in-app backdrop blur. -->
+        <SolidColorBrush x:Key="Ais.AcrylicFallbackBrush" Color="#FFFCFCFC" />
+        <SolidColorBrush x:Key="Ais.SmokeBrush" Color="#4D000000" />
+        <SolidColorBrush x:Key="Ais.SuccessBrush" Color="#FF0F7B0F" />
+        <SolidColorBrush x:Key="Ais.SuccessBackgroundBrush" Color="#FFDFF6DD" />
+        <SolidColorBrush x:Key="Ais.CautionBrush" Color="#FF9D5D00" />
+        <SolidColorBrush x:Key="Ais.CautionBackgroundBrush" Color="#FFFFF4CE" />
+        <SolidColorBrush x:Key="Ais.CautionBadgeForegroundBrush" Color="#FF9D5D00" />
+        <SolidColorBrush x:Key="Ais.CriticalBrush" Color="#FFC42B1C" />
+        <SolidColorBrush x:Key="Ais.CriticalBackgroundBrush" Color="#FFFDE7E9" />
+        <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
+        <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#72000000" />
+        <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#80F6F6F6" />
+        <!--
+          Categorical series for part-to-whole charts (usage share): five slots in this fixed order,
+          then "Other" in secondary ink. Validated with the dataviz palette checks against the card
+          surface (#FBFBFB light, #2B2B2B dark): adjacent pairs clear the CVD and normal-vision floors.
+          Aqua, yellow and magenta sit below 3:1 on the light card, so every chart that uses them
+          shows its values as text (legend percentages and the table rows).
+        -->
+        <SolidColorBrush x:Key="Ais.Series1Brush" Color="#FF2A78D6" />
+        <SolidColorBrush x:Key="Ais.Series2Brush" Color="#FFEB6834" />
+        <SolidColorBrush x:Key="Ais.Series3Brush" Color="#FF1BAF7A" />
+        <SolidColorBrush x:Key="Ais.Series4Brush" Color="#FFEDA100" />
+        <SolidColorBrush x:Key="Ais.Series5Brush" Color="#FFE87BA4" />
+        <SolidColorBrush x:Key="Ais.SeriesOtherBrush" Color="#FF52514E" />
+
+        <!-- Dialog surfaces and elevation (WebUI FDialog; shadow-flyout and shadow-dialog tokens). -->
+        <SolidColorBrush x:Key="Ais.DialogBodyBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.DialogFooterBrush" Color="#FFF3F3F3" />
+        <BoxShadows x:Key="Ais.ShadowFlyout">0 8 16 0 #24000000</BoxShadows>
+        <BoxShadows x:Key="Ais.ShadowDialog">0 32 64 0 #30000000, 0 2 21 0 #26000000</BoxShadows>
+
+        <!-- Accent: the WinUI 3 accent fill slot of this theme; AccentResources writes the shades. -->
+        <SolidColorBrush x:Key="Ais.AccentBrush" Color="{DynamicResource SystemAccentColorDark1}" />
+        <SolidColorBrush x:Key="Ais.AccentHoverBrush" Color="{DynamicResource SystemAccentColorDark1}" Opacity="0.9" />
+        <SolidColorBrush x:Key="Ais.AccentPressedBrush" Color="{DynamicResource SystemAccentColorDark1}" Opacity="0.8" />
+        <SolidColorBrush x:Key="Ais.AccentTextBrush" Color="{DynamicResource Ais.AccentTextColor}" />
+        <SolidColorBrush x:Key="Ais.AccentTrackBrush" Color="{DynamicResource SystemAccentColorDark1}" Opacity="0.18" />
+
+
+        <!--
+          Fluent 2 control borders (WebUI controls.css): a darker bottom edge for buttons, a strong
+          bottom stroke for inputs and a 2px accent bottom edge for focused inputs. Each gradient is
+          defined over the top 3px or 2px and flipped to the bottom of whatever it paints, as in WinUI.
+        -->
+        <SolidColorBrush x:Key="Ais.TransparentBrush" Color="#00FFFFFF" />
+        <SolidColorBrush x:Key="Ais.AccentDisabledBrush" Color="#37000000" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentDisabledBrush" Color="#FFFFFFFF" />
+        <LinearGradientBrush x:Key="Ais.ControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#29000000" />
+          <GradientStop Offset="1" Color="#0F000000" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.AccentControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#66000000" />
+          <GradientStop Offset="1" Color="#14FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.5" Color="#72000000" />
+          <GradientStop Offset="0.5" Color="#0F000000" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlFocusedBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="1" Color="{DynamicResource SystemAccentColorDark1}" />
+          <GradientStop Offset="1" Color="#0F000000" />
+        </LinearGradientBrush>
+    </ResourceDictionary>
+
+    <ResourceDictionary x:Key="Dark">
+        <SolidColorBrush x:Key="Ais.TextPrimaryBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextSecondaryBrush" Color="#C5FFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextTertiaryBrush" Color="#87FFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextDisabledBrush" Color="#5DFFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentBrush" Color="#FF000000" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentSecondaryBrush" Color="#80000000" />
+        <SolidColorBrush x:Key="Ais.SolidBaseBrush" Color="#FF202020" />
+        <SolidColorBrush x:Key="Ais.SolidSecondaryBrush" Color="#FF1C1C1C" />
+        <SolidColorBrush x:Key="Ais.SolidTertiaryBrush" Color="#FF282828" />
+        <SolidColorBrush x:Key="Ais.LayerDefaultBrush" Color="#4C3A3A3A" />
+        <SolidColorBrush x:Key="Ais.LayerAltBrush" Color="#0DFFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardDefaultBrush" Color="#0DFFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardSecondaryBrush" Color="#08FFFFFF" />
+        <SolidColorBrush x:Key="Ais.CardStrokeBrush" Color="#19000000" />
+        <SolidColorBrush x:Key="Ais.SurfaceStrokeBrush" Color="#66757575" />
+        <SolidColorBrush x:Key="Ais.DividerBrush" Color="#15FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlDefaultBrush" Color="#0FFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlSecondaryBrush" Color="#15FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlTertiaryBrush" Color="#08FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlDisabledBrush" Color="#0BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlInputActiveBrush" Color="#B31E1E1E" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeBrush" Color="#12FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrokeSecondaryBrush" Color="#18FFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrongStrokeBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlStrongFillBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlAltSecondaryBrush" Color="#19000000" />
+        <SolidColorBrush x:Key="Ais.ControlAltTertiaryBrush" Color="#0BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.ControlOnImageBrush" Color="#B21C1C1C" />
+        <SolidColorBrush x:Key="Ais.SubtleSecondaryBrush" Color="#0FFFFFFF" />
+        <SolidColorBrush x:Key="Ais.SubtleTertiaryBrush" Color="#0AFFFFFF" />
+        <SolidColorBrush x:Key="Ais.AcrylicBrush" Color="#F22C2C2C" />
+        <SolidColorBrush x:Key="Ais.AcrylicBaseBrush" Color="#E6202020" />
+        <!-- Opaque acrylic tint for surfaces over page content: there is no in-app backdrop blur. -->
+        <SolidColorBrush x:Key="Ais.AcrylicFallbackBrush" Color="#FF2C2C2C" />
+        <SolidColorBrush x:Key="Ais.SmokeBrush" Color="#4D000000" />
+        <SolidColorBrush x:Key="Ais.SuccessBrush" Color="#FF6CCB5F" />
+        <SolidColorBrush x:Key="Ais.SuccessBackgroundBrush" Color="#FF393D1B" />
+        <SolidColorBrush x:Key="Ais.CautionBrush" Color="#FFFCE100" />
+        <SolidColorBrush x:Key="Ais.CautionBackgroundBrush" Color="#FF433519" />
+        <SolidColorBrush x:Key="Ais.CautionBadgeForegroundBrush" Color="#FFFFE46B" />
+        <SolidColorBrush x:Key="Ais.CriticalBrush" Color="#FFFF99A4" />
+        <SolidColorBrush x:Key="Ais.CriticalBackgroundBrush" Color="#FF442726" />
+        <SolidColorBrush x:Key="Ais.CriticalSolidBrush" Color="#FFC42B1C" />
+        <SolidColorBrush x:Key="Ais.NeutralStatusBrush" Color="#8BFFFFFF" />
+        <SolidColorBrush x:Key="Ais.AttentionBackgroundBrush" Color="#08FFFFFF" />
+        <!-- The same five series stepped for the dark card, then "Other" in secondary ink. -->
+        <SolidColorBrush x:Key="Ais.Series1Brush" Color="#FF3987E5" />
+        <SolidColorBrush x:Key="Ais.Series2Brush" Color="#FFD95926" />
+        <SolidColorBrush x:Key="Ais.Series3Brush" Color="#FF199E70" />
+        <SolidColorBrush x:Key="Ais.Series4Brush" Color="#FFC98500" />
+        <SolidColorBrush x:Key="Ais.Series5Brush" Color="#FFD55181" />
+        <SolidColorBrush x:Key="Ais.SeriesOtherBrush" Color="#FFC3C2B7" />
+
+        <!-- Dialog surfaces and elevation (WebUI FDialog; shadow-flyout and shadow-dialog tokens). -->
+        <SolidColorBrush x:Key="Ais.DialogBodyBrush" Color="#FF2B2B2B" />
+        <SolidColorBrush x:Key="Ais.DialogFooterBrush" Color="#FF202020" />
+        <BoxShadows x:Key="Ais.ShadowFlyout">0 8 16 0 #42000000</BoxShadows>
+        <BoxShadows x:Key="Ais.ShadowDialog">0 32 64 0 #5E000000, 0 2 21 0 #5E000000</BoxShadows>
+
+        <!-- Accent: the WinUI 3 accent fill slot of this theme; AccentResources writes the shades. -->
+        <SolidColorBrush x:Key="Ais.AccentBrush" Color="{DynamicResource SystemAccentColorLight2}" />
+        <SolidColorBrush x:Key="Ais.AccentHoverBrush" Color="{DynamicResource SystemAccentColorLight2}" Opacity="0.9" />
+        <SolidColorBrush x:Key="Ais.AccentPressedBrush" Color="{DynamicResource SystemAccentColorLight2}" Opacity="0.8" />
+        <SolidColorBrush x:Key="Ais.AccentTextBrush" Color="{DynamicResource Ais.AccentTextColor}" />
+        <SolidColorBrush x:Key="Ais.AccentTrackBrush" Color="{DynamicResource SystemAccentColorLight2}" Opacity="0.22" />
+
+
+        <!--
+          Fluent 2 control borders (WebUI controls.css): a darker bottom edge for buttons, a strong
+          bottom stroke for inputs and a 2px accent bottom edge for focused inputs. Each gradient is
+          defined over the top 3px or 2px and flipped to the bottom of whatever it paints, as in WinUI.
+        -->
+        <SolidColorBrush x:Key="Ais.TransparentBrush" Color="#00FFFFFF" />
+        <SolidColorBrush x:Key="Ais.AccentDisabledBrush" Color="#28FFFFFF" />
+        <SolidColorBrush x:Key="Ais.TextOnAccentDisabledBrush" Color="#87FFFFFF" />
+        <LinearGradientBrush x:Key="Ais.ControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#18FFFFFF" />
+          <GradientStop Offset="1" Color="#12FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.AccentControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,3" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.33" Color="#24000000" />
+          <GradientStop Offset="1" Color="#14FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="0.5" Color="#8BFFFFFF" />
+          <GradientStop Offset="0.5" Color="#12FFFFFF" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Ais.TextControlFocusedBorderBrush" StartPoint="0,0" EndPoint="0,2" TransformOrigin="50%,50%">
+          <LinearGradientBrush.Transform>
+            <ScaleTransform ScaleY="-1" />
+          </LinearGradientBrush.Transform>
+          <GradientStop Offset="1" Color="{DynamicResource SystemAccentColorLight2}" />
+          <GradientStop Offset="1" Color="#12FFFFFF" />
+        </LinearGradientBrush>
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+
+  <!-- Danger button states over Ais.CriticalSolidBrush, the same red in both themes (WebUI .btn.danger). -->
+  <SolidColorBrush x:Key="Ais.DangerHoverBrush" Color="#E6C42B1C" />
+  <SolidColorBrush x:Key="Ais.DangerPressedBrush" Color="#CCC42B1C" />
+  <SolidColorBrush x:Key="Ais.DangerForegroundBrush" Color="#FFFFFFFF" />
+  <SolidColorBrush x:Key="Ais.DangerForegroundPressedBrush" Color="#CCFFFFFF" />
+
+  <!--
+    Theme previews (settings page): the same colors in both themes, so the light card stays light in
+    the dark theme and the other way around. Window and card follow the solid base and card layers of
+    each theme; the lines stand for text.
+  -->
+  <SolidColorBrush x:Key="Ais.Preview.Light.WindowBrush" Color="#FFF3F3F3" />
+  <SolidColorBrush x:Key="Ais.Preview.Light.CardBrush" Color="#FFFDFDFD" />
+  <SolidColorBrush x:Key="Ais.Preview.Light.StrokeBrush" Color="#1A000000" />
+  <SolidColorBrush x:Key="Ais.Preview.Light.LineBrush" Color="#38000000" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.WindowBrush" Color="#FF202020" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.CardBrush" Color="#FF2D2D2D" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.StrokeBrush" Color="#14FFFFFF" />
+  <SolidColorBrush x:Key="Ais.Preview.Dark.LineBrush" Color="#52FFFFFF" />
+
+  <!-- Shape: WinUI control (4) and overlay (8) radii. -->
+  <CornerRadius x:Key="Ais.RadiusControl">4</CornerRadius>
+  <CornerRadius x:Key="Ais.RadiusOverlay">8</CornerRadius>
+  <CornerRadius x:Key="Ais.RadiusPill">999</CornerRadius>
+
+
+
+  <!--
+    Type: platform font stacks. The first installed family renders Latin text; the families after
+    it are tried in order for missing glyphs (CJK), before the platform fallback.
+  -->
+  <FontFamily x:Key="Ais.FontText">Segoe UI Variable Text, Segoe UI, $Default, PingFang SC, Hiragino Sans GB, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC</FontFamily>
+  <FontFamily x:Key="Ais.FontDisplay">Segoe UI Variable Display, Segoe UI, $Default, PingFang SC, Hiragino Sans GB, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC</FontFamily>
+  <FontFamily x:Key="Ais.FontMono">Cascadia Mono, Cascadia Code, Consolas, SF Mono, Menlo, monospace, Microsoft YaHei UI, PingFang SC, Noto Sans Mono CJK SC, $Default</FontFamily>
+  <StaticResource x:Key="ContentControlThemeFontFamily" ResourceKey="Ais.FontText" />
+
+  <x:Double x:Key="Ais.FontSizeCaption">12</x:Double>
+  <x:Double x:Key="Ais.FontSizeBody">14</x:Double>
+  <x:Double x:Key="Ais.FontSizeMono">13</x:Double>
+  <x:Double x:Key="Ais.FontSizeSubtitle">20</x:Double>
+  <x:Double x:Key="Ais.FontSizeTitle">28</x:Double>
+  <x:Double x:Key="Ais.FontSizeTitleLarge">40</x:Double>
+
+  <!-- Layout -->
+  <x:Double x:Key="Ais.TitleBarHeight">48</x:Double>
+  <x:Double x:Key="Ais.PaneExpandedWidth">280</x:Double>
+  <x:Double x:Key="Ais.PaneCompactWidth">48</x:Double>
+  <x:Double x:Key="Ais.ContentMaxWidth">1000</x:Double>
+</ResourceDictionary>

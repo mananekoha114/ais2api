@@ -6,13 +6,46 @@
 
 using System.Collections.ObjectModel;
 using System.Text;
+using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.Core.Settings;
+using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.Themes;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Ais2Api.Client.UI.ViewModels;
 
-public sealed record OssLicenseNotice(string Component, string License, string Notes);
+public sealed record OssLicenseNotice(string Component, string License, string Notes)
+{
+    /// <summary>The row's description: the license, then what the component does.</summary>
+    public string Description => $"{License} · {Notes}";
+}
+
+/// <summary>One theme card on the settings page, drawn as a miniature window.</summary>
+public sealed class ThemeOptionViewModel(ClientThemeMode mode)
+{
+    public ClientThemeMode Mode { get; } = mode;
+
+    /// <summary>Read when the view is built, so it follows the language.</summary>
+    public string Label => Tr.ThemeModeName(Mode);
+}
+
+/// <summary>One accent swatch on the settings page.</summary>
+public sealed class AccentOptionViewModel(ClientAccent accent)
+{
+    public ClientAccent Accent { get; } = accent;
+
+    public bool IsSystem => Accent == ClientAccent.System;
+
+    /// <summary>The preset's color; the system accent shows as a neutral swatch with an icon.</summary>
+    public IBrush? Swatch { get; } = accent == ClientAccent.System ? null : new ImmutableSolidColorBrush(AccentPalette.ForPreset(accent).Swatch);
+
+    /// <summary>Read when the view is built, so it follows the language.</summary>
+    public string Label => Tr.AccentName(Accent);
+}
 
 public sealed record MplSourceOfferNotice(
     string Component,
@@ -21,63 +54,143 @@ public sealed record MplSourceOfferNotice(
     string Instructions);
 
 /// <summary>
-/// Module 10: Client preferences (theme, minimize-to-tray, auto-start), local credential vault cleanup,
-/// MPL-2.0 source code offers, and open-source license notices.
+/// Module 10: client preferences (theme, accent, Mica, language, tray, auto-start), the client's data
+/// (state folder and credential vault), the version, MPL-2.0 source code offers and open source notices.
 /// </summary>
-public sealed partial class SettingsViewModel : ModuleViewModelBase
+public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshable
 {
+    private readonly bool _initialized;
+
+    // Set while the switch shows the platform's state, so that does not apply it again.
+    private bool _showingAutoStart;
+    private bool _syncingSettings;
+
     public SettingsViewModel(UiAppContext context)
-        : base(context, NavigationModule.Settings, "客户端设置")
+        : base(context, NavigationModule.Settings)
     {
+        ClientSettings settings = context.Settings.Current;
+        AccentOptions = [.. Enum.GetValues<ClientAccent>().Select(static accent => new AccentOptionViewModel(accent))];
+        ThemeOptions = [.. Enum.GetValues<ClientThemeMode>().Select(static mode => new ThemeOptionViewModel(mode))];
         SelectedThemeMode = context.Theme.CurrentMode;
-        CloseToTray = context.SystemIntegration.SupportsTray;
+        SelectedAccentOption = AccentOptions.FirstOrDefault(option => option.Accent == context.Theme.CurrentAccent);
+        BackdropEnabled = context.Theme.BackdropEnabled;
+        SelectedLanguage = ClientSettingValues.ParseLanguage(settings.Language);
+        AutoStartLocalGateway = settings.AutoStartLocalGateway;
+        CloseToTray = settings.CloseToTray;
+        NotificationSettings notifications = settings.Notifications ?? new NotificationSettings();
+        NotifyQuotaExhausted = notifications.QuotaExhausted;
+        NotifyAccountInvalid = notifications.AccountInvalid;
+        NotifyBackendSwitched = notifications.BackendSwitched;
+        NotifyServiceDown = notifications.ServiceDown;
+        NotifyLocalGatewayFailed = notifications.LocalGatewayFailed;
 
-        MplSourceOffers.Add(new MplSourceOfferNotice(
-            "ais2api & ais2api-client",
-            "MPL-2.0 (v0.2.0)",
-            "https://github.com/mananekoha114/ais2api",
-            "克隆仓库并检出与客户端一致的版本标签（或从对应 GitHub Release 下载源码归档）。"));
-        MplSourceOffers.Add(new MplSourceOfferNotice(
-            "SpiderMonkey 158.0.1 (含嵌入补丁)",
-            "MPL-2.0 (spidermonkey-158.0.1-r2)",
-            "https://github.com/mananekoha114/ais2api-spidermonkey",
-            "包含构建脚本与 0001-aistudio2api-embedding.patch（亦同步于主仓 tools/spidermonkey/），配合 Mozilla 官方 Firefox 158.0.1 源码包复现。"));
-        MplSourceOffers.Add(new MplSourceOfferNotice(
-            "Camoufox 浏览器运行时",
-            "MPL-2.0 (v158.0.1-beta.41)",
-            "https://github.com/daijro/camoufox",
-            "桌面端随包置于 bin/camoufox-runtime/（仅解包剔除 addons/UBO 与冗余字体，未修改二进制）；检出官方原仓库对应标签并配合 Firefox 158.0.1 官方源码即可获取完整源码。"));
+        AddSourceOffers();
 
-        OssNotices.Add(new OssLicenseNotice("ais2api & ais2api-client", "MPL-2.0", "Core C++ gateway & cross-platform Avalonia client."));
-        OssNotices.Add(new OssLicenseNotice("SpiderMonkey 158.0.1 & ICU", "MPL-2.0 / Unicode-3.0", "Embedded Firefox JavaScript engine and Unicode runtime."));
-        OssNotices.Add(new OssLicenseNotice("Camoufox 158.0.1-beta.41 & Camoufox Launcher", "MPL-2.0 / MIT", "Bundled anti-fingerprint Firefox browser runtime & launcher."));
-        OssNotices.Add(new OssLicenseNotice("fpgen & Embedded Model (model-2/2026)", "Apache-2.0", "Browser fingerprint generator and embedded statistical model."));
-        OssNotices.Add(new OssLicenseNotice("curl-impersonate / BoringSSL / nghttp2 / brotli", "curl / MIT / Apache-2.0 / OpenSSL / ISC", "Firefox TLS/HTTP2 network fingerprint stack."));
-        OssNotices.Add(new OssLicenseNotice("Gemma 4 Tokenizer", "Apache-2.0", "Local prompt token counting tokenizer."));
-        OssNotices.Add(new OssLicenseNotice("AIStudio2API WAA Port", "MIT", "WAA runtime compatibility layer."));
-        OssNotices.Add(new OssLicenseNotice("Boost / OpenSSL / SQLite / libarchive / zstd / ada-url", "BSL-1.0 / Apache-2.0 / Public Domain / BSD", "Core C++ networking, cryptography, storage, archive, and URL libraries."));
-        OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", "Cross-platform .NET UI framework & FluentTheme."));
-        OssNotices.Add(new OssLicenseNotice(".NET 10 Runtime & BCL", "MIT", ".NET 10 NativeAOT runtime, System.IO.Pipelines, System.Text.Json."));
-        OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", "Source-generated AOT-compatible MVVM toolkit."));
-        OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", "2D rendering, text shaping, and OpenGL ES translation layer."));
-        OssNotices.Add(new OssLicenseNotice("Tmds.DBus.Protocol", "MIT", "Linux D-Bus protocol library for desktop integration & Secret Service."));
+        AddOssNotices();
+
+        context.Settings.Changed += OnSettingsChanged;
+        _initialized = true;
     }
 
+    public override string Title => Tr.SettingsTitle;
+
+    public bool SupportsLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
     public bool SupportsTray => Context.SystemIntegration.SupportsTray;
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
     public bool SupportsBatteryOptimizationGuide => Context.SystemIntegration.SupportsBatteryOptimizationGuide;
     public bool IsPersistentVaultAvailable => Context.CredentialVault.IsPersistentStorageAvailable;
+
+    /// <summary>Where the credential vault keeps the remote admin keys.</summary>
+    public string VaultStorageText => IsPersistentVaultAvailable ? Tr.VaultPersistent : Tr.VaultMemoryOnly;
+
+    /// <summary>The client's version, without build metadata.</summary>
+    public string AppVersion => AppInfo.Version;
+
+    /// <summary>The about card's second line: the version and the license.</summary>
+    public string AppVersionText => Tr.AppVersionLine(AppInfo.Version);
     public string ClientStateDir => Context.PlatformPaths.Resolve().ClientStateDir;
     public bool HasBundledNoticesDirectory => !string.IsNullOrWhiteSpace(Context.PlatformPaths.FindBundledNoticesDirectory());
+
+    /// <summary>Mica needs Windows 11 (build 22000); elsewhere the window always draws a solid color.</summary>
+    public bool SupportsMica => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
     public ObservableCollection<MplSourceOfferNotice> MplSourceOffers { get; } = [];
     public ObservableCollection<OssLicenseNotice> OssNotices { get; } = [];
 
-    [ObservableProperty]
-    private ClientThemeMode _selectedThemeMode = ClientThemeMode.System;
+    /// <summary>The accent swatches, the system accent first.</summary>
+    public IReadOnlyList<AccentOptionViewModel> AccentOptions { get; }
+
+    /// <summary>The theme cards in <see cref="ThemeIndex"/> order: follow the system, light, dark.</summary>
+    public IReadOnlyList<ThemeOptionViewModel> ThemeOptions { get; }
 
     [ObservableProperty]
-    private bool _closeToTray;
+    [NotifyPropertyChangedFor(nameof(ThemeIndex))]
+    private ClientThemeMode _selectedThemeMode = ClientThemeMode.System;
+
+    /// <summary>The theme list's selection: follow the system, light, dark.</summary>
+    public int ThemeIndex
+    {
+        get => (int)SelectedThemeMode;
+        set
+        {
+            if (Enum.IsDefined((ClientThemeMode)value))
+            {
+                SelectedThemeMode = (ClientThemeMode)value;
+            }
+        }
+    }
+
+    [ObservableProperty]
+    private AccentOptionViewModel? _selectedAccentOption;
+
+    [ObservableProperty]
+    private bool _backdropEnabled = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LanguageIndex))]
+    private LanguagePreference _selectedLanguage = LanguagePreference.System;
+
+    /// <summary>The language list's selection: follow the system, Chinese, English.</summary>
+    public int LanguageIndex
+    {
+        get => (int)SelectedLanguage;
+        set
+        {
+            if (Enum.IsDefined((LanguagePreference)value))
+            {
+                SelectedLanguage = (LanguagePreference)value;
+            }
+        }
+    }
+
+    [ObservableProperty]
+    private bool _autoStartLocalGateway = true;
+
+    [ObservableProperty]
+    private bool _closeToTray = true;
+
+    [ObservableProperty]
+    private bool _notifyQuotaExhausted = true;
+
+    [ObservableProperty]
+    private bool _notifyAccountInvalid = true;
+
+    [ObservableProperty]
+    private bool _notifyBackendSwitched = true;
+
+    [ObservableProperty]
+    private bool _notifyServiceDown = true;
+
+    [ObservableProperty]
+    private bool _notifyLocalGatewayFailed = true;
+
+    /// <summary>Whether the MPL-2.0 source code expander is open.</summary>
+    [ObservableProperty]
+    private bool _isSourceOffersExpanded;
+
+    /// <summary>Whether the third-party licenses expander is open.</summary>
+    [ObservableProperty]
+    private bool _isNoticesExpanded;
 
     [ObservableProperty]
     private bool _autoStartEnabled;
@@ -86,12 +199,256 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     private bool _isIgnoringBatteryOptimizations = true;
 
     [ObservableProperty]
-    private string _batteryOptimizationStatusText = "后台保活状态：已豁免电池优化";
+    private string _batteryOptimizationStatusText = Tr.BatteryExempt;
 
+    protected override void OnLanguageChanged()
+    {
+        MplSourceOffers.Clear();
+        AddSourceOffers();
+        OssNotices.Clear();
+        AddOssNotices();
+        BatteryOptimizationStatusText = DescribeBatteryOptimization(IsIgnoringBatteryOptimizations);
+    }
+
+    private static string DescribeBatteryOptimization(bool ignoring) =>
+        ignoring ? Tr.BatteryExempt : Tr.BatteryRestricted;
+
+    private void AddSourceOffers()
+    {
+        MplSourceOffers.Add(new MplSourceOfferNotice(
+            "ais2api & ais2api-client",
+            $"MPL-2.0 (v{AppInfo.Version})",
+            "https://github.com/mananekoha114/ais2api",
+            Tr.SourceOfferClientInstructions));
+        MplSourceOffers.Add(new MplSourceOfferNotice(
+            Tr.SpiderMonkeyComponent,
+            "MPL-2.0 (spidermonkey-158.0.1-r2)",
+            "https://github.com/mananekoha114/ais2api-spidermonkey",
+            Tr.SourceOfferSpiderMonkeyInstructions));
+        MplSourceOffers.Add(new MplSourceOfferNotice(
+            Tr.CamoufoxComponent,
+            "MPL-2.0 (v158.0.1-beta.41)",
+            "https://github.com/daijro/camoufox",
+            Tr.SourceOfferCamoufoxInstructions));
+    }
+
+    private void AddOssNotices()
+    {
+        OssNotices.Add(new OssLicenseNotice("ais2api & ais2api-client", "MPL-2.0", Tr.OssNoteAis2Api));
+        OssNotices.Add(new OssLicenseNotice("SpiderMonkey 158.0.1 & ICU", "MPL-2.0 / Unicode-3.0", Tr.OssNoteSpiderMonkey));
+        OssNotices.Add(new OssLicenseNotice("Camoufox 158.0.1-beta.41 & Camoufox Launcher", "MPL-2.0 / MIT", Tr.OssNoteCamoufox));
+        OssNotices.Add(new OssLicenseNotice("fpgen & Embedded Model (model-2/2026)", "Apache-2.0", Tr.OssNoteFpgen));
+        OssNotices.Add(new OssLicenseNotice("curl-impersonate / BoringSSL / nghttp2 / brotli", "curl / MIT / Apache-2.0 / OpenSSL / ISC", Tr.OssNoteCurlImpersonate));
+        OssNotices.Add(new OssLicenseNotice("Gemma 4 Tokenizer", "Apache-2.0", Tr.OssNoteTokenizer));
+        OssNotices.Add(new OssLicenseNotice("AIStudio2API WAA Port", "MIT", Tr.OssNoteWaaPort));
+        OssNotices.Add(new OssLicenseNotice("Boost / OpenSSL / SQLite / libarchive / zstd / ada-url", "BSL-1.0 / Apache-2.0 / Public Domain / BSD", Tr.OssNoteCppLibraries));
+        OssNotices.Add(new OssLicenseNotice("Avalonia UI", "MIT", Tr.OssNoteAvalonia));
+        OssNotices.Add(new OssLicenseNotice(".NET 10 Runtime & BCL", "MIT", Tr.OssNoteDotNet));
+        OssNotices.Add(new OssLicenseNotice("CommunityToolkit.Mvvm", "MIT", Tr.OssNoteMvvmToolkit));
+        OssNotices.Add(new OssLicenseNotice("SkiaSharp & HarfBuzzSharp & ANGLE", "MIT / BSD-3-Clause", Tr.OssNoteSkia));
+        OssNotices.Add(new OssLicenseNotice("Tmds.DBus.Protocol", "MIT", Tr.OssNoteDBus));
+        OssNotices.Add(new OssLicenseNotice("Fluent System Icons", "MIT", Tr.OssNoteFluentIcons));
+        if (OperatingSystem.IsAndroid())
+        {
+            OssNotices.Add(new OssLicenseNotice("AndroidX / Kotlin / kotlinx / Guava ListenableFuture / JSpecify / JetBrains Annotations", "Apache-2.0", Tr.OssNoteAndroidX));
+            OssNotices.Add(new OssLicenseNotice(".NET for Android bindings (Xamarin.*)", "MIT", Tr.OssNoteAndroidBindings));
+        }
+    }
+
+    // Each choice takes effect at once and is saved in the client settings.
     partial void OnSelectedThemeModeChanged(ClientThemeMode value)
     {
+        if (!_initialized)
+        {
+            return;
+        }
+
         Context.Theme.ApplyTheme(value);
+        Context.Settings.Update(settings => settings with { Theme = ClientSettingsMapping.FormatTheme(value) });
     }
+
+    partial void OnSelectedAccentOptionChanged(AccentOptionViewModel? value)
+    {
+        if (!_initialized || value is null)
+        {
+            return;
+        }
+
+        Context.Theme.ApplyAccent(value.Accent);
+        Context.Settings.Update(settings => settings with { Accent = ClientSettingsMapping.FormatAccent(value.Accent) });
+    }
+
+    partial void OnBackdropEnabledChanged(bool value)
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        Context.Theme.ApplyBackdrop(value);
+        Context.Settings.Update(settings => settings with { Backdrop = ClientSettingsMapping.FormatBackdrop(value) });
+    }
+
+    partial void OnSelectedLanguageChanged(LanguagePreference value)
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        Context.Settings.Update(settings => settings with { Language = ClientSettingValues.FormatLanguage(value) });
+
+        // The switch rebuilds every view, the list that raised this change included; let its input event finish first.
+        Context.Dispatcher.Post(() => Locale.Set(value));
+    }
+
+    partial void OnAutoStartLocalGatewayChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with { AutoStartLocalGateway = value });
+        }
+    }
+
+    partial void OnCloseToTrayChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with { CloseToTray = value });
+        }
+    }
+
+    partial void OnNotifyQuotaExhaustedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { QuotaExhausted = value },
+            });
+        }
+    }
+
+    partial void OnNotifyAccountInvalidChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { AccountInvalid = value },
+            });
+        }
+    }
+
+    partial void OnNotifyBackendSwitchedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { BackendSwitched = value },
+            });
+        }
+    }
+
+    partial void OnNotifyServiceDownChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { ServiceDown = value },
+            });
+        }
+    }
+
+    partial void OnNotifyLocalGatewayFailedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { LocalGatewayFailed = value },
+            });
+        }
+    }
+
+    private void OnSettingsChanged()
+    {
+        ClientSettings current = Context.Settings.Current;
+        bool autoStartLocal = current.AutoStartLocalGateway;
+        bool closeToTray = current.CloseToTray;
+        NotificationSettings notifications = current.Notifications ?? new NotificationSettings();
+        Context.Dispatcher.Post(() =>
+        {
+            _syncingSettings = true;
+            try
+            {
+                if (AutoStartLocalGateway != autoStartLocal)
+                {
+                    AutoStartLocalGateway = autoStartLocal;
+                }
+
+                if (CloseToTray != closeToTray)
+                {
+                    CloseToTray = closeToTray;
+                }
+
+                if (NotifyQuotaExhausted != notifications.QuotaExhausted)
+                {
+                    NotifyQuotaExhausted = notifications.QuotaExhausted;
+                }
+
+                if (NotifyAccountInvalid != notifications.AccountInvalid)
+                {
+                    NotifyAccountInvalid = notifications.AccountInvalid;
+                }
+
+                if (NotifyBackendSwitched != notifications.BackendSwitched)
+                {
+                    NotifyBackendSwitched = notifications.BackendSwitched;
+                }
+
+                if (NotifyServiceDown != notifications.ServiceDown)
+                {
+                    NotifyServiceDown = notifications.ServiceDown;
+                }
+
+                if (NotifyLocalGatewayFailed != notifications.LocalGatewayFailed)
+                {
+                    NotifyLocalGatewayFailed = notifications.LocalGatewayFailed;
+                }
+            }
+            finally
+            {
+                _syncingSettings = false;
+            }
+        });
+    }
+
+    partial void OnAutoStartEnabledChanged(bool value)
+    {
+        if (_initialized && !_showingAutoStart)
+        {
+            _ = ToggleAutoStartAsync();
+        }
+    }
+
+    /// <summary>Shows the platform's auto-start state without applying it again.</summary>
+    private void ShowAutoStart(bool enabled)
+    {
+        _showingAutoStart = true;
+        try
+        {
+            AutoStartEnabled = enabled;
+        }
+        finally
+        {
+            _showingAutoStart = false;
+        }
+    }
+
+    public Task RefreshAsync() => ActivateAsync();
 
     public override async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
@@ -99,8 +456,9 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         {
             try
             {
-                AutoStartEnabled = await Context.SystemIntegration.GetAutoStartEnabledAsync(cancellationToken)
+                bool enabled = await Context.SystemIntegration.GetAutoStartEnabledAsync(cancellationToken)
                     .ConfigureAwait(false);
+                Context.Dispatcher.Post(() => ShowAutoStart(enabled));
             }
             catch
             {
@@ -124,7 +482,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
 
         await Context.SystemIntegration.RequestIgnoreBatteryOptimizationsAsync().ConfigureAwait(false);
         await RefreshBatteryOptimizationStatusAsync().ConfigureAwait(false);
-    }, "已打开系统电池优化设置");
+    }, Tr.BatterySettingsOpened);
 
     private async Task RefreshBatteryOptimizationStatusAsync(CancellationToken cancellationToken = default)
     {
@@ -136,9 +494,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             Context.Dispatcher.Post(() =>
             {
                 IsIgnoringBatteryOptimizations = ignoring;
-                BatteryOptimizationStatusText = ignoring
-                    ? "后台保活状态：已豁免电池优化（推荐）"
-                    : "后台保活状态：受系统省电限制，建议请求忽略电池优化以防后台网关被系统回收";
+                BatteryOptimizationStatusText = DescribeBatteryOptimization(ignoring);
             });
         }
         catch
@@ -154,24 +510,52 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Applies the auto-start switch; the switch runs it as soon as it changes. When the platform
+    /// refuses, the switch goes back and the page shows the error.
+    /// </summary>
     [RelayCommand]
-    public Task ToggleAutoStartAsync() => RunSafelyAsync(async () =>
+    public Task ToggleAutoStartAsync()
     {
-        if (!SupportsAutoStart)
+        bool enabled = AutoStartEnabled;
+        return RunSafelyAsync(async () =>
         {
-            throw new PlatformNotSupportedException("当前平台不支持开机自启配置。");
+            try
+            {
+                if (!SupportsAutoStart)
+                {
+                    throw new PlatformNotSupportedException(Tr.AutoStartUnsupported);
+                }
+
+                await Context.SystemIntegration.SetAutoStartEnabledAsync(enabled).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Context.Dispatcher.Post(() => ShowAutoStart(!enabled));
+                throw;
+            }
+        }, enabled ? Tr.AutoStartEnabled : Tr.AutoStartDisabled);
+    }
+
+    [RelayCommand]
+    public async Task CopyTextAsync(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
         }
 
-        await Context.SystemIntegration.SetAutoStartEnabledAsync(AutoStartEnabled).ConfigureAwait(false);
-    }, AutoStartEnabled ? "已开启开机自启" : "已关闭开机自启");
+        await Context.SystemIntegration.CopyTextAsync(text).ConfigureAwait(false);
+        Context.Notifications.Notify(NotificationSeverity.Info, Tr.CopiedToClipboard);
+    }
 
     [RelayCommand]
     public Task ClearCredentialVaultAsync() => RunSafelyAsync(async () =>
     {
         bool confirmed = await Context.Dialogs.ConfirmAsync(
-                "清空本地凭据库",
-                "确定要清除本地保存的所有远程网关管理密钥吗？清除后重新连接远程网关需要重新输入密钥。",
-                "清空")
+                Tr.ClearCredentialVault,
+                Tr.ClearVaultMessage,
+                Tr.ClearAll)
             .ConfigureAwait(false);
         if (!confirmed)
         {
@@ -179,7 +563,28 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         }
 
         await Context.CredentialVault.ClearAsync().ConfigureAwait(false);
-    }, "本地凭据库已清空");
+    }, Tr.VaultCleared);
+
+    /// <summary>Opens the diagnostics bundle dialog; works without a connection.</summary>
+    [RelayCommand]
+    public Task ExportDiagnosticsBundleAsync() => RunSafelyAsync(() => DiagnosticsBundleDialogViewModel.ShowAsync(Context));
+
+    [RelayCommand]
+    public Task ClearDiagnosticRecordsAsync() => RunSafelyAsync(async () =>
+    {
+        bool confirmed = await Context.Dialogs.ConfirmAsync(
+                Tr.ClearDiagnosticRecords,
+                Tr.ClearDiagnosticRecordsMessage,
+                Tr.Clear)
+            .ConfigureAwait(false);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        Context.Diagnostics.Clear();
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.DiagnosticRecordsCleared, string.Empty);
+    });
 
     [RelayCommand]
     public Task OpenClientStateDirectoryAsync() => RunSafelyAsync(async () =>
@@ -191,16 +596,16 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
     public Task CopyMplSourceOffersAsync() => RunSafelyAsync(async () =>
     {
         StringBuilder sb = new();
-        sb.AppendLine("MPL-2.0 覆盖软件源代码仓库与获取方式：");
+        sb.AppendLine(Tr.SourceOffersCopyHeading);
         foreach (MplSourceOfferNotice offer in MplSourceOffers)
         {
             sb.AppendLine($"- {offer.Component} [{offer.VersionTag}]");
-            sb.AppendLine($"  仓库：{offer.RepositoryUrl}");
-            sb.AppendLine($"  说明：{offer.Instructions}");
+            sb.AppendLine(Tr.SourceOfferRepository(offer.RepositoryUrl));
+            sb.AppendLine(Tr.SourceOfferInstructions(offer.Instructions));
         }
 
         await Context.SystemIntegration.CopyTextAsync(sb.ToString().TrimEnd()).ConfigureAwait(false);
-    }, "已复制 MPL-2.0 源码获取信息");
+    }, Tr.SourceOffersCopied);
 
     [RelayCommand]
     public Task OpenBundledNoticesDirectoryAsync() => RunSafelyAsync(async () =>
@@ -208,7 +613,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         string? dir = Context.PlatformPaths.FindBundledNoticesDirectory();
         if (string.IsNullOrWhiteSpace(dir))
         {
-            throw new DirectoryNotFoundException("当前运行环境未找到随包许可证与源码声明目录（share/doc/ais2api 或 licenses）。");
+            throw new DirectoryNotFoundException(Tr.BundledNoticesNotFound);
         }
 
         try
@@ -218,14 +623,14 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         catch (PlatformNotSupportedException)
         {
             string summary = ReadBundledNoticesSummary(dir);
-            await Context.Dialogs.ShowInfoAsync("随包许可证与 MPL-2.0 源码声明", summary).ConfigureAwait(false);
+            await Context.Dialogs.ShowInfoAsync(Tr.BundledNoticesTitle, summary).ConfigureAwait(false);
         }
     });
 
     internal static string ReadBundledNoticesSummary(string noticesDir)
     {
         var sb = new StringBuilder();
-        sb.Append("随包目录：").AppendLine(noticesDir);
+        sb.Append(Tr.BundledFolderLabel).AppendLine(noticesDir);
 
         string sourceOfferPath = Path.Combine(noticesDir, "SOURCE_OFFER.md");
         if (File.Exists(sourceOfferPath))
@@ -246,7 +651,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
         if (!File.Exists(sourceOfferPath) && !File.Exists(noticesPath))
         {
             sb.AppendLine();
-            sb.AppendLine("目录中未找到 SOURCE_OFFER.md 或 THIRD_PARTY_NOTICES.md。");
+            sb.AppendLine(Tr.NoticeFilesMissing);
         }
 
         return sb.ToString().TrimEnd();
@@ -260,6 +665,6 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             return content;
         }
 
-        return string.Concat(content.AsSpan(0, maxChars), "\n…（内容较长，已截断展示）");
+        return string.Concat(content.AsSpan(0, maxChars), Tr.TextTruncated);
     }
 }

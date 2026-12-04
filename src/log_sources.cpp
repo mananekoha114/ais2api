@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/log_sources.hpp"
 #include <charconv>
+#include <chrono>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -29,14 +30,25 @@ std::map<std::string, fs::path> sources(const fs::path& directory) {
         }
     return result;
 }
+// Unix seconds of the last write. file_clock's epoch differs per library and
+// clock_cast is not everywhere yet, so convert through the two clocks' now().
+std::int64_t modified_seconds(const fs::path& path, std::error_code& ec) {
+    const auto written = fs::last_write_time(path, ec);
+    if (ec) return 0;
+    const auto system = std::chrono::system_clock::now() +
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(written - fs::file_time_type::clock::now());
+    return std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count();
+}
 }
 json::object log_sources(const fs::path& directory) {
     json::array result;
     for (const auto& [id, path] : sources(directory)) {
         std::error_code ec;
         const auto bytes = fs::file_size(path, ec);
-        if (!ec)
-            result.push_back(json::object{{"id", id}, {"bytes", bytes}});
+        if (ec) continue;
+        json::object source{{"id", id}, {"bytes", bytes}};
+        if (const auto modified = modified_seconds(path, ec); !ec) source["modified"] = modified;
+        result.push_back(std::move(source));
     }
     return {{"sources", std::move(result)}};
 }

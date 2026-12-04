@@ -54,6 +54,9 @@ public sealed class AndroidGatewayProcessHost : IGatewayProcessHost
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
         RunCliJsonAsync(["doctor", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
 
+    public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) =>
+        RunCliJsonAsync(["diagnostics", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+
     public async Task<JsonElement> RunSetupAsync(
         string? backend = null,
         Action<string>? onProgressLine = null,

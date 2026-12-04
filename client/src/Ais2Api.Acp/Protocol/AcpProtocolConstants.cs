@@ -89,6 +89,7 @@ public static class AcpMethods
     public const string UsageSummary = "domain.usage.summary";
     public const string UsageRequests = "domain.usage.requests";
     public const string UsageRequest = "domain.usage.request";
+    public const string UsageTimeseries = "domain.usage.timeseries";
     public const string StatsReset = "domain.stats.reset";
     public const string PricingStatus = "domain.pricing.status";
     public const string PricingRefresh = "domain.pricing.refresh";

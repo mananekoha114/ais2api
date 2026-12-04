@@ -10,6 +10,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
@@ -22,12 +23,6 @@ internal sealed class SyncUiDispatcher : IUiDispatcher
     public void Post(Action action) => action();
 }
 
-internal sealed class FakeThemeService : IThemeService
-{
-    public ClientThemeMode CurrentMode { get; private set; } = ClientThemeMode.System;
-    public void ApplyTheme(ClientThemeMode mode) => CurrentMode = mode;
-}
-
 internal sealed class FakeDialogService : IDialogService
 {
     public bool ConfirmResult { get; set; } = true;
@@ -36,13 +31,35 @@ internal sealed class FakeDialogService : IDialogService
     public string? LastInfoTitle { get; private set; }
     public string? LastInfoMessage { get; private set; }
 
-    public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消")
+    /// <summary>Requests that went through <see cref="ShowAsync"/>, oldest first.</summary>
+    public List<DialogRequest> Requests { get; } = [];
+
+    /// <summary>Answers <see cref="ShowAsync"/>; by default prompts return <see cref="PromptResult"/> and other dialogs <see cref="ConfirmResult"/>.</summary>
+    public Func<DialogRequest, DialogResult>? ShowHandler { get; set; }
+
+    public Task<DialogResult> ShowAsync(DialogRequest request)
+    {
+        Requests.Add(request);
+        if (ShowHandler is not null)
+        {
+            return Task.FromResult(ShowHandler(request));
+        }
+
+        if (request.Prompt is not null)
+        {
+            return Task.FromResult(PromptResult is null ? DialogResult.None : new DialogResult(DialogButton.Primary, PromptResult));
+        }
+
+        return Task.FromResult(ConfirmResult ? new DialogResult(DialogButton.Primary) : DialogResult.None);
+    }
+
+    public Task<bool> ConfirmAsync(string title, string message, string? confirmText = null, string? cancelText = null)
     {
         ConfirmTitles.Add(title);
         return Task.FromResult(ConfirmResult);
     }
 
-    public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string confirmText = "确定") =>
+    public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string? confirmText = null) =>
         Task.FromResult(PromptResult);
 
     public Task ShowInfoAsync(string title, string message)
@@ -60,8 +77,19 @@ internal sealed class FakeFileTransferService : IFileTransferService
     public string? NextTextToOpen { get; set; }
     public byte[]? NextBinaryToOpen { get; set; }
 
+    /// <summary>False acts like a cancelled save dialog: nothing is kept and the call returns false.</summary>
+    public bool SaveResult { get; set; } = true;
+
+    public int SaveCount { get; private set; }
+
     public Task<bool> SaveBytesAsync(string title, string suggestedFileName, string defaultExtension, byte[] content, CancellationToken cancellationToken = default)
     {
+        SaveCount++;
+        if (!SaveResult)
+        {
+            return Task.FromResult(false);
+        }
+
         LastSavedFileName = suggestedFileName;
         LastSavedBytes = content;
         return Task.FromResult(true);
@@ -109,6 +137,11 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
     public bool IsIgnoringBatteryOptimizations { get; set; } = true;
     public bool ThrowPlatformNotSupportedOnOpenDirectory { get; set; }
     public bool AutoStartValue { get; set; }
+
+    /// <summary>When set, changing auto-start fails the way a refusing platform does.</summary>
+    public bool FailAutoStartChanges { get; set; }
+
+    public int AutoStartChangeCount { get; private set; }
     public string? LastCopiedText { get; private set; }
     public string? LastOpenedDirectory { get; private set; }
     public int BatteryOptimizationRequestCount { get; private set; }
@@ -118,12 +151,30 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
 
     public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
     {
+        AutoStartChangeCount++;
+        if (FailAutoStartChanges)
+        {
+            throw new UnauthorizedAccessException("Access to the startup entry is denied.");
+        }
+
         AutoStartValue = enabled;
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) =>
-        ValueTask.CompletedTask;
+    public List<(string Title, string Message)> Notifications { get; } = [];
+    public bool NotificationResult { get; set; } = true;
+    public Exception? NotificationException { get; set; }
+
+    public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default)
+    {
+        if (NotificationException is not null)
+        {
+            throw NotificationException;
+        }
+
+        Notifications.Add((title, message));
+        return ValueTask.FromResult(NotificationResult);
+    }
 
     public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
     {
@@ -156,10 +207,33 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
 internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 {
     public bool IsSupported => true;
-    public PlatformPaths Paths => new FakePlatformPaths().Resolve();
+    public PlatformPaths Paths => PathsOverride ?? new FakePlatformPaths().Resolve();
+
+    /// <summary>Points the host at real folders, for example a temporary data folder with logs.</summary>
+    public PlatformPaths? PathsOverride { get; set; }
+
+    /// <summary>What <see cref="DiagnosticsReportAsync"/> returns.</summary>
+    public string DiagnosticsReportJson { get; set; } =
+        """{"report":"ais2api-diagnostics","format":2,"version":"0.2.0","platform":"windows-x64","service":{"running":false},"accounts":[],"recent":[],"timeline":[]}""";
+
+    /// <summary>When set, <see cref="DiagnosticsReportAsync"/> fails with it.</summary>
+    public Exception? DiagnosticsReportError { get; set; }
+
+    public int DiagnosticsReportCount { get; private set; }
     public GatewayHostState CurrentState { get; private set; } = new() { Running = false };
     public int RestartCount { get; private set; }
+    public int StartOrAttachCount { get; private set; }
+    public Exception? StartOrAttachError { get; set; }
+    public Exception? RestartError { get; set; }
     public string? LastSetupBackend { get; private set; } = "unset";
+
+    /// <summary>Makes <see cref="StartOrAttachAsync"/> attach to an instance the client did not start.</summary>
+    public bool AttachExternal { get; set; }
+
+    /// <summary>When true, <see cref="RunSetupAsync"/> and <see cref="RestartAsync"/> emit <c>Running: false -&gt; true</c> transitions.</summary>
+    public bool SimulateStopAndStartTransitions { get; set; }
+
+    public int StopExternalCount { get; private set; }
 
     public event Action<GatewayHostState>? StateChanged;
 
@@ -169,16 +243,38 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(JsonDocument.Parse("{\"browser_configured\":true}").RootElement.Clone());
 
+    public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default)
+    {
+        DiagnosticsReportCount++;
+        return DiagnosticsReportError is not null
+            ? Task.FromException<JsonElement>(DiagnosticsReportError)
+            : Task.FromResult(JsonDocument.Parse(DiagnosticsReportJson).RootElement.Clone());
+    }
+
     public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default)
     {
         LastSetupBackend = backend;
+        if (SimulateStopAndStartTransitions && CurrentState.Running)
+        {
+            EmitState(new GatewayHostState { Running = false });
+            EmitState(new GatewayHostState { Running = true, OwnedProcessId = 1235 });
+        }
+
         onProgressLine?.Invoke($"setup stage: {backend ?? "auto"}");
         return Task.FromResult(JsonDocument.Parse("{\"ok\":true}").RootElement.Clone());
     }
 
     public Task<GatewayBootstrapResult> StartOrAttachAsync(CancellationToken cancellationToken = default)
     {
-        CurrentState = new GatewayHostState { Running = true, OwnedProcessId = 1234 };
+        StartOrAttachCount++;
+        if (StartOrAttachError is not null)
+        {
+            return Task.FromException<GatewayBootstrapResult>(StartOrAttachError);
+        }
+
+        CurrentState = AttachExternal
+            ? new GatewayHostState { Running = true, AttachedExternal = true }
+            : new GatewayHostState { Running = true, OwnedProcessId = 1234 };
         StateChanged?.Invoke(CurrentState);
         return Task.FromResult(new GatewayBootstrapResult
         {
@@ -194,15 +290,41 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
         return Task.CompletedTask;
     }
 
-    public Task StopExternalAsync(CancellationToken cancellationToken = default) => StopOwnedAsync(cancellationToken);
+    public Task StopExternalAsync(CancellationToken cancellationToken = default)
+    {
+        StopExternalCount++;
+        return StopOwnedAsync(cancellationToken);
+    }
 
     public Task RestartAsync(CancellationToken cancellationToken = default)
     {
         RestartCount++;
+        if (RestartError is not null)
+        {
+            return Task.FromException(RestartError);
+        }
+
+        if (SimulateStopAndStartTransitions && CurrentState.Running)
+        {
+            EmitState(new GatewayHostState { Running = false });
+            EmitState(new GatewayHostState { Running = true, OwnedProcessId = 1236 });
+        }
+
         return Task.CompletedTask;
     }
 
+    public void EmitState(GatewayHostState state)
+    {
+        CurrentState = state;
+        StateChanged?.Invoke(state);
+    }
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal sealed class MutableVisibilitySource(bool isVisible = true) : IClientVisibilitySource
+{
+    public bool IsVisibleInForeground { get; set; } = isVisible;
 }
 
 /// <summary>
@@ -308,17 +430,156 @@ internal sealed class MockAcpServer : IAsyncDisposable
     }
 }
 
+/// <summary>
+/// A clock that only moves when <see cref="Advance"/> is called. Due timers fire synchronously on the
+/// calling thread, in due order; periodic timers are rescheduled each time.
+/// </summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private readonly Lock _gate = new();
+    private readonly List<ManualTimer> _timers = [];
+    private DateTimeOffset _now = new(2026, 11, 30, 0, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate)
+        {
+            return _now;
+        }
+    }
+
+    /// <summary>Timers that are scheduled to fire.</summary>
+    public int ScheduledTimerCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _timers.Count(static t => t.DueAt is not null);
+            }
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, callback, state);
+        lock (_gate)
+        {
+            _timers.Add(timer);
+        }
+
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    public void Advance(TimeSpan delta)
+    {
+        DateTimeOffset target;
+        lock (_gate)
+        {
+            target = _now + delta;
+        }
+
+        while (true)
+        {
+            ManualTimer? next;
+            lock (_gate)
+            {
+                next = _timers.Where(t => t.DueAt <= target).MinBy(static t => t.DueAt);
+                if (next is null)
+                {
+                    _now = target;
+                    return;
+                }
+
+                _now = next.DueAt!.Value;
+                next.DueAt = next.Period > TimeSpan.Zero ? _now + next.Period : null;
+            }
+
+            next.Fire();
+        }
+    }
+
+    private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
+    {
+        public DateTimeOffset? DueAt { get; set; }
+
+        public TimeSpan Period { get; private set; }
+
+        public void Fire() => callback(state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (owner._gate)
+            {
+                if (!owner._timers.Contains(this))
+                {
+                    return false;
+                }
+
+                DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                Period = period == Timeout.InfiniteTimeSpan ? TimeSpan.Zero : period;
+                return true;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                owner._timers.Remove(this);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
+internal static class TestWait
+{
+    /// <summary>Polls <paramref name="condition"/> until it holds; fails the test after <paramref name="timeout"/>.</summary>
+    public static async Task UntilAsync(Func<bool> condition, string because, TimeSpan? timeout = null)
+    {
+        DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Timed out waiting until {because}.");
+            }
+
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+    }
+}
+
 internal static class TestContextFactory
 {
-    public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, FakeThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
+    /// <param name="time">Clock for the shell's polling and the notification timers; the system clock by default.</param>
+    /// <param name="dialogs">Replaces the <see cref="FakeDialogService"/> in the context, for example with the real overlay router.</param>
+    /// <param name="dispatcher">Replaces the inline <see cref="SyncUiDispatcher"/>, for example with the Avalonia dispatcher when views stay attached while data loads.</param>
+    /// <param name="settings">The client settings; fresh in-memory defaults by default.</param>
+    /// <param name="diagnostics">The client's event log; drops events by default.</param>
+    public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, InMemoryThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
         Func<GatewayProfile, string?, IAcpTransport> transportFactory,
-        bool isMacOs = false)
+        bool isMacOs = false,
+        TimeProvider? time = null,
+        IDialogService? dialogs = null,
+        IUiDispatcher? dispatcher = null,
+        IClientSettingsService? settings = null,
+        IWorkspaceStateService? workspaceState = null,
+        IClientVisibilitySource? visibility = null,
+        IClientEventLog? diagnostics = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
-        var dialogs = new FakeDialogService();
+        var fakeDialogs = new FakeDialogService();
         var files = new FakeFileTransferService();
-        var theme = new FakeThemeService();
+        var theme = new InMemoryThemeService();
         var sys = new FakeSystemIntegration();
         var host = new FakeGatewayProcessHost();
 
@@ -329,14 +590,80 @@ internal static class TestContextFactory
             PlatformPaths = new FakePlatformPaths(!isMacOs),
             SystemIntegration = sys,
             VaultSync = new VaultSyncService(),
-            Dialogs = dialogs,
+            Dialogs = dialogs ?? fakeDialogs,
             Files = files,
             Theme = theme,
-            Notifications = new InlineNotificationService(),
-            Dispatcher = new SyncUiDispatcher(),
+            Notifications = new InlineNotificationService(time),
+            Dispatcher = dispatcher ?? new SyncUiDispatcher(),
             LocalGatewayHost = isMacOs ? null : host,
+            Time = time ?? TimeProvider.System,
+            Visibility = visibility ?? AlwaysVisibleClientVisibility.Instance,
+            Settings = settings ?? ClientSettingsService.InMemory(),
+            WorkspaceState = workspaceState ?? WorkspaceStateService.InMemory(),
+            Diagnostics = diagnostics ?? ClientEventLog.Null,
         };
 
-        return (ctx, dialogs, files, theme, sys, host);
+        return (ctx, fakeDialogs, files, theme, sys, host);
     }
+}
+
+/// <summary>Keeps recorded client events in memory so tests can check what was written.</summary>
+internal sealed class RecordingClientEventLog : IClientEventLog
+{
+    private readonly object _lock = new();
+    private readonly List<RecordedClientEvent> _events = [];
+
+    public IReadOnlyList<RecordedClientEvent> Events
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _events.ToArray();
+            }
+        }
+    }
+
+    public string? Directory => null;
+
+    public void Record(ClientEventLevel level, string category, string name, params (string Key, object? Value)[] fields)
+    {
+        lock (_lock)
+        {
+            _events.Add(new RecordedClientEvent(level, category, name, null, fields));
+        }
+    }
+
+    public void RecordException(string category, string name, Exception exception, params (string Key, object? Value)[] fields)
+    {
+        lock (_lock)
+        {
+            _events.Add(new RecordedClientEvent(ClientEventLevel.Error, category, name, exception, fields));
+        }
+    }
+
+    public void WriteCrashReport(Exception exception, string source, bool terminating) =>
+        RecordException("crash", "crash_report", exception, ("source", source), ("terminating", terminating));
+
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _events.Clear();
+        }
+    }
+
+    public IReadOnlyList<string> ReadLines() => [];
+
+    public IReadOnlyList<(string Name, string Text)> ReadCrashReports() => [];
+}
+
+internal sealed record RecordedClientEvent(
+    ClientEventLevel Level,
+    string Category,
+    string Name,
+    Exception? Exception,
+    (string Key, object? Value)[] Fields)
+{
+    public object? Field(string key) => Fields.FirstOrDefault(f => f.Key == key).Value;
 }

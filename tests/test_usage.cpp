@@ -375,6 +375,128 @@ TEST_CASE("History cursors filters retention and reset share one store", "[usage
     filter.to = filter.from;
     REQUIRE_THROWS_AS(store.requests(filter), Error);
 }
+TEST_CASE("Usage time series bucket terminal requests by entry time", "[usage][timeseries]") {
+    Directory d;
+    Store store(d.path);
+    store.save_price_source("google", parse_price_catalog(source_data(), 1), 1);
+    for (auto id : {"before", "first", "edge", "next", "outside"}) complete(store, id);
+    {
+        // Attempt "a" fails with known usage, attempt "b" finishes the request.
+        RequestUsage retry(store, "retry", "chat_completions");
+        start(retry);
+        retry.event(event(20, 0), false);
+        retry.end_attempt("upstream_error");
+        retry.begin_attempt("b");
+        retry.event(event(), true);
+        retry.end_attempt();
+        retry.http_done(200, "", true);
+        retry.producer_done();
+    }
+    RequestUsage active(store, "active", "gemini");
+    store.flush_requests();
+    constexpr std::int64_t minute = 60'000, hour = 60 * minute, base = 494'444 * hour;
+    for (auto [id, at] : std::initializer_list<std::pair<const char *, std::int64_t>>{
+             {"before", base - 1}, {"first", base + 10 * minute}, {"edge", base + hour - 1},
+             {"next", base + hour}, {"retry", base + hour + 5 * minute}, {"outside", base + 3 * hour},
+             {"active", base + 20 * minute}})
+        sql(d.path / "usage.sqlite3",
+            "UPDATE request_history SET created_at=" + std::to_string(at) + " WHERE id='" + id + "'");
+
+    RequestQuery q;
+    q.from = base;
+    q.to = base + 3 * hour;
+    auto starts = [](const json::object &series) {
+        std::vector<std::int64_t> result;
+        for (auto &bucket : series.at("buckets").as_array()) result.push_back(bucket.at("start").as_int64());
+        return result;
+    };
+    auto series = store.usage_timeseries(q, 3600);
+    CHECK(series.at("bucket_seconds") == 3600);
+    CHECK(series.at("from") == base);
+    CHECK(series.at("to") == base + 3 * hour);
+    CHECK(series.contains("since"));
+    CHECK(series.contains("detail_since"));
+    // `from` is inclusive and `to` exclusive; the empty third hour and the
+    // unfinished request leave no trace, and buckets run oldest first.
+    REQUIRE(starts(series) == std::vector<std::int64_t>{base, base + hour});
+    const auto &buckets = series.at("buckets").as_array();
+    CHECK(buckets[0].at("success") == 2);
+    CHECK(buckets[1].at("success") == 2);
+    CHECK(buckets[1].at("failure") == 0);
+    CHECK(buckets[1].at("amount_nano") == 120000 + 140000);
+
+    // The buckets add up to the filtered summary of the same range.
+    const auto totals = store.stats(q).at("totals").as_object();
+    std::int64_t success = 0, amount = 0, known = 0, tokens = 0;
+    for (auto &bucket : buckets) {
+        success += bucket.at("success").as_int64();
+        amount += bucket.at("amount_nano").as_int64();
+        known += bucket.at("known_amount_nano").as_int64();
+        tokens += bucket.at("usage").at("totalTokenCount").as_int64();
+    }
+    CHECK(success == totals.at("success").as_int64());
+    CHECK(amount == totals.at("amount_nano").as_int64());
+    CHECK(known == totals.at("known_amount_nano").as_int64());
+    CHECK(tokens == totals.at("usage").at("totalTokenCount").as_int64());
+
+    // Narrower buckets split the same requests at epoch-aligned boundaries.
+    CHECK(starts(store.usage_timeseries(q, 900)) ==
+          std::vector<std::int64_t>{base, base + 45 * minute, base + hour});
+    CHECK(starts(store.usage_timeseries(q, 1800)) ==
+          std::vector<std::int64_t>{base, base + 30 * minute, base + hour});
+
+    // Attempts count toward the account that made them, as in stats().
+    auto by_account = q;
+    by_account.account = "a";
+    auto for_a = store.usage_timeseries(by_account, 3600).at("buckets").as_array();
+    REQUIRE(for_a.size() == 2);
+    CHECK(for_a[1].at("success") == 1);
+    CHECK(for_a[1].at("amount_nano") == 120000 + 20000);
+    by_account.account = "b";
+    auto for_b = store.usage_timeseries(by_account, 3600);
+    REQUIRE(starts(for_b) == std::vector<std::int64_t>{base + hour});
+    CHECK(for_b.at("buckets").at(0).at("success") == 1);
+    CHECK(for_b.at("buckets").at(0).at("amount_nano") == 120000);
+    by_account.account = ":unassigned";
+    CHECK(store.usage_timeseries(by_account, 3600).at("buckets").as_array().empty());
+
+    auto by_model = q;
+    by_model.model = "example";
+    CHECK(starts(store.usage_timeseries(by_model, 3600)) == starts(series));
+    by_model.model = "other";
+    CHECK(store.usage_timeseries(by_model, 3600).at("buckets").as_array().empty());
+
+    auto rejected = [&](RequestQuery bad, std::int64_t bucket_seconds = 3600) {
+        try {
+            store.usage_timeseries(bad, bucket_seconds);
+        } catch (const Error &error) {
+            return error.status == 400 && error.code == "invalid_request_query";
+        }
+        return false;
+    };
+    auto bad = q;
+    bad.from = 0;
+    CHECK(rejected(bad));
+    bad = q;
+    bad.to = 0;
+    CHECK(rejected(bad));
+    bad = q;
+    bad.to = bad.from;
+    CHECK(rejected(bad));
+    CHECK(rejected(q, 60));
+    CHECK(rejected(q, 7200));
+    bad = q;
+    bad.to = bad.from + 367 * 24 * hour;
+    CHECK_FALSE(rejected(bad));
+    bad.to += 1;
+    CHECK(rejected(bad));
+    bad = q;
+    bad.status = "succeeded";
+    CHECK(rejected(bad));
+    bad = q;
+    bad.id = "first";
+    CHECK(rejected(bad));
+}
 TEST_CASE("Legacy counters remain explicitly separate through migration", "[usage]") {
     Directory d;
     sqlite3 *db = nullptr;
