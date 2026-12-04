@@ -12,6 +12,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Localization;
@@ -27,6 +28,13 @@ using SysProcess = System.Diagnostics.Process;
 using SysProcessStartInfo = System.Diagnostics.ProcessStartInfo;
 
 namespace Ais2Api.Client.Android.Platform;
+
+/// <summary>The process's event log, shared by the activity and <see cref="GatewayForegroundService"/>.</summary>
+internal static class AndroidClientDiagnostics
+{
+    /// <summary>Opened by <see cref="AndroidApp"/>; drops events until then.</summary>
+    public static IClientEventLog Events { get; set; } = ClientEventLog.Null;
+}
 
 /// <summary>
 /// In-process state bus synchronizing <see cref="GatewayForegroundService"/> lifecycle
@@ -93,6 +101,8 @@ public sealed class GatewayForegroundService : Service
     private PowerManager.WakeLock? _wakeLock;
     private SysProcess? _ownedProcess;
     private StreamWriter? _logWriter;
+    private readonly GatewayOutputTail _outputTail = new();
+    private volatile SysProcess? _stopRequestedFor;
     private CancellationTokenSource? _watcherCts;
     private Task? _watcherTask;
     private string _localBaseUrl = "http://127.0.0.1:18451";
@@ -169,6 +179,40 @@ public sealed class GatewayForegroundService : Service
         base.OnDestroy();
     }
 
+    /// <summary>Records how the owned gateway ended; see <c>DesktopGatewayProcessHost</c>.</summary>
+    private void RecordExit(SysProcess proc, long startedAt)
+    {
+        int? exitCode = null;
+        try
+        {
+            exitCode = proc.ExitCode;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+        }
+
+        long uptimeMs = SysEnvironment.TickCount64 - startedAt;
+        if (ReferenceEquals(_stopRequestedFor, proc))
+        {
+            AndroidClientDiagnostics.Events.Record(ClientEventLevel.Info, "gateway", "gateway_exited",
+                ("exit_code", exitCode), ("intentional", true), ("uptime_ms", uptimeMs));
+            return;
+        }
+
+        // Wait, bounded, for the redirected streams to end so the tail holds the last lines.
+        try
+        {
+            Task.Run(proc.WaitForExit).Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception ex) when (ex is AggregateException or InvalidOperationException or ObjectDisposedException)
+        {
+        }
+
+        AndroidClientDiagnostics.Events.Record(ClientEventLevel.Error, "gateway", "gateway_exited",
+            ("exit_code", exitCode), ("intentional", false), ("uptime_ms", uptimeMs),
+            ("output_tail", _outputTail.Snapshot(20)));
+    }
+
     private async Task StartOrEnsureGatewayAsync()
     {
         await LifecycleGate.WaitAsync().ConfigureAwait(false);
@@ -176,8 +220,9 @@ public sealed class GatewayForegroundService : Service
         {
             await StartGatewayLockedAsync(CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
+            AndroidClientDiagnostics.Events.RecordException("gateway", "gateway_start_failed", ex, ("source", "service_start"));
             _gatewayRunning = false;
             AndroidGatewayStateBus.Publish(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
             UpdateNotificationSafe();
@@ -197,8 +242,9 @@ public sealed class GatewayForegroundService : Service
             await Task.Delay(250).ConfigureAwait(false);
             await StartGatewayLockedAsync(CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
+            AndroidClientDiagnostics.Events.RecordException("gateway", "gateway_start_failed", ex, ("source", "service_restart"));
             _gatewayRunning = false;
             AndroidGatewayStateBus.Publish(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
             UpdateNotificationSafe();
@@ -310,8 +356,18 @@ public sealed class GatewayForegroundService : Service
         var logStream = new FileStream(paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
         _logWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
 
-        proc.OutputDataReceived += (_, e) => WriteLogLineSafe(e.Data);
-        proc.ErrorDataReceived += (_, e) => WriteLogLineSafe(e.Data);
+        _outputTail.Clear();
+        long startedAt = SysEnvironment.TickCount64;
+        proc.OutputDataReceived += (_, e) =>
+        {
+            WriteLogLineSafe(e.Data);
+            _outputTail.Add(e.Data);
+        };
+        proc.ErrorDataReceived += (_, e) =>
+        {
+            WriteLogLineSafe(e.Data);
+            _outputTail.Add(e.Data);
+        };
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
         proc.EnableRaisingEvents = true;
@@ -330,6 +386,8 @@ public sealed class GatewayForegroundService : Service
                 });
                 UpdateNotificationSafe();
             }
+
+            RecordExit(proc, startedAt);
         };
 
         _ownedProcess = proc;
@@ -369,6 +427,7 @@ public sealed class GatewayForegroundService : Service
 
         SysProcess? proc = _ownedProcess;
         PlatformPaths? paths = _resolvedPaths;
+        _stopRequestedFor = proc;
 
         if (proc is not null)
         {

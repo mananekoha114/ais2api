@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Text.Json;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Serialization;
 
 namespace Ais2Api.Client.Core.Workspace;
@@ -62,10 +63,13 @@ public sealed class WorkspaceStore
 {
     public const string FileName = "workspace.json";
 
-    public WorkspaceStore(string clientStateDir)
+    private readonly IClientEventLog _events;
+
+    public WorkspaceStore(string clientStateDir, IClientEventLog? events = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientStateDir);
         FilePath = Path.Combine(clientStateDir, FileName);
+        _events = events ?? ClientEventLog.Null;
     }
 
     public string FilePath { get; }
@@ -170,6 +174,7 @@ public sealed class WorkspaceStore
 
     private void SetAside()
     {
+        _events.Record(ClientEventLevel.Warning, "storage", "workspace_file_unreadable", ("file", FileName));
         try
         {
             File.Move(FilePath, CorruptFilePath, overwrite: true);

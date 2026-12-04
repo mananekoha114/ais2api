@@ -10,6 +10,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
@@ -531,6 +532,7 @@ internal static class TestContextFactory
     /// <param name="dialogs">Replaces the <see cref="FakeDialogService"/> in the context, for example with the real overlay router.</param>
     /// <param name="dispatcher">Replaces the inline <see cref="SyncUiDispatcher"/>, for example with the Avalonia dispatcher when views stay attached while data loads.</param>
     /// <param name="settings">The client settings; fresh in-memory defaults by default.</param>
+    /// <param name="diagnostics">The client's event log; drops events by default.</param>
     public static (UiAppContext Context, FakeDialogService Dialogs, FakeFileTransferService Files, InMemoryThemeService Theme, FakeSystemIntegration System, FakeGatewayProcessHost Host) Create(
         Func<GatewayProfile, string?, IAcpTransport> transportFactory,
         bool isMacOs = false,
@@ -539,7 +541,8 @@ internal static class TestContextFactory
         IUiDispatcher? dispatcher = null,
         IClientSettingsService? settings = null,
         IWorkspaceStateService? workspaceState = null,
-        IClientVisibilitySource? visibility = null)
+        IClientVisibilitySource? visibility = null,
+        IClientEventLog? diagnostics = null)
     {
         var vault = new InMemoryCredentialVault();
         var workspace = new MultiGatewayWorkspace(vault, transportFactory, isMacOsOverride: isMacOs);
@@ -566,8 +569,70 @@ internal static class TestContextFactory
             Visibility = visibility ?? AlwaysVisibleClientVisibility.Instance,
             Settings = settings ?? ClientSettingsService.InMemory(),
             WorkspaceState = workspaceState ?? WorkspaceStateService.InMemory(),
+            Diagnostics = diagnostics ?? ClientEventLog.Null,
         };
 
         return (ctx, fakeDialogs, files, theme, sys, host);
     }
+}
+
+/// <summary>Keeps recorded client events in memory so tests can check what was written.</summary>
+internal sealed class RecordingClientEventLog : IClientEventLog
+{
+    private readonly object _lock = new();
+    private readonly List<RecordedClientEvent> _events = [];
+
+    public IReadOnlyList<RecordedClientEvent> Events
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _events.ToArray();
+            }
+        }
+    }
+
+    public string? Directory => null;
+
+    public void Record(ClientEventLevel level, string category, string name, params (string Key, object? Value)[] fields)
+    {
+        lock (_lock)
+        {
+            _events.Add(new RecordedClientEvent(level, category, name, null, fields));
+        }
+    }
+
+    public void RecordException(string category, string name, Exception exception, params (string Key, object? Value)[] fields)
+    {
+        lock (_lock)
+        {
+            _events.Add(new RecordedClientEvent(ClientEventLevel.Error, category, name, exception, fields));
+        }
+    }
+
+    public void WriteCrashReport(Exception exception, string source, bool terminating) =>
+        RecordException("crash", "crash_report", exception, ("source", source), ("terminating", terminating));
+
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _events.Clear();
+        }
+    }
+
+    public IReadOnlyList<string> ReadLines() => [];
+
+    public IReadOnlyList<(string Name, string Text)> ReadCrashReports() => [];
+}
+
+internal sealed record RecordedClientEvent(
+    ClientEventLevel Level,
+    string Category,
+    string Name,
+    Exception? Exception,
+    (string Key, object? Value)[] Fields)
+{
+    public object? Field(string key) => Fields.FirstOrDefault(f => f.Key == key).Value;
 }

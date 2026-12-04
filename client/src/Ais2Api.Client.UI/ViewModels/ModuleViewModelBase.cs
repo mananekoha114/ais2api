@@ -7,6 +7,7 @@
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
@@ -46,6 +47,9 @@ public sealed class UiAppContext
 
     /// <summary>Reports whether the main window or activity is visible in the foreground.</summary>
     public IClientVisibilitySource Visibility { get; init; } = AlwaysVisibleClientVisibility.Instance;
+
+    /// <summary>The client's own event log for bug reports; drops events unless the host passes one.</summary>
+    public IClientEventLog Diagnostics { get; init; } = ClientEventLog.Null;
 
     public AcpSessionClient? ActiveSession => Workspace.GetActiveGateway()?.Session;
     public GatewayWorkspaceEntry? ActiveGateway => Workspace.GetActiveGateway();
@@ -187,6 +191,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
             LastException = ex;
             string formatted = FormatException(ex);
             ErrorMessage = formatted;
+            Context.Diagnostics.RecordException("operation", "operation_failed", ex, ("page", Module));
             Context.Notifications.Notify(NotificationSeverity.Error, Title, formatted);
         }
         finally

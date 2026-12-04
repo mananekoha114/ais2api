@@ -10,6 +10,7 @@ using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
@@ -104,6 +105,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private readonly record struct ModalCompletion(DialogButton Button, string InputText);
 
     private readonly UiAppContext _context;
+    private readonly ConnectionDiagnosticsRecorder _connectionRecorder;
     private readonly SemaphoreSlim _modalGate = new(1, 1);
     private readonly Lock _healthGate = new();
     private readonly ITimer _healthTimer;
@@ -184,6 +186,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         _context.Workspace.GatewayUpdated += _ => OnWorkspaceChanged();
         _context.Workspace.GatewayStateChanged += _ => OnWorkspaceChanged();
         _context.Workspace.ActiveGatewayChanged += _ => OnWorkspaceChanged();
+        _connectionRecorder = new ConnectionDiagnosticsRecorder(_context.Workspace, _context.Diagnostics);
 
         if (_context.LocalGatewayHost is not null)
         {
@@ -1346,6 +1349,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
         catch (Exception ex)
         {
+            _context.Diagnostics.RecordException("gateway", "gateway_stop_failed", ex);
             _context.Notifications.Notify(NotificationSeverity.Error, Tr.LocalGatewayStopFailed, ex.Message);
         }
     }
@@ -1505,6 +1509,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _context.Diagnostics.RecordException("operation", "command_failed", ex, ("command", "rotation.next"));
             _context.Notifications.Notify(NotificationSeverity.Error, Tr.CommandFailed, ex.Message);
         }
     }
@@ -1525,6 +1530,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _context.Diagnostics.RecordException("operation", "command_failed", ex, ("command", "config.reload"));
             _context.Notifications.Notify(NotificationSeverity.Error, Tr.CommandFailed, ex.Message);
         }
     }
@@ -1864,6 +1870,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         }
 
         _context.Notifications.Changed -= OnNotificationsChanged;
+        _connectionRecorder.Dispose();
         _activeEventSubscription?.Dispose();
         NotificationCenter.Dispose();
         await Logs.DisposeAsync().ConfigureAwait(false);

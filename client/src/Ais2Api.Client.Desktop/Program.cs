@@ -10,6 +10,7 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Core.Workspace;
@@ -46,13 +47,16 @@ public static class Program
             return 0;
         }
 
-        // 3. Boot the Avalonia desktop shell (Fluent2Theme).
+        // 3. Open the client's event log and record unhandled exceptions (recording only).
+        IClientEventLog events = StartDiagnostics(resolved.ClientStateDir);
+
+        // 4. Boot the Avalonia desktop shell (Fluent2Theme).
         TrayService? trayService = null;
         using var systemIntegration = new DesktopSystemIntegration();
         using var visibilitySource = new DesktopWindowVisibilitySource();
         try
         {
-            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, systemIntegration, visibilitySource, ts => trayService = ts);
+            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, systemIntegration, visibilitySource, events, ts => trayService = ts);
             return builder.StartWithClassicDesktopLifetime(args);
         }
         finally
@@ -155,6 +159,33 @@ public static class Program
         }
     }
 
+    /// <summary>
+    /// Opens the client's event log and hooks unhandled exceptions. The hooks write a crash report or an
+    /// event and change nothing else: a crash still ends the process as before.
+    /// </summary>
+    private static IClientEventLog StartDiagnostics(string clientStateDir)
+    {
+        try
+        {
+            var events = new ClientEventLog(clientStateDir, AppInfo.Version);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            {
+                if (e.ExceptionObject is Exception ex)
+                {
+                    events.WriteCrashReport(ex, "AppDomain.UnhandledException", e.IsTerminating);
+                }
+            };
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+                events.RecordException("crash", "unobserved_task_exception", e.Exception);
+            events.Record(ClientEventLevel.Info, "client", "client_started", ClientEnvironmentFields.Startup());
+            return events;
+        }
+        catch
+        {
+            return ClientEventLog.Null;
+        }
+    }
+
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<Ais2ApiApp>()
             .UsePlatformDetect()
@@ -166,13 +197,14 @@ public static class Program
         SingleInstanceCoordinator singleInstance,
         DesktopSystemIntegration systemIntegration,
         DesktopWindowVisibilitySource visibilitySource,
+        IClientEventLog events,
         Action<TrayService> onTrayCreated)
     {
         return AppBuilder.Configure(() =>
             {
                 var app = new Ais2ApiApp
                 {
-                    ShellFactory = () => CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource),
+                    ShellFactory = () => CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource, events),
                     ConfigureDesktopWindow = (window, shell) =>
                     {
                         window.Icon = DesktopIcons.Load();
@@ -201,15 +233,16 @@ public static class Program
         DesktopPlatformPaths paths,
         PlatformPaths resolved,
         DesktopSystemIntegration systemIntegration,
-        IClientVisibilitySource visibilitySource)
+        IClientVisibilitySource visibilitySource,
+        IClientEventLog events)
     {
         ICredentialVault vault = DesktopCredentialVaultFactory.Create(resolved.ClientStateDir);
         var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: !paths.SupportsLocalGatewayHost);
         IGatewayProcessHost? host = paths.SupportsLocalGatewayHost
-            ? new DesktopGatewayProcessHost(paths)
+            ? new DesktopGatewayProcessHost(paths, events: events)
             : null;
-        IClientSettingsService settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir));
-        IWorkspaceStateService workspaceState = WorkspaceStateService.ForStore(new WorkspaceStore(resolved.ClientStateDir), workspace);
+        IClientSettingsService settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir, events));
+        IWorkspaceStateService workspaceState = WorkspaceStateService.ForStore(new WorkspaceStore(resolved.ClientStateDir, events), workspace);
 
         var ctx = new UiAppContext
         {
@@ -227,6 +260,7 @@ public static class Program
             Settings = settings,
             WorkspaceState = workspaceState,
             Visibility = visibilitySource,
+            Diagnostics = events,
         };
 
         // The saved language and theme apply before the shell builds its texts and views.

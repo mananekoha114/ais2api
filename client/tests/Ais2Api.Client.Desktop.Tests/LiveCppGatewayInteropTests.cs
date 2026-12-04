@@ -14,6 +14,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Vault;
 using Ais2Api.Client.Desktop.Platform;
 using Xunit;
@@ -281,6 +282,91 @@ public sealed class LiveCppGatewayInteropTests
             {
                 try { Directory.Delete(tempRoot, recursive: true); } catch { }
             }
+        }
+    }
+
+    [Fact]
+    public async Task LiveCppGateway_OwnedChildExits_AreRecordedWithExitCode()
+    {
+        string? serverExe = Environment.GetEnvironmentVariable(EnvVarName);
+        if (string.IsNullOrWhiteSpace(serverExe) || !File.Exists(serverExe))
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-live-{Guid.NewGuid():N}"[..24]);
+        string appDir = Path.Combine(tempRoot, "gw");
+        string clientStateDir = Path.Combine(tempRoot, "client");
+        Directory.CreateDirectory(appDir);
+        int? firstPid = null;
+        int? secondPid = null;
+
+        try
+        {
+            File.WriteAllText(Path.Combine(appDir, "portable.flag"), string.Empty);
+            var paths = new DesktopPlatformPaths(appDir);
+            var events = new ClientEventLog(clientStateDir, "0.0.0-test");
+            await using var host = new DesktopGatewayProcessHost(paths, serverExe, TimeSpan.FromSeconds(15), events);
+            await host.InitAsync();
+            PatchPortInConfig(paths.Resolve().ConfigFile, ReserveLoopbackPort());
+
+            // A stop the client asked for is recorded as intentional.
+            await host.StartOrAttachAsync();
+            firstPid = host.CurrentState.OwnedProcessId;
+            Assert.NotNull(firstPid);
+            await host.StopOwnedAsync();
+            JsonElement stopped = await WaitForEventAsync(events, "gateway_exited", 1);
+            Assert.Equal("info", stopped.GetProperty("level").GetString());
+            Assert.True(stopped.GetProperty("intentional").GetBoolean());
+
+            // The owned child ending on its own is an error with its exit code.
+            await host.StartOrAttachAsync();
+            secondPid = host.CurrentState.OwnedProcessId;
+            Assert.NotNull(secondPid);
+            using (Process child = Process.GetProcessById(secondPid.Value))
+            {
+                child.Kill();
+                await child.WaitForExitAsync();
+            }
+
+            JsonElement crashed = await WaitForEventAsync(events, "gateway_exited", 2);
+            Assert.Equal("error", crashed.GetProperty("level").GetString());
+            Assert.False(crashed.GetProperty("intentional").GetBoolean());
+            Assert.Equal(JsonValueKind.Number, crashed.GetProperty("exit_code").ValueKind);
+            Assert.NotEqual(0, crashed.GetProperty("exit_code").GetInt32());
+            Assert.Equal(JsonValueKind.Array, crashed.GetProperty("output_tail").ValueKind);
+
+            string[] started = [.. events.ReadLines().Where(static l => l.Contains("\"gateway_started\"", StringComparison.Ordinal))];
+            Assert.Equal(2, started.Length);
+            Assert.DoesNotContain(events.ReadLines(), l => l.Contains(tempRoot, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (firstPid.HasValue) AssertProcessExited(firstPid.Value);
+            if (secondPid.HasValue) AssertProcessExited(secondPid.Value);
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    /// <summary>Waits until the event log holds <paramref name="count"/> events named <paramref name="name"/> and returns the last.</summary>
+    private static async Task<JsonElement> WaitForEventAsync(ClientEventLog events, string name, int count)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            JsonElement[] matches = [.. events.ReadLines()
+                .Select(static line => JsonDocument.Parse(line).RootElement.Clone())
+                .Where(e => e.GetProperty("event").GetString() == name)];
+            if (matches.Length >= count)
+            {
+                return matches[count - 1];
+            }
+
+            Assert.True(DateTime.UtcNow < deadline, $"The event log has {matches.Length} of {count} '{name}' events.");
+            await Task.Delay(100);
         }
     }
 

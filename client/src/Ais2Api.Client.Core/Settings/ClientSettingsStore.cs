@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Text.Json;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Serialization;
 
 namespace Ais2Api.Client.Core.Settings;
@@ -19,10 +20,13 @@ public sealed class ClientSettingsStore
 {
     public const string FileName = "client-settings.json";
 
-    public ClientSettingsStore(string clientStateDir)
+    private readonly IClientEventLog _events;
+
+    public ClientSettingsStore(string clientStateDir, IClientEventLog? events = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientStateDir);
         FilePath = Path.Combine(clientStateDir, FileName);
+        _events = events ?? ClientEventLog.Null;
     }
 
     public string FilePath { get; }
@@ -88,6 +92,7 @@ public sealed class ClientSettingsStore
 
     private void SetAside()
     {
+        _events.Record(ClientEventLevel.Warning, "storage", "settings_file_unreadable", ("file", FileName));
         try
         {
             File.Move(FilePath, CorruptFilePath, overwrite: true);
