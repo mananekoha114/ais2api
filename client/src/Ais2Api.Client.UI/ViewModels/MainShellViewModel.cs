@@ -15,6 +15,7 @@ using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using Avalonia;
+using Avalonia.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -209,6 +210,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             HealthPollInterval);
 
         NotificationCenter = new ClientNotificationCenter(_context);
+        CommandPalette = new CommandPaletteViewModel(this);
 
         OnWorkspaceChanged();
         SyncNotifications();
@@ -237,6 +239,9 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     public DiagnosticsViewModel Diagnostics { get; }
     public SettingsViewModel Settings { get; }
     public MoreViewModel More { get; }
+
+    /// <summary>Bilingual command palette registry and search state.</summary>
+    public CommandPaletteViewModel CommandPalette { get; }
 
     /// <summary>Every page, the ones without a navigation entry included.</summary>
     public IReadOnlyList<ModuleViewModelBase> Pages { get; }
@@ -435,6 +440,16 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private bool _isPasswordChangeLocked;
 
+    partial void OnIsPasswordChangeLockedChanged(bool value)
+    {
+        if (value)
+        {
+            IsCommandPaletteOpen = false;
+        }
+
+        OnPropertyChanged(nameof(CanRefreshCurrentPage));
+    }
+
     partial void OnCurrentPageChanged(ModuleViewModelBase? oldValue, ModuleViewModelBase newValue)
     {
         if (oldValue is not null)
@@ -449,6 +464,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             ? NavigationModule.Config
             : newValue.Module);
         OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanRefreshCurrentPage));
     }
 
     private void OnCurrentPagePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -953,6 +969,16 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [ObservableProperty]
     private bool _isModalOpen;
 
+    partial void OnIsModalOpenChanged(bool value)
+    {
+        if (value)
+        {
+            IsCommandPaletteOpen = false;
+        }
+
+        OnPropertyChanged(nameof(CanRefreshCurrentPage));
+    }
+
     [ObservableProperty]
     private string _modalTitle = string.Empty;
 
@@ -1260,6 +1286,162 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         catch (Exception ex)
         {
             await NotificationCenter.ReportLocalGatewayFailed(ex.Message).ConfigureAwait(false);
+        }
+    }
+
+    // ---------- Command palette and shell actions ----------
+
+    [ObservableProperty]
+    private bool _isCommandPaletteOpen;
+
+    /// <summary>Shortcut hint displayed on the title bar command palette trigger (e.g. Ctrl+K or ⌘K).</summary>
+    public string CommandPaletteShortcutText => CommandPalette.PaletteShortcutText;
+
+    /// <summary>Updates the platform command modifier used to format command palette shortcut hints.</summary>
+    public void SetCommandModifiers(KeyModifiers commandModifiers)
+    {
+        CommandPalette.CommandModifiers = commandModifiers;
+        OnPropertyChanged(nameof(CommandPaletteShortcutText));
+    }
+
+    public bool CanRefreshCurrentPage =>
+        !IsModalOpen &&
+        !IsPasswordChangeLocked &&
+        CurrentPage is not ChangePasswordViewModel and not MoreViewModel;
+
+    [RelayCommand]
+    public async Task RefreshCurrentPageAsync()
+    {
+        if (!CanRefreshCurrentPage)
+        {
+            return;
+        }
+
+        await Task.WhenAll(RefreshHealthAsync(), CurrentPage.ActivateAsync()).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    public void OpenCommandPalette()
+    {
+        if (IsModalOpen || IsPasswordChangeLocked)
+        {
+            return;
+        }
+
+        IsPaneOverlayOpen = false;
+        CommandPalette.PrepareOpen();
+        IsCommandPaletteOpen = true;
+    }
+
+    [RelayCommand]
+    public void CloseCommandPalette()
+    {
+        if (!IsCommandPaletteOpen)
+        {
+            return;
+        }
+
+        IsCommandPaletteOpen = false;
+    }
+
+    [RelayCommand]
+    public void ToggleCommandPalette()
+    {
+        if (IsCommandPaletteOpen)
+        {
+            CloseCommandPalette();
+        }
+        else
+        {
+            OpenCommandPalette();
+        }
+    }
+
+    [RelayCommand]
+    public async Task ExecutePaletteItemAsync(PaletteCommandItemViewModel? item)
+    {
+        item ??= CommandPalette.SelectedItem;
+        if (item is null || !item.IsAvailable)
+        {
+            return;
+        }
+
+        // Close the palette first so commands opening dialogs or rebuilding the shell on language
+        // switches never contend with _modalGate or leave a half-open overlay behind.
+        IsCommandPaletteOpen = false;
+        await item.Definition.ExecuteAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves the active gateway's OpenAI-compatible <c>/v1</c> HTTP endpoint URL.</summary>
+    public string ResolveV1Address()
+    {
+        string? baseUrl = _trayStatus.BaseUrl;
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            GatewayWorkspaceEntry? active = _context.ActiveGateway;
+            baseUrl = active is not null
+                ? PathResolutionRules.ResolveGatewayHttpBaseUrl(active.Profile, null, null)
+                : Keys.GatewayBaseUrl;
+        }
+
+        return string.IsNullOrWhiteSpace(baseUrl)
+            ? string.Empty
+            : $"{baseUrl.TrimEnd('/')}/v1";
+    }
+
+    [RelayCommand]
+    public async Task CopyV1AddressAsync()
+    {
+        string address = ResolveV1Address();
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            return;
+        }
+
+        await _context.SystemIntegration.CopyTextAsync(address).ConfigureAwait(false);
+        _context.Notifications.Notify(NotificationSeverity.Info, Tr.V1AddressCopied, address);
+    }
+
+    public async Task RotateNextAccountAsync()
+    {
+        AcpSessionClient? session = _context.ActiveSession;
+        if (session is null || IsPasswordChangeLocked)
+        {
+            return;
+        }
+
+        try
+        {
+            RotationDto rotation = await session.RotateNextAsync().ConfigureAwait(false);
+            await Task.WhenAll(RefreshHealthAsync(), Accounts.RefreshAsync()).ConfigureAwait(false);
+            string detail = !string.IsNullOrWhiteSpace(rotation.PreferredAccountId)
+                ? rotation.PreferredAccountId
+                : string.Empty;
+            _context.Notifications.Notify(NotificationSeverity.Success, Tr.SwitchedToNextAccount, detail);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _context.Notifications.Notify(NotificationSeverity.Error, Tr.CommandFailed, ex.Message);
+        }
+    }
+
+    public async Task ReloadConfigAsync()
+    {
+        AcpSessionClient? session = _context.ActiveSession;
+        if (session is null || IsPasswordChangeLocked)
+        {
+            return;
+        }
+
+        try
+        {
+            await session.ReloadConfigAsync().ConfigureAwait(false);
+            await Task.WhenAll(Config.RefreshAsync(), RefreshHealthAsync()).ConfigureAwait(false);
+            _context.Notifications.Notify(NotificationSeverity.Success, Tr.ConfigReloaded);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _context.Notifications.Notify(NotificationSeverity.Error, Tr.CommandFailed, ex.Message);
         }
     }
 
@@ -1581,6 +1763,9 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         {
             page.NotifyLanguageChanged();
         }
+
+        CommandPalette.Refresh();
+        OnPropertyChanged(nameof(CommandPaletteShortcutText));
 
         _ = CurrentPage.ActivateAsync();
     }

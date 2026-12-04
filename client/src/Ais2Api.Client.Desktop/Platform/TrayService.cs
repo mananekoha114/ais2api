@@ -456,19 +456,7 @@ public sealed class TrayService : IDisposable
             CanRotateNextAccount: canRotate);
     }
 
-    internal string ResolveCopyV1Address()
-    {
-        string? baseUrl = _shell.TrayStatus.BaseUrl;
-        if (string.IsNullOrWhiteSpace(baseUrl))
-        {
-            GatewayWorkspaceEntry? active = _shell.Context.ActiveGateway;
-            baseUrl = active is not null
-                ? PathResolutionRules.ResolveGatewayHttpBaseUrl(active.Profile, null, null)
-                : _shell.Keys.GatewayBaseUrl;
-        }
-
-        return $"{baseUrl.TrimEnd('/')}/v1";
-    }
+    internal string ResolveCopyV1Address() => _shell.ResolveV1Address();
 
     private void InitializeTrayPeerIfSupported(
         Func<TrayPeerCallbacks, TrayStatusSnapshot, TrayMenuState, ITrayPeer>? peerFactory)
@@ -485,7 +473,7 @@ public sealed class TrayService : IDisposable
             OnStopLocalService: () => _ = _shell.StopLocalServiceAsync(),
             OnRestartLocalService: () => _ = _shell.RestartLocalServiceAsync(),
             OnRotateNextAccount: () => _ = _shell.Accounts.RotateNextAsync(),
-            OnCopyV1Address: () => _ = _shell.Context.SystemIntegration.CopyTextAsync(ResolveCopyV1Address()),
+            OnCopyV1Address: () => _ = _shell.CopyV1AddressAsync(),
             OnExit: () => _ = RequestCleanExitAsync());
 
         TrayStatusSnapshot initialStatus = _shell.TrayStatus;

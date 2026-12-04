@@ -74,4 +74,14 @@ public static partial class Tr
 
     public static string LocalServiceRunning(int? processId) =>
         T($"本机服务：运行中 (PID {processId})", $"Local service: running (PID {processId})");
+
+    // Command palette
+    public static string SearchOrRunCommand => T("搜索页面或运行命令...", "Search pages or run commands...");
+    public static string CommandPaletteTooltip => T("打开命令面板", "Open command palette");
+    public static string CommandPalettePlaceholder => T("输入命令、页面或关键词（支持中英文）...", "Type a command, page, or keyword...");
+    public static string CommandPaletteEmptyTitle => T("没有匹配的命令", "No matching commands");
+    public static string CommandPaletteEmptyMessage => T("试试输入其他中英文关键词。", "Try a different keyword.");
+    public static string CommandPaletteFooterHint => T("↑↓ 选择 · Enter 执行 · Esc 关闭", "Up/Down select · Enter run · Esc close");
+    public static string V1AddressCopied => T("已复制 /v1 接入地址", "Copied /v1 endpoint address");
+    public static string CommandFailed => T("命令执行失败", "Command failed");
 }

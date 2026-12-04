@@ -172,6 +172,23 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
                     $"{viewModel.GetType().Name} logged at {width}px ({theme}):{Environment.NewLine}{string.Join(Environment.NewLine, sink.Events)}");
             }
 
+            // Also verify the shell with the command palette overlay open.
+            shell.OpenCommandPalette();
+            Control paletteShellView = locator.Build(shell) ?? throw new InvalidOperationException("Locator returned null.");
+            paletteShellView.DataContext = shell;
+            var paletteWindow = new Window { Width = width, Height = 800, Content = paletteShellView };
+            paletteWindow.Show();
+            paletteWindow.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(
+                paletteShellView.IsMeasureValid && paletteShellView.IsArrangeValid,
+                $"MainShellViewModel (command palette) did not complete layout at {width}px ({theme}).");
+            paletteWindow.Close();
+            shell.CloseCommandPalette();
+            Assert.True(
+                sink.Events.Count == 0,
+                $"MainShellViewModel (command palette) logged at {width}px ({theme}):{Environment.NewLine}{string.Join(Environment.NewLine, sink.Events)}");
+
             await shell.DisposeAsync();
             Logger.Sink = null;
             return true;

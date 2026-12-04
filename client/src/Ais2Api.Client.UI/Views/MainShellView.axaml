@@ -102,6 +102,26 @@
         </StackPanel>
       </StackPanel>
     </DataTemplate>
+    <ControlTheme x:Key="CommandPaletteItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ContentPresenter Name="PART_ContentPresenter"
+                            Background="{TemplateBinding Background}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Content="{TemplateBinding Content}"
+                            Padding="{TemplateBinding Padding}"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
   </UserControl.Resources>
   <UserControl.Styles>
     <!-- Title bar: transparent over the window backdrop; the narrow layout gets an opaque bar. -->
@@ -312,6 +332,97 @@
     <Style Selector="Border#DialogLayer.minimal Border#DialogFooter">
       <Setter Property="Padding" Value="16" />
     </Style>
+
+    <!-- Command palette trigger pill in the title bar and shortcut badge. -->
+    <Style Selector="Button#CommandPaletteButton">
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MaxWidth" Value="360" />
+      <Setter Property="Margin" Value="16,0" />
+      <Setter Property="Padding" Value="14,0,6,0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button#CommandPaletteButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlSecondaryBrush}" />
+    </Style>
+    <Style Selector="Button#CommandPaletteButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlTertiaryBrush}" />
+    </Style>
+    <Style Selector="Border.kbd-badge">
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+      <Setter Property="Background" Value="{DynamicResource Ais.ControlAltSecondaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.ControlStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.kbd-badge.pill">
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+
+    <!-- Command palette overlay: opaque Fluent card anchored near the top over smoke. -->
+    <Style Selector="Border#CommandPaletteLayer">
+      <Setter Property="Background" Value="{DynamicResource Ais.SmokeBrush}" />
+      <Setter Property="Padding" Value="24,64,24,24" />
+    </Style>
+    <Style Selector="Border#CommandPaletteLayer.minimal">
+      <Setter Property="Padding" Value="12,56,12,16" />
+    </Style>
+    <Style Selector="Border#CommandPaletteCard">
+      <Setter Property="MaxWidth" Value="560" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="Background" Value="{DynamicResource Ais.DialogBodyBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Ais.SurfaceStrokeBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Ais.ShadowDialog}" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="TextBox#CommandPaletteInput">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0,4" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBox#CommandPaletteInput:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="TextBox#CommandPaletteInput:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="ListBox#CommandPaletteList">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+      <Setter Property="ItemContainerTheme" Value="{StaticResource CommandPaletteItemTheme}" />
+    </Style>
+    <Style Selector="Button.palette-row">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+      <Setter Property="Focusable" Value="False" />
+    </Style>
+    <Style Selector="Button.palette-row.selected">
+      <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
+    </Style>
+    <Style Selector="Button.palette-row:disabled">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
   </UserControl.Styles>
 
   <Panel>
@@ -384,6 +495,44 @@
                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GatewayFlyoutTemplate}" />
               </Flyout>
             </Button.Flyout>
+          </Button>
+          <Button Name="CommandPaletteButton"
+                  Grid.Column="5"
+                  IsVisible="{Binding !IsMinimalMode}"
+                  IsEnabled="{Binding !IsPasswordChangeLocked}"
+                  Command="{Binding OpenCommandPaletteCommand}"
+                  ToolTip.Tip="{x:Static l:Tr.CommandPaletteTooltip}"
+                  AutomationProperties.Name="{x:Static l:Tr.SearchOrRunCommand}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+              <c:FluentIcon Icon="search"
+                            Width="14"
+                            Height="14"
+                            VerticalAlignment="Center"
+                            Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1"
+                         VerticalAlignment="Center"
+                         Classes="caption secondary truncate"
+                         Text="{x:Static l:Tr.SearchOrRunCommand}" />
+              <Border Grid.Column="2" Classes="kbd-badge pill" VerticalAlignment="Center">
+                <TextBlock Classes="caption secondary mono" Text="{Binding CommandPaletteShortcutText}" />
+              </Border>
+            </Grid>
+          </Button>
+          <Button Name="CommandPaletteCompactButton"
+                  Grid.Column="5"
+                  Classes="subtle icon"
+                  HorizontalAlignment="Right"
+                  VerticalAlignment="Center"
+                  Width="36"
+                  Height="36"
+                  IsVisible="{Binding IsMinimalMode}"
+                  IsEnabled="{Binding !IsPasswordChangeLocked}"
+                  Command="{Binding OpenCommandPaletteCommand}"
+                  ToolTip.Tip="{x:Static l:Tr.SearchOrRunCommand}"
+                  AutomationProperties.Name="{x:Static l:Tr.SearchOrRunCommand}"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <c:FluentIcon Icon="search" />
           </Button>
         </Grid>
       </Border>
@@ -539,6 +688,113 @@
         </ItemsControl.ItemTemplate>
       </ItemsControl>
     </Panel>
+
+    <!-- Command palette overlay. -->
+    <Border Name="CommandPaletteLayer"
+            IsVisible="{Binding IsCommandPaletteOpen}"
+            Classes.minimal="{Binding IsMinimalMode}">
+      <Border Name="CommandPaletteCard" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Padding="12,8"
+                  BorderBrush="{DynamicResource Ais.DividerBrush}"
+                  BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+              <c:FluentIcon Icon="search"
+                            Width="16"
+                            Height="16"
+                            VerticalAlignment="Center"
+                            Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+              <TextBox Name="CommandPaletteInput"
+                       Grid.Column="1"
+                       PlaceholderText="{x:Static l:Tr.CommandPalettePlaceholder}"
+                       Text="{Binding CommandPalette.Query, Mode=TwoWay}" />
+              <Button Grid.Column="2"
+                      Classes="subtle icon"
+                      Width="28"
+                      Height="28"
+                      Command="{Binding CloseCommandPaletteCommand}"
+                      ToolTip.Tip="{x:Static l:Tr.Close}"
+                      AutomationProperties.Name="{x:Static l:Tr.Close}">
+                <c:FluentIcon Icon="dismiss" Width="12" Height="12" />
+              </Button>
+            </Grid>
+          </Border>
+          <Panel Grid.Row="1">
+            <ListBox Name="CommandPaletteList"
+                     MaxHeight="360"
+                     ItemsSource="{Binding CommandPalette.FilteredItems}"
+                     SelectedItem="{Binding CommandPalette.SelectedItem, Mode=TwoWay}"
+                     IsVisible="{Binding CommandPalette.HasResults}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:PaletteCommandItemViewModel">
+                  <Button Classes="subtle palette-row"
+                          Classes.selected="{Binding IsSelected}"
+                          IsEnabled="{Binding IsAvailable}"
+                          Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).ExecutePaletteItemCommand}"
+                          CommandParameter="{Binding}">
+                    <Panel>
+                      <Border Width="3"
+                              Height="16"
+                              Margin="-8,0,0,0"
+                              CornerRadius="2"
+                              HorizontalAlignment="Left"
+                              VerticalAlignment="Center"
+                              Background="{DynamicResource Ais.AccentBrush}"
+                              IsVisible="{Binding IsSelected}" />
+                      <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                        <c:FluentIcon Grid.Column="0"
+                                      Icon="{Binding Icon}"
+                                      Width="16"
+                                      Height="16"
+                                      VerticalAlignment="Center"
+                                      Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+                        <TextBlock Grid.Column="1"
+                                   VerticalAlignment="Center"
+                                   Classes="body truncate"
+                                   Text="{Binding Title}" />
+                        <TextBlock Grid.Column="2"
+                                   VerticalAlignment="Center"
+                                   Classes="caption tertiary"
+                                   Text="{Binding Category}" />
+                        <Border Grid.Column="3"
+                                Classes="kbd-badge"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding HasShortcut}">
+                          <TextBlock Classes="caption secondary mono" Text="{Binding ShortcutText}" />
+                        </Border>
+                      </Grid>
+                    </Panel>
+                  </Button>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <StackPanel HorizontalAlignment="Center"
+                        Margin="24,32"
+                        Spacing="6"
+                        IsVisible="{Binding CommandPalette.ShowEmptyState}">
+              <c:FluentIcon Icon="search"
+                            Width="24"
+                            Height="24"
+                            HorizontalAlignment="Center"
+                            Foreground="{DynamicResource Ais.TextTertiaryBrush}" />
+              <TextBlock HorizontalAlignment="Center"
+                         Classes="body-strong"
+                         Text="{x:Static l:Tr.CommandPaletteEmptyTitle}" />
+              <TextBlock HorizontalAlignment="Center"
+                         Classes="caption secondary"
+                         Text="{x:Static l:Tr.CommandPaletteEmptyMessage}" />
+            </StackPanel>
+          </Panel>
+          <Border Grid.Row="2"
+                  Padding="12,8"
+                  Background="{DynamicResource Ais.DialogFooterBrush}"
+                  BorderBrush="{DynamicResource Ais.DividerBrush}"
+                  BorderThickness="0,1,0,0">
+            <TextBlock Classes="caption tertiary" Text="{x:Static l:Tr.CommandPaletteFooterHint}" />
+          </Border>
+        </Grid>
+      </Border>
+    </Border>
 
     <!-- ContentDialog overlay, used on every platform. -->
     <Border Name="DialogLayer" IsVisible="{Binding IsModalOpen}" Classes.minimal="{Binding IsMinimalMode}">

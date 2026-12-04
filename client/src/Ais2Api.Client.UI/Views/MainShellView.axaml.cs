@@ -32,12 +32,15 @@ public partial class MainShellView : UserControl
     private IInputPane? _inputPane;
     private MainShellViewModel? _viewModel;
     private IInputElement? _focusBeforeDialog;
+    private IInputElement? _focusBeforePalette;
 
     public MainShellView()
     {
         InitializeComponent();
         SizeChanged += OnShellSizeChanged;
         PaneDismiss.PointerPressed += OnPaneDismissPressed;
+        CommandPaletteLayer.PointerPressed += OnCommandPaletteBackdropPressed;
+        CommandPaletteCard.AddHandler(KeyDownEvent, OnCommandPaletteKeyDown, RoutingStrategies.Tunnel);
     }
 
     public Thickness TitleBarInset
@@ -139,6 +142,98 @@ public partial class MainShellView : UserControl
                 GatewayCard.Flyout?.Hide();
                 Dispatcher.UIThread.Post(UpdateDialogFocus, DispatcherPriority.Loaded);
                 break;
+
+            case nameof(MainShellViewModel.IsCommandPaletteOpen):
+                GatewaySwitcher.Flyout?.Hide();
+                GatewayCard.Flyout?.Hide();
+                Dispatcher.UIThread.Post(UpdateCommandPaletteFocus, DispatcherPriority.Loaded);
+                break;
+        }
+    }
+
+    private void UpdateCommandPaletteFocus()
+    {
+        if (_viewModel is null || TopLevel.GetTopLevel(this) is not { } topLevel)
+        {
+            return;
+        }
+
+        if (_viewModel.IsCommandPaletteOpen)
+        {
+            IInputElement? focused = topLevel.FocusManager?.GetFocusedElement();
+            if (focused is not Visual visual || !CommandPaletteLayer.IsVisualAncestorOf(visual))
+            {
+                _focusBeforePalette = focused;
+            }
+
+            CommandPaletteInput.Focus(NavigationMethod.Tab);
+            CommandPaletteInput.SelectAll();
+            ScrollSelectedPaletteItemIntoView();
+        }
+        else if (_focusBeforePalette is { } previous)
+        {
+            _focusBeforePalette = null;
+            if (!_viewModel.IsModalOpen && previous is Visual { IsEffectivelyVisible: true })
+            {
+                previous.Focus();
+            }
+        }
+    }
+
+    private void OnCommandPaletteBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source is Visual source &&
+            (ReferenceEquals(source, CommandPaletteCard) || CommandPaletteCard.IsVisualAncestorOf(source)))
+        {
+            return;
+        }
+
+        _viewModel?.CloseCommandPalette();
+        e.Handled = true;
+    }
+
+    private void OnCommandPaletteKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_viewModel is null || !_viewModel.IsCommandPaletteOpen)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Down:
+                _viewModel.CommandPalette.MoveSelection(1);
+                ScrollSelectedPaletteItemIntoView();
+                e.Handled = true;
+                break;
+
+            case Key.Up:
+                _viewModel.CommandPalette.MoveSelection(-1);
+                ScrollSelectedPaletteItemIntoView();
+                e.Handled = true;
+                break;
+
+            case Key.Enter:
+                if (_viewModel.CommandPalette.SelectedItem is { IsAvailable: true } selected)
+                {
+                    _ = _viewModel.ExecutePaletteItemAsync(selected);
+                }
+
+                e.Handled = true;
+                break;
+
+            case Key.Escape:
+                _viewModel.CloseCommandPalette();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void ScrollSelectedPaletteItemIntoView()
+    {
+        if (_viewModel?.CommandPalette.SelectedItem is { } selected)
+        {
+            CommandPaletteList.ScrollIntoView(selected);
         }
     }
 

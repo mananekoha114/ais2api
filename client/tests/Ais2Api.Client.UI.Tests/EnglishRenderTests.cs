@@ -84,6 +84,14 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                     Collect(shell, width, module.ToString(), violations);
                 }
 
+                // The command palette overlay (populated list and empty state).
+                await NavigateAsync(shell, NavigationModule.DashboardQueue);
+                shell.OpenCommandPalette();
+                Collect(shell, width, "command palette", violations);
+                shell.CommandPalette.Query = "zzz-no-match";
+                Collect(shell, width, "command palette (empty)", violations);
+                shell.CloseCommandPalette();
+
                 // The accounts sub pages and the import dialog.
                 AccountsViewModel accounts = shell.Accounts;
                 await NavigateAsync(shell, NavigationModule.Accounts);

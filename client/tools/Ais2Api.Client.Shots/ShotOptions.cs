@@ -30,10 +30,11 @@ internal sealed class ShotOptions
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              onboarding, onboarding-ready, workspace, workspace-add, dashboard,
-                             accounts, account-details, account-import, account-transfer, models,
-                             keys, key-created, usage, usage-week, usage-custom, usage-request,
-                             logs, config, diagnostics, diagnostics-maintenance, settings,
-                             settings-licenses, password, password-forced, more
+                             command-palette, accounts, account-details, account-import,
+                             account-transfer, models, keys, key-created, usage, usage-week,
+                             usage-custom, usage-request, logs, config, diagnostics,
+                             diagnostics-maintenance, settings, settings-licenses, password,
+                             password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
                              (default: 1280x800,900x700,412x915)
@@ -82,6 +83,7 @@ internal sealed class ShotOptions
         new("workspace", NavigationModule.WorkspaceConnect),
         new("workspace-add", NavigationModule.WorkspaceConnect, static shell => shell.WorkspaceConnect.OpenAddGatewayCommand.Execute(null)),
         new("dashboard", NavigationModule.DashboardQueue),
+        new("command-palette", NavigationModule.DashboardQueue, static shell => shell.OpenCommandPalette()),
         new("accounts", NavigationModule.Accounts),
         new("account-details", NavigationModule.Accounts, static shell =>
         {
