@@ -47,10 +47,11 @@ curl http://127.0.0.1:18451/v1/chat/completions \
 | 使用 | 参考 | 开发 |
 |---|---|---|
 | [快速开始](docs/getting-started.md) | [协议合同](docs/protocol.md) | [构建与打包](docs/platforms.md) |
-| [客户端接入](docs/clients.md) | [Responses 接口](docs/responses.md) | [验证记录](docs/validation.md) |
-| [配置参考](docs/configuration.md) | [真 role 与思考签名](docs/true-role.md) | [路线图](docs/roadmap.md) |
-| [命令行](docs/cli.md) | [管理 API](docs/management-api.md) | [贡献指南](CONTRIBUTING.md) |
-| [Web 管理界面](docs/webui.md) | [浏览器网关](docs/browser.md) | [专项报告](docs/reports/README.md) |
+| [跨平台客户端](docs/client.md) | [Responses 接口](docs/responses.md) | [验证记录](docs/validation.md) |
+| [客户端接入](docs/clients.md) | [真 role 与思考签名](docs/true-role.md) | [路线图](docs/roadmap.md) |
+| [配置参考](docs/configuration.md) | [管理 API](docs/management-api.md) | [贡献指南](CONTRIBUTING.md) |
+| [命令行](docs/cli.md) | [浏览器网关](docs/browser.md) | [专项报告](docs/reports/README.md) |
+| [Web 管理界面](docs/webui.md) | | |
 | [Cookie 导入](docs/userscript.md) | | |
 | [故障排查](docs/troubleshooting.md) | | |
 

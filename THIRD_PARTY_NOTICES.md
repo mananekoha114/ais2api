@@ -84,7 +84,7 @@ Google 的 WAA 解释器和 challenge program 不纳入仓库。上述许可不�
 
 | 组件 | 许可 | 许可文本 |
 |---|---|---|
-| Avalonia UI | MIT License | [Avalonia-LICENSE.txt](licenses/client/Avalonia-LICENSE.txt) |
+| Avalonia UI（含 `Avalonia.Themes.Fluent2`） | MIT License | [Avalonia-LICENSE.txt](licenses/client/Avalonia-LICENSE.txt) |
 | .NET Runtime & Libraries | MIT License | [dotnet-runtime-LICENSE.txt](licenses/client/dotnet-runtime-LICENSE.txt) |
 | CommunityToolkit.Mvvm | MIT License | [CommunityToolkit-Mvvm-LICENSE.txt](licenses/client/CommunityToolkit-Mvvm-LICENSE.txt) |
 | SkiaSharp | MIT License | [SkiaSharp-LICENSE.txt](licenses/client/SkiaSharp-LICENSE.txt) |
