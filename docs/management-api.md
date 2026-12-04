@@ -123,7 +123,9 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 `GET /diagnostics` 的 `events` 是按后端统计的排查计数：`backends.<后端>.<事件>` 给出 `total`、`last_7_days`、`today`（按 UTC 日期）和 `last_at`，`since` 是上次重置统计的时间（Unix 秒）。后端为 `camoufox`、`spidermonkey`，或自定义后端的 `custom`；事件有 `permission_denied`（403，包括随后被救回的）、`login_redirect`、`auth_cooldown`、`permission_cooldown`、`login_expired`、`terms_required`、`session_rebuild`、`browser_restart` 与 `backend_switch`（自动后端 6 小时切换）。`DELETE /stats` 会一并清零。
 
-`POST /diagnostics/export` 返回 `report: "ais2api-diagnostics"` 的安全报告，它不是在完整诊断上做脱敏，而是只复制白名单内的字段：版本、平台、服务状态、运行时版本与来源（含 `spidermonkey` 就绪状态）、浏览器适配状态、配置开关（代理只给协议）、按后端统计、账号（按顺序编号为 `account-N`，只有后端、当前生效后端、临时切换截止时间、状态和冷却）、最近 50 条故障与后端切换事件和日志大小。报告不含 Cookie、邮箱、账号 ID、请求内容、本机路径、代理地址、模型别名、User-Agent 和 GPU 字符串。
+`POST /diagnostics/export` 返回 `report: "ais2api-diagnostics"` 的安全报告，它不是在完整诊断上做脱敏，而是只复制白名单内的字段：版本、平台、服务状态、运行时版本与来源（含 `spidermonkey` 就绪状态）、浏览器适配状态、配置开关（代理只给协议）、按后端统计、账号（按顺序编号为 `account-N`，只有后端、当前生效后端、临时切换截止时间、状态和冷却）、最近 50 条故障与后端切换事件（`recent`）、最近 300 条事件的时间线（`timeline`）和日志大小与最后写入时间。报告不含 Cookie、邮箱、账号 ID、请求 ID、请求内容、本机路径、代理地址、模型别名、User-Agent 和 GPU 字符串。
+
+`timeline` 按时间先后排列，每条有 `timestamp` 和 `event`，其余字段按事件逐类列入白名单：错误码、状态码、后端、尝试次数、耗时、字节数和开关。请求 ID 按报告内首次出现的顺序换成 `r1`、`r2`…，同一请求的尝试、故障和结果仍能对上，`recent` 里的同一请求用同一个编号。参数名、线上字段位置这类列表只给个数，异常消息等自由文本不复制；不在白名单里的事件只保留名称和时间。报告 `format` 为 2。
 
 `continuation_retry_enabled` 默认开启；`limits.max_continuation_retries` 默认 1、允许 1–16，整条回答共享额外补试次数。两项可通过配置 PATCH 保存并从下一次生成生效；当前回答保持开始时的设置。关闭开关仍保留次数，不关闭正常续接；其余保存和待重启规则相同。补试条件见[协议合同](protocol.md#总输出预算与自动续接)。
 
@@ -189,7 +191,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 ### 日志来源
 
 - 省略 `source` 时读取结构化的管理日志（journal）。
-- `GET /logs/sources` 列出原始日志来源，包括 `service`、`management` 以及 `browser-X.log`、`camoufox-X.log` 等浏览器日志。请使用返回的来源标识，不要自行拼接文件路径。
+- `GET /logs/sources` 列出原始日志来源，包括 `service`、`management` 以及 `browser-X.log`、`camoufox-X.log` 等浏览器日志，每项给出 `bytes` 和最后写入时间 `modified`（Unix 秒）。请使用返回的来源标识，不要自行拼接文件路径。
 - 要显示全部日志：列出来源、读取各来源的完整历史、跟随活动来源，并定期刷新来源列表以发现新的浏览器会话。
 - 管理日志同时镜像到 stderr，因此也可能出现在 `service` 原始来源中。前台 `serve` 总会记录服务事件；`service.log` 由后台 `start` 创建。
 - 原始数据以 base64 传输，可以无损传递任意字节和被拆开的 UTF-8 序列。游标是不透明的，且只对所属来源有效，不要混用。

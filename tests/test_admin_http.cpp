@@ -169,6 +169,8 @@ TEST_CASE("management HTTP authentication origins and disabled configuration", "
     CHECK(object(report).at("report") == "ais2api-diagnostics");
     CHECK(object(report).at("service").at("running") == true);
     CHECK_FALSE(object(report).contains("config_file"));
+    CHECK(object(report).at("format") == 2);
+    CHECK(object(report).at("timeline").is_array());
     CHECK(report.body().find(server.admin) == std::string::npos);
     CHECK(server.call(http::verb::get, "/v1/models", {}, server.admin).result_int() == 401);
     CHECK(server.call(http::verb::get, "/api/admin/v1/status", {}, server.admin, "https://denied.example").result_int() == 403);

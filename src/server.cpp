@@ -683,7 +683,9 @@ class Service {
         sources.config = cfg;
         sources.accounts = store_.account_status(cfg);
         sources.events = store_.backend_events();
-        sources.journal = recent_failure_records(journal_);
+        auto excerpt = recent_journal_records(journal_);
+        sources.journal = std::move(excerpt.failures);
+        sources.timeline = std::move(excerpt.timeline);
         sources.logs = log_sources(cfg.data_dir);
         sources.platform = runtime_platform();
         return safe_report(sources);

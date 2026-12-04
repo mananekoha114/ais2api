@@ -5,8 +5,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include "ais2api/diagnostics.hpp"
+#include "ais2api/log_sources.hpp"
 #include "ais2api/store.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <fstream>
 
 using namespace ais2api;
 namespace {
@@ -63,7 +65,7 @@ DiagnosticsSources planted() {
         json::object{{"event", "generation"}, {"timestamp", 12}, {"model", "gemini-3.1-flash-lite"}, {"error", ""}},
         json::object{{"event", "generation"}, {"timestamp", 13}, {"model", "gemini-3.1-flash-lite"},
                      {"error", "generation_failed"}, {"attempts", 3}}};
-    sources.logs = {{"sources", json::array{json::object{{"id", "service"}, {"bytes", 12}, {"path", "C:/Users/PlantedUser/service.log"}}}}};
+    sources.logs = {{"sources", json::array{json::object{{"id", "service"}, {"bytes", 12}, {"modified", 1700000000}, {"path", "C:/Users/PlantedUser/service.log"}}}}};
     return sources;
 }
 }
@@ -97,7 +99,9 @@ TEST_CASE("the diagnostics report holds allowlisted fields only", "[diagnostics]
     CHECK(recent[0].at("account") == "account-2");
     CHECK(recent[1].at("account") == "removed");
     CHECK(recent[2].at("error") == "generation_failed");
-    CHECK(report.at("logs").as_array()[0].as_object().size() == 2);
+    CHECK(report.at("logs").as_array()[0].as_object().size() == 3);
+    CHECK(report.at("logs").as_array()[0].at("modified") == 1700000000);
+    CHECK(report.at("format") == 2);
 }
 
 TEST_CASE("the SpiderMonkey backend's state is reported without its identity", "[diagnostics]") {
@@ -145,6 +149,117 @@ TEST_CASE("recent failure records keep the newest failures in order", "[diagnost
     CHECK(records.back().at("sequence") == 699);
     for (const auto &record : records) CHECK(string_or(record.as_object(), "event") != "generation_attempt");
     CHECK(recent_failure_records(journal, 50).size() == 50);
+}
+
+TEST_CASE("the timeline keeps allowlisted fields and labels accounts and requests", "[diagnostics]") {
+    auto sources = planted();
+    sources.timeline = {
+        json::object{{"event", "listening"}, {"timestamp", 1}, {"bind", "203.0.113.7"}, {"port", 18461}},
+        json::object{{"event", "http_request"}, {"timestamp", 2}, {"category", "openai"}, {"status", 200},
+                     {"error", ""}, {"path", "/v1/chat/completions?key=planted-query"}},
+        json::object{{"event", "generation_attempt"}, {"timestamp", 3}, {"request_id", "req-planted-a"},
+                     {"account_id", "acc_secretid0002"}, {"attempt", 1}},
+        json::object{{"event", "account_failure"}, {"timestamp", 4}, {"request_id", "req-planted-a"},
+                     {"account_id", "acc_secretid0002"}, {"kind", "auth"}, {"code", "upstream_auth"},
+                     {"detail", "planted@example.com was refused"}},
+        json::object{{"event", "generation"}, {"timestamp", 5}, {"request_id", "req-planted-a"},
+                     {"model", "gemini-3.1-flash-lite"}, {"stream", true}, {"queue_ms", 3}, {"generation_ms", 900},
+                     {"attempts", 2}, {"error", "upstream_auth"}},
+        json::object{{"event", "generation"}, {"timestamp", 6}, {"request_id", "req-planted-b"},
+                     {"model", "planted prompt text"}, {"error", ""}},
+        json::object{{"event", "generation_parameters_ignored"}, {"timestamp", 7}, {"request_id", "req-planted-b"},
+                     {"parameters", json::array{"planted_parameter", "logit_bias"}},
+                     {"reason", "No verified private upstream mapping"}},
+        json::object{{"event", "model_discovery_not_scheduled"}, {"timestamp", 8},
+                     {"reason", "C:/Users/PlantedUser/data is locked"}},
+        json::object{{"event", "cookie_import"}, {"timestamp", 9}, {"request_id", "req-planted-c"},
+                     {"imported_count", 2}, {"elapsed_ms", 40}, {"emails", json::array{"planted@example.com"}}},
+        json::object{{"event", "future_private_event"}, {"timestamp", 10}, {"account_id", "acc_secretid0001"},
+                     {"secret", "sk-planted-api-key"}},
+        json::object{{"event", "Planted Event!"}, {"timestamp", 11}},
+        json::object{{"event", "session_recovery"}, {"timestamp", 12}, {"account_id", "acc_gone00000001"},
+                     {"code", "permission_denied"}, {"action", "rebuild_session"}}};
+    sources.journal = {
+        json::object{{"event", "account_failure"}, {"timestamp", 4}, {"request_id", "req-planted-a"},
+                     {"account_id", "acc_secretid0002"}, {"kind", "auth"}, {"code", "upstream_auth"}},
+        json::object{{"event", "browser_failure"}, {"timestamp", 0}, {"request_id", "req-planted-old"},
+                     {"code", "browser_start"}}};
+    const auto report = safe_report(sources);
+    const auto text = json::serialize(report);
+    for (auto secret : {"Planted", "planted", "acc_secretid", "acc_gone", "example.com", "req-", "sk-", "203.0.113",
+                        "18461", "Users", "key=", "logit_bias", "No verified"}) {
+        INFO(secret);
+        CHECK(text.find(secret) == std::string::npos);
+    }
+    const auto &timeline = report.at("timeline").as_array();
+    REQUIRE(timeline.size() == 12);
+    CHECK(timeline[0].as_object() == json::object{{"event", "listening"}, {"timestamp", 1}});
+    CHECK(timeline[1].at("category") == "openai");
+    CHECK(timeline[1].at("status") == 200);
+    CHECK_FALSE(timeline[1].as_object().contains("path"));
+    CHECK(timeline[2].at("account") == "account-2");
+    CHECK(timeline[2].at("request") == "r1");
+    CHECK(timeline[3].at("code") == "upstream_auth");
+    CHECK(timeline[3].at("request") == "r1");
+    CHECK_FALSE(timeline[3].as_object().contains("detail"));
+    CHECK(timeline[4].at("request") == "r1");
+    CHECK(timeline[4].at("model") == "gemini-3.1-flash-lite");
+    CHECK(timeline[4].at("generation_ms") == 900);
+    CHECK(timeline[4].at("stream") == true);
+    CHECK(timeline[5].at("request") == "r2");
+    CHECK(timeline[5].at("model") == "other");
+    CHECK(timeline[6].at("parameters") == 2);
+    CHECK(timeline[6].at("request") == "r2");
+    CHECK(timeline[7].as_object() == json::object{{"event", "model_discovery_not_scheduled"}, {"timestamp", 8}});
+    CHECK(timeline[8].at("imported_count") == 2);
+    CHECK_FALSE(timeline[8].as_object().contains("emails"));
+    CHECK(timeline[9].as_object() == json::object{{"event", "future_private_event"}, {"timestamp", 10}});
+    CHECK(timeline[10].as_object() == json::object{{"event", "other"}, {"timestamp", 11}});
+    CHECK(timeline[11].at("account") == "removed");
+    // A failure shares its request's label with the timeline; one older than
+    // the timeline gets the next label.
+    const auto &recent = report.at("recent").as_array();
+    REQUIRE(recent.size() == 2);
+    CHECK(recent[0].at("request") == "r1");
+    CHECK(recent[1].at("request") == "r4");
+}
+
+TEST_CASE("one pass over the journal keeps the newest failures and timeline", "[diagnostics]") {
+    Directory dir;
+    logs::Journal journal(dir.path);
+    for (int i = 0; i < 400; ++i) {
+        journal.append({{"event", "generation_attempt"}, {"sequence", i}});
+        journal.append({{"event", "account_failure"}, {"sequence", i}});
+    }
+    const auto excerpt = recent_journal_records(journal);
+    REQUIRE(excerpt.timeline.size() == 300);
+    REQUIRE(excerpt.failures.size() == 50);
+    CHECK(excerpt.timeline.front().at("sequence") == 250);
+    CHECK(excerpt.timeline.back().at("sequence") == 399);
+    CHECK(string_or(excerpt.timeline.back().as_object(), "event") == "account_failure");
+    CHECK(excerpt.failures.front().at("sequence") == 350);
+    for (const auto &record : excerpt.failures) CHECK(string_or(record.as_object(), "event") == "account_failure");
+    CHECK(recent_journal_records(journal, 0, 10).failures.empty());
+    CHECK(recent_journal_records(journal, 10, 0).timeline.empty());
+}
+
+TEST_CASE("log sources report when each was last written", "[diagnostics]") {
+    Directory dir;
+    fs::create_directories(dir.path / "logs");
+    for (auto name : {"service.log", "logs/camoufox-0123456789ab.log"}) {
+        std::ofstream out(dir.path / name);
+        out << "line\n";
+    }
+    const auto before = static_cast<std::int64_t>(unix_seconds());
+    const auto listed = log_sources(dir.path);
+    const auto &sources = listed.at("sources").as_array();
+    REQUIRE(sources.size() == 2);
+    for (const auto &source : sources) {
+        INFO(json::serialize(source));
+        const auto modified = source.at("modified").to_number<std::int64_t>();
+        CHECK(modified >= before - 60);
+        CHECK(modified <= before + 60);
+    }
 }
 
 TEST_CASE("backend events count per day and reset with the statistics", "[diagnostics]") {

@@ -238,7 +238,9 @@ json::object manage(Store& store, Config& config, const json::object& command) {
         sources.config = config;
         sources.accounts = store.account_status(config);
         sources.events = store.backend_events();
-        sources.journal = recent_failure_records(logs::Journal(config.data_dir));
+        auto excerpt = recent_journal_records(logs::Journal(config.data_dir));
+        sources.journal = std::move(excerpt.failures);
+        sources.timeline = std::move(excerpt.timeline);
         sources.logs = log_sources(config.data_dir);
         sources.platform = runtime_platform();
         return safe_report(sources);
