@@ -111,6 +111,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libgl1-mesa-dri \
       libgtk-3-0t64 \
       libx11-xcb1 \
+      tzdata \
       xvfb \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data
