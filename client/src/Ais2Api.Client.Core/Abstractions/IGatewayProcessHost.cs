@@ -48,6 +48,12 @@ public interface IGatewayProcessHost : IAsyncDisposable
     Task<JsonElement> InitAsync(CancellationToken cancellationToken = default);
     Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The gateway's allowlisted diagnostics report (<c>ais2api diagnostics</c>): from the running
+    /// service, or built from the local data when it is stopped.
+    /// </summary>
+    Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default);
+
     Task<JsonElement> RunSetupAsync(
         string? backend = null,
         Action<string>? onProgressLine = null,

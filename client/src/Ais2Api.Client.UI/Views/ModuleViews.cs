@@ -31,6 +31,11 @@ public partial class CreatedKeyView : UserControl
     public CreatedKeyView() => InitializeComponent();
 }
 
+public partial class DiagnosticsBundleView : UserControl
+{
+    public DiagnosticsBundleView() => InitializeComponent();
+}
+
 public partial class RequestDetailsView : UserControl
 {
     public RequestDetailsView() => InitializeComponent();

@@ -275,6 +275,9 @@ public sealed record LogSourceDto
 {
     public string Id { get; init; } = string.Empty;
     public ulong Bytes { get; init; }
+
+    /// <summary>Unix seconds of the last write; missing from gateways older than the field.</summary>
+    public long? Modified { get; init; }
 }
 
 public sealed record LogSourcesResponse

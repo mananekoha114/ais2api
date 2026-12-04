@@ -26,6 +26,7 @@ public sealed partial class DiagnosticsRedactor
     ];
 
     private readonly Regex? _localNames;
+    private readonly Regex? _knownHosts;
 
     /// <summary>A redactor that also replaces this machine's user name, computer name and home folder.</summary>
     public static DiagnosticsRedactor Default { get; } = new(
@@ -67,6 +68,35 @@ public sealed partial class DiagnosticsRedactor
         }
     }
 
+    private DiagnosticsRedactor(Regex? localNames, Regex? knownHosts)
+    {
+        _localNames = localNames;
+        _knownHosts = knownHosts;
+    }
+
+    /// <summary>
+    /// A copy that also replaces these host names wherever they appear, even without a scheme, for
+    /// example in "TLS failed for gateway.example.net". For hosts the client knows, such as its saved
+    /// remote gateways; loopback and kept hosts and names shorter than four characters are ignored.
+    /// </summary>
+    public DiagnosticsRedactor WithHosts(IEnumerable<string?> hosts)
+    {
+        ArgumentNullException.ThrowIfNull(hosts);
+        string[] names = hosts
+            .Select(static h => h?.Trim().Trim('[', ']').TrimEnd('.') ?? string.Empty)
+            .Where(static h => h.Length >= 4 && !KeepHost(h))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(static h => h.Length)
+            .Select(static h => Regex.Escape(h))
+            .ToArray();
+        Regex? known = names.Length == 0
+            ? _knownHosts
+            : new Regex(
+                $"(?<![A-Za-z0-9.-])(?:{string.Join('|', names)})(?![A-Za-z0-9-])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return new DiagnosticsRedactor(_localNames, known);
+    }
+
     /// <summary>Masks one piece of text; null stays empty.</summary>
     public string Scrub(string? text)
     {
@@ -87,6 +117,11 @@ public sealed partial class DiagnosticsRedactor
         result = SecretAssignmentRegex().Replace(result, static m => m.Groups["key"].Value + m.Groups["sep"].Value + "***");
         result = UrlRegex().Replace(result, ScrubUrl);
         result = EmailRegex().Replace(result, "<email>");
+        if (_knownHosts is not null)
+        {
+            result = _knownHosts.Replace(result, "<host>");
+        }
+
         result = AccountIdRegex().Replace(result, "<account>");
         result = AccountIndexRegex().Replace(result, "/u/<n>");
         result = WindowsHomeRegex().Replace(result, "~");

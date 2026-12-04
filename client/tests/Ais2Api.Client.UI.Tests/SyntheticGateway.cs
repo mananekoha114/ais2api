@@ -50,6 +50,17 @@ internal sealed class SyntheticGateway : IAsyncDisposable
     /// <summary>Whether the saved configuration waits for a restart (the keys and config pages show a banner).</summary>
     public bool RestartRequired { get; set; }
 
+    /// <summary>
+    /// Raw log files served through <c>logs.sources</c> and <c>logs.read</c> by id, with their Unix
+    /// write time; while empty, <c>logs.sources</c> answers with the demo list.
+    /// </summary>
+    public ConcurrentDictionary<string, (byte[] Content, long Modified)> RawLogs { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>How many <c>logs.read</c> calls asked for a raw log.</summary>
+    public int RawLogReads => Volatile.Read(ref _rawLogReads);
+
+    private int _rawLogReads;
+
     public static async Task<SyntheticGateway> StartAsync()
     {
         (DuplexPipeAcpTransport client, DuplexPipeAcpTransport server) = DuplexPipeAcpTransport.CreatePair("ipc");
@@ -112,7 +123,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         AcpMethods.UsageRequest => MockAcpServer.Ok(RequestDetail(ReadString(parameters, "id")), Json.RequestDetailDto),
         AcpMethods.PricingStatus => MockAcpServer.Ok(Pricing(), Json.PriceStatusDto),
         AcpMethods.QuotasStatus => MockAcpServer.Ok(Quotas(), Json.QuotaStatusDto),
-        AcpMethods.LogsSources => MockAcpServer.Ok(LogSources(), Json.LogSourcesResponse),
+        AcpMethods.LogsSources => MockAcpServer.Ok(RawLogs.IsEmpty ? LogSources() : RawLogSources(), Json.LogSourcesResponse),
+        AcpMethods.LogsRead when ReadString(parameters, "source") is { } source && RawLogs.ContainsKey(source) =>
+            MockAcpServer.Ok(ReadRawLog(source, ReadString(parameters, "cursor")), Json.RawLogPageDto),
+        AcpMethods.DiagnosticsExport => MockAcpServer.OkJson(DiagnosticsReport()),
         AcpMethods.EventsSubscribe => MockAcpServer.Ok(
             new EventsSubscriptionResponse { Subscribed = ReadStrings(parameters, "topics") },
             Json.EventsSubscriptionResponse),
@@ -805,6 +819,50 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             },
         },
     };
+
+    private LogSourcesResponse RawLogSources() => new()
+    {
+        Sources = [.. RawLogs.OrderBy(static p => p.Key, StringComparer.Ordinal)
+            .Select(static p => new LogSourceDto { Id = p.Key, Bytes = (ulong)p.Value.Content.Length, Modified = p.Value.Modified })],
+    };
+
+    /// <summary>One chunk of a raw log, up to 48 KiB from the cursor, the way the gateway reads it.</summary>
+    private RawLogPageDto ReadRawLog(string source, string? cursor)
+    {
+        Interlocked.Increment(ref _rawLogReads);
+        byte[] content = RawLogs[source].Content;
+        int offset = (int)Math.Min(long.Parse(cursor ?? "0", System.Globalization.CultureInfo.InvariantCulture), content.Length);
+        int count = Math.Min(49152, content.Length - offset);
+        int next = offset + count;
+        return new RawLogPageDto
+        {
+            Source = source,
+            Cursor = offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            NextCursor = next.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            HasMore = next < content.Length,
+            Encoding = "base64",
+            Data = Convert.ToBase64String(content, offset, count),
+        };
+    }
+
+    /// <summary>An allowlisted report in the gateway's format 2: demo accounts, recent failures and a short timeline.</summary>
+    private string DiagnosticsReport() => $$"""
+        {"report":"ais2api-diagnostics","format":2,"generated_at":{{_nowS}},"version":"0.2.0","build_mode":"release",
+         "platform":"windows-x64","service":{"running":true,"ready":true},"runtime":{"browser_backend":"auto"},
+         "browser":{"status":"ready"},"config":{},"events":{},
+         "accounts":[
+          {"label":"account-1","expired":false,"cooldowns":[]},
+          {"label":"account-2","expired":true,"cooldowns":[]},
+          {"label":"account-3","expired":false,"cooldowns":[{"scope":"model","model":"gemini-3.1-pro-preview","kind":"quota","until":{{_nowS + 3600}}}]}],
+         "recent":[
+          {"timestamp":{{_nowS - 3605}},"event":"account_failure","status":429,"model":"gemini-3.1-pro-preview","account":"account-3"},
+          {"timestamp":{{_nowS - 950}},"event":"browser_failure","code":"page_crashed","account":"account-3"}],
+         "timeline":[
+          {"event":"listening","timestamp":{{_nowS - 7380}}},
+          {"event":"generation","timestamp":{{_nowS - 2400}},"stream":true,"account":"account-1","request":"r1"},
+          {"event":"browser_failure","timestamp":{{_nowS - 950}},"code":"page_crashed","account":"account-3","request":"r2"}],
+         "logs":[]}
+        """;
 
     private static LogSourcesResponse LogSources() => new()
     {

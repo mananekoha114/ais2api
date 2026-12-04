@@ -313,6 +313,7 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
 
         public Task<JsonElement> InitAsync(CancellationToken cancellationToken = default) => Task.FromResult(default(JsonElement));
         public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) => Task.FromResult(default(JsonElement));
+        public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) => Task.FromResult(default(JsonElement));
 
         public Task<JsonElement> RunSetupAsync(
             string? backend = null,

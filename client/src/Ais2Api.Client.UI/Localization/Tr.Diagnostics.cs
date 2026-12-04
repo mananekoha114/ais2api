@@ -11,8 +11,7 @@ public static partial class Tr
 {
     public static string DiagnosticsTitle => T("诊断", "Diagnostics");
     public static string ExportDiagnostics => T("导出诊断包", "Export diagnostics");
-    public static string ExportDiagnosticsTip => T("导出的诊断包已脱敏，不含 Cookie 和密钥。", "The export is redacted: no cookies or secret keys.");
-    public static string ExportRedactedDiagnostics => T("导出脱敏诊断包", "Export redacted diagnostics");
+    public static string ExportDiagnosticsTip => T("把网关报告、客户端记录和日志片段打包成 zip，用于报告问题；未连接时也能导出。", "Packs the gateway report, client records and log excerpts into a zip for a bug report; works without a connection.");
 
     // Sections
     public static string RuntimeEnginesSection => T("运行时与引擎", "Runtime and engines");
@@ -85,8 +84,6 @@ public static partial class Tr
     public static string GatewayBusyDetail => T("当前存在活跃生成请求，请等待完成或勾选强制回收。", "Generation is in progress. Wait for it to finish or choose Force.");
     public static string NothingToRecycle => T("无需回收", "Nothing to free");
     public static string NothingToRecycleDetail => T("当前没有运行中的浏览器适配器实例。", "No browser adapter is running.");
-    public static string DiagnosticsExported => T("诊断包已导出", "Diagnostics exported");
-    public static string DiagnosticsExportedDetail => T("已自动脱敏，不包含 Cookie 或敏感密钥。", "Redacted automatically: no cookies or secret keys.");
     public static string DoctorUnsupported => T("当前平台不支持本机 doctor 诊断。", "This platform doesn't support the local doctor.");
     public static string DoctorDone => T("本机环境检查完成", "Local environment check finished");
     public static string CamoufoxMaintenanceUnsupported => T("当前平台不支持本机 Camoufox 运行时维护。", "This platform doesn't support Camoufox runtime maintenance.");
@@ -97,4 +94,55 @@ public static partial class Tr
     public static string ProxyRelayError(string error) => T($"转发代理最近的错误：{error}", $"Last relay proxy error: {error}");
 
     public static string EventLastAt(string timestamp) => T($"最近一次：{timestamp}", $"Last: {timestamp}");
+
+    // Diagnostics bundle dialog
+    public static string BundleIntro => T(
+        "诊断包是一个 zip 文件，用于向开发者报告问题。网关报告只含白名单字段；客户端记录、日志片段和错误信息按规则脱敏。不含 Cookie、密钥、凭据库和配置文件。",
+        "The bundle is a zip file for reporting a problem to the developer. The gateway report holds allowlisted fields only; client records, log excerpts and error messages are redacted by pattern. No cookies, keys, credential vault or configuration files.");
+    public static string BundleCollecting => T("正在收集…", "Collecting…");
+    public static string BundleGatewayReport => T("网关报告", "Gateway report");
+    public static string BundleClientRecords => T("客户端记录", "Client records");
+    public static string BundleLogExcerpts => T("日志片段", "Log excerpts");
+    public static string BundleEnvironment => T("环境与设置", "Environment and settings");
+    public static string BundleCollected => T("已收集", "Collected");
+    public static string BundleViaConnection => T("已收集（当前连接）", "Collected (current connection)");
+    public static string BundleViaLocalCli => T("已收集（本机网关，未连接）", "Collected (local gateway, not connected)");
+    public static string BundleSkipNotConnected => T("未连接网关", "Not connected to a gateway");
+    public static string BundleSkipRemoteNotConnected => T("远程网关未连接", "The remote gateway is not connected");
+    public static string BundleSkipMissing => T("没有找到日志", "No log found");
+    public static string BundleSkipEmpty => T("没有记录", "Nothing recorded");
+    public static string BundleSkipTooLarge => T("太大，未放入", "Too large, left out");
+    public static string BundleCollectFailed(string message) => T($"收集失败：{message}", $"Couldn't collect: {message}");
+    public static string BundleRecordCounts(int events, int crashes) => T($"{events} 条事件，{crashes} 份崩溃报告", $"{events} events, {crashes} crash reports");
+    public static string BundleLogCounts(int service, int browser) => T($"服务输出 {service} 行，浏览器日志 {browser} 行", $"{service} lines of service output, {browser} lines of browser log");
+    public static string IncludeLogExcerpts => T("包含日志片段（按规则脱敏，发到公开场合前请自查）", "Include log excerpts (redacted by pattern; check them before posting publicly)");
+    public static string ProblemDescription => T("问题描述（可选）", "Description (optional)");
+    public static string ProblemDescriptionPlaceholder => T("发生了什么，怎样重现", "What happened, and how to make it happen again");
+    public static string CopySummary => T("复制摘要", "Copy summary");
+    public static string SaveBundle => T("保存…", "Save…");
+    public static string DiagnosticsBundleSaved => T("诊断包已保存", "Diagnostics bundle saved");
+    public static string SummaryCopied => T("摘要已复制", "Summary copied");
+
+    // Settings: diagnostic records
+    public static string ExportDiagnosticsDescription => T("打包网关报告、客户端记录和日志片段，用于向开发者报告问题", "Packs the gateway report, client records and log excerpts for a bug report");
+    public static string ClearDiagnosticRecords => T("清除诊断记录", "Clear diagnostic records");
+    public static string ClearDiagnosticRecordsDescription => T("删除客户端自己的事件记录和崩溃报告，在客户端状态目录的 diagnostics 下", "Deletes the client's own event records and crash reports, under diagnostics in the client state folder");
+    public static string ClearDiagnosticRecordsMessage => T("删除客户端的事件记录和崩溃报告吗？网关的日志不受影响。", "Delete the client's event records and crash reports? The gateway's logs stay.");
+    public static string DiagnosticRecordsCleared => T("诊断记录已清除", "Diagnostic records cleared");
+
+    // Summary (copied text and summary.txt)
+    public static string SummaryTitle(string time) => T($"ais2api 诊断摘要 · {time}", $"ais2api diagnostics summary · {time}");
+    public static string SummaryClient(string details) => T($"客户端：{details}", $"Client: {details}");
+    public static string SummaryGateway(string details) => T($"网关：{details}", $"Gateway: {details}");
+    public static string SummaryGatewayMissing(string reason) => T($"网关：没有报告（{reason}）", $"Gateway: no report ({reason})");
+    public static string SummaryServiceRunning => T("服务运行中", "service running");
+    public static string SummaryServiceStopped => T("服务未运行", "service stopped");
+    public static string SummaryBackend(string backend) => T($"后端 {backend}", $"backend {backend}");
+    public static string SummaryConnection(string kind, string state) => T($"连接：{kind} · {state}", $"Connection: {kind} · {state}");
+    public static string SummaryNoGateway => T("连接：没有选择网关", "Connection: no gateway selected");
+    public static string SummaryAccounts(int total, int expired, int cooling) => T($"账号：{total} 个（过期 {expired}，冷却中 {cooling}）", $"Accounts: {total} ({expired} expired, {cooling} cooling down)");
+    public static string SummaryGatewayFailures => T("最近网关故障：", "Recent gateway failures:");
+    public static string SummaryClientErrors => T("最近客户端错误：", "Recent client errors:");
+    public static string SummaryNone => T("- 无", "- none");
+    public static string SummaryDescription(string text) => T($"问题描述：{text}", $"Description: {text}");
 }

@@ -565,6 +565,27 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         await Context.CredentialVault.ClearAsync().ConfigureAwait(false);
     }, Tr.VaultCleared);
 
+    /// <summary>Opens the diagnostics bundle dialog; works without a connection.</summary>
+    [RelayCommand]
+    public Task ExportDiagnosticsBundleAsync() => RunSafelyAsync(() => DiagnosticsBundleDialogViewModel.ShowAsync(Context));
+
+    [RelayCommand]
+    public Task ClearDiagnosticRecordsAsync() => RunSafelyAsync(async () =>
+    {
+        bool confirmed = await Context.Dialogs.ConfirmAsync(
+                Tr.ClearDiagnosticRecords,
+                Tr.ClearDiagnosticRecordsMessage,
+                Tr.Clear)
+            .ConfigureAwait(false);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        Context.Diagnostics.Clear();
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.DiagnosticRecordsCleared, string.Empty);
+    });
+
     [RelayCommand]
     public Task OpenClientStateDirectoryAsync() => RunSafelyAsync(async () =>
     {

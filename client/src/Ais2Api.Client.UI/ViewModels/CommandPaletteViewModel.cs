@@ -566,7 +566,7 @@ public sealed partial class CommandPaletteViewModel : ObservableObject
                 "document_arrow_down",
                 null,
                 null,
-                () => IsConnectedUnlocked(shell),
+                () => !shell.Diagnostics.IsBusy,
                 () => shell.Diagnostics.ExportDiagnosticsAsync()),
 
             // Appearance & language commands (6)

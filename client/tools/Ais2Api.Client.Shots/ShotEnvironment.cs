@@ -107,6 +107,9 @@ internal sealed class ShotGatewayHost : IGatewayProcessHost
 
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) => Task.FromResult(DoctorResult);
 
+    public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(JsonDocument.Parse("""{"report":"ais2api-diagnostics","format":2,"version":"0.2.0","service":{"running":false}}""").RootElement.Clone());
+
     public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default)
     {
         foreach (string line in SetupLines)

@@ -33,7 +33,8 @@ internal sealed class ShotOptions
                              command-palette, accounts, accounts-batch, account-details,
                              account-import, account-transfer, models, keys, key-created, usage, usage-week,
                              usage-custom, usage-request, logs, config, diagnostics,
-                             diagnostics-maintenance, settings, settings-licenses, password,
+                             diagnostics-bundle, diagnostics-maintenance, settings,
+                             settings-licenses, password,
                              password-forced, more
           --themes <list>    Comma-separated themes: light, dark (default: light,dark)
           --sizes <list>     Comma-separated WIDTHxHEIGHT sizes in DIPs
@@ -140,6 +141,22 @@ internal sealed class ShotOptions
         }),
         new("config", NavigationModule.Config),
         new("diagnostics", NavigationModule.Diagnostics),
+        new("diagnostics-bundle", NavigationModule.Diagnostics, static shell =>
+        {
+            // The export dialog once collected, with a description typed in.
+            var bundle = new DiagnosticsBundleDialogViewModel(shell.Context)
+            {
+                Description = Locale.T("切换账号后导出一直失败。", "Exports keep failing after switching accounts."),
+            };
+            _ = bundle.PrepareAsync();
+            _ = shell.Context.Dialogs.ShowAsync(new DialogRequest(Tr.ExportDiagnostics, string.Empty)
+            {
+                Content = bundle,
+                PrimaryText = Tr.SaveBundle,
+                CloseText = Tr.Cancel,
+                IsWide = true,
+            });
+        }),
         new("diagnostics-maintenance", NavigationModule.Diagnostics, static shell =>
         {
             // The doctor result and the maintenance log open under the local runtime cards.

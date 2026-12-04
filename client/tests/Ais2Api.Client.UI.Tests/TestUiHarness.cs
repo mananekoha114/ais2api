@@ -77,8 +77,19 @@ internal sealed class FakeFileTransferService : IFileTransferService
     public string? NextTextToOpen { get; set; }
     public byte[]? NextBinaryToOpen { get; set; }
 
+    /// <summary>False acts like a cancelled save dialog: nothing is kept and the call returns false.</summary>
+    public bool SaveResult { get; set; } = true;
+
+    public int SaveCount { get; private set; }
+
     public Task<bool> SaveBytesAsync(string title, string suggestedFileName, string defaultExtension, byte[] content, CancellationToken cancellationToken = default)
     {
+        SaveCount++;
+        if (!SaveResult)
+        {
+            return Task.FromResult(false);
+        }
+
         LastSavedFileName = suggestedFileName;
         LastSavedBytes = content;
         return Task.FromResult(true);
@@ -196,7 +207,19 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
 internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 {
     public bool IsSupported => true;
-    public PlatformPaths Paths => new FakePlatformPaths().Resolve();
+    public PlatformPaths Paths => PathsOverride ?? new FakePlatformPaths().Resolve();
+
+    /// <summary>Points the host at real folders, for example a temporary data folder with logs.</summary>
+    public PlatformPaths? PathsOverride { get; set; }
+
+    /// <summary>What <see cref="DiagnosticsReportAsync"/> returns.</summary>
+    public string DiagnosticsReportJson { get; set; } =
+        """{"report":"ais2api-diagnostics","format":2,"version":"0.2.0","platform":"windows-x64","service":{"running":false},"accounts":[],"recent":[],"timeline":[]}""";
+
+    /// <summary>When set, <see cref="DiagnosticsReportAsync"/> fails with it.</summary>
+    public Exception? DiagnosticsReportError { get; set; }
+
+    public int DiagnosticsReportCount { get; private set; }
     public GatewayHostState CurrentState { get; private set; } = new() { Running = false };
     public int RestartCount { get; private set; }
     public int StartOrAttachCount { get; private set; }
@@ -219,6 +242,14 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(JsonDocument.Parse("{\"browser_configured\":true}").RootElement.Clone());
+
+    public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default)
+    {
+        DiagnosticsReportCount++;
+        return DiagnosticsReportError is not null
+            ? Task.FromException<JsonElement>(DiagnosticsReportError)
+            : Task.FromResult(JsonDocument.Parse(DiagnosticsReportJson).RootElement.Clone());
+    }
 
     public Task<JsonElement> RunSetupAsync(string? backend = null, Action<string>? onProgressLine = null, CancellationToken cancellationToken = default)
     {

@@ -318,23 +318,9 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
         await RefreshAsync().ConfigureAwait(false);
     });
 
+    /// <summary>Opens the diagnostics bundle dialog; works without a connection.</summary>
     [RelayCommand]
-    public Task ExportDiagnosticsAsync() => RunSafelyAsync(async () =>
-    {
-        AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
-        JsonElement bundle = await session.ExportDiagnosticsAsync().ConfigureAwait(false);
-        byte[] bytes = Encoding.UTF8.GetBytes(bundle.GetRawText());
-        bool saved = await Context.Files.SaveBytesAsync(
-                Tr.ExportRedactedDiagnostics,
-                $"ais2api-diagnostics-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.json",
-                "json",
-                bytes)
-            .ConfigureAwait(false);
-        if (saved)
-        {
-            Context.Notifications.Notify(NotificationSeverity.Success, Tr.DiagnosticsExported, Tr.DiagnosticsExportedDetail);
-        }
-    });
+    public Task ExportDiagnosticsAsync() => RunSafelyAsync(() => DiagnosticsBundleDialogViewModel.ShowAsync(Context));
 
     [RelayCommand]
     public Task RunLocalDoctorAsync() => RunSafelyAsync(async () =>

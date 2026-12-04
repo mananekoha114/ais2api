@@ -5,8 +5,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
@@ -16,7 +18,10 @@ using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Vault;
+using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.Desktop.Platform;
+using Ais2Api.Client.UI.Services;
+using Ais2Api.Client.UI.ViewModels;
 using Xunit;
 
 namespace Ais2Api.Client.Desktop.Tests;
@@ -349,6 +354,207 @@ public sealed class LiveCppGatewayInteropTests
                 try { Directory.Delete(tempRoot, recursive: true); } catch { }
             }
         }
+    }
+
+    [Fact]
+    public async Task LiveCppGateway_DiagnosticsReport_OverAcpAndFromTheCommandLine_WithAndWithoutTheService()
+    {
+        string? serverExe = Environment.GetEnvironmentVariable(EnvVarName);
+        if (string.IsNullOrWhiteSpace(serverExe) || !File.Exists(serverExe))
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-live-{Guid.NewGuid():N}"[..24]);
+        string appDir = Path.Combine(tempRoot, "gw");
+        Directory.CreateDirectory(appDir);
+        int? pid = null;
+
+        try
+        {
+            File.WriteAllText(Path.Combine(appDir, "portable.flag"), string.Empty);
+            var paths = new DesktopPlatformPaths(appDir);
+            await using var host = new DesktopGatewayProcessHost(paths, serverExe, TimeSpan.FromSeconds(15));
+            await host.InitAsync();
+            PatchPortInConfig(paths.Resolve().ConfigFile, ReserveLoopbackPort());
+            await host.StartOrAttachAsync();
+            pid = host.CurrentState.OwnedProcessId;
+
+            await using (var client = new AcpSessionClient(new AcpSessionOptions
+            {
+                TransportFactory = () => CreateLocalIpc(paths.Resolve().DataDir),
+                AutoReconnect = false,
+                KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+            }))
+            {
+                await client.ConnectAsync();
+                JsonElement exported = await client.ExportDiagnosticsAsync();
+                Assert.Equal(2, exported.GetProperty("format").GetInt32());
+                Assert.Equal(JsonValueKind.Array, exported.GetProperty("timeline").ValueKind);
+                Assert.Contains(exported.GetProperty("timeline").EnumerateArray(), static e => e.GetProperty("event").GetString() == "listening");
+
+                LogSourcesResponse sources = await client.GetLogSourcesAsync();
+                LogSourceDto management = Assert.Single(sources.Sources, static s => s.Id == "management");
+                Assert.NotNull(management.Modified);
+                Assert.InRange(management.Modified!.Value, DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds(), DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds());
+            }
+
+            // The command line asks the running service.
+            JsonElement running = await host.DiagnosticsReportAsync();
+            Assert.True(running.GetProperty("service").GetProperty("running").GetBoolean());
+            Assert.Equal(JsonValueKind.Array, running.GetProperty("timeline").ValueKind);
+
+            // With the service stopped it builds the report from the local data.
+            await host.StopOwnedAsync();
+            JsonElement offline = await host.DiagnosticsReportAsync();
+            Assert.False(offline.GetProperty("service").GetProperty("running").GetBoolean());
+            Assert.Contains(offline.GetProperty("timeline").EnumerateArray(), static e => e.GetProperty("event").GetString() == "listening");
+            string raw = offline.GetRawText();
+            Assert.DoesNotContain(tempRoot, raw, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(tempRoot.Replace(@"\", @"\\", StringComparison.Ordinal), raw, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (pid.HasValue) AssertProcessExited(pid.Value);
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LiveCppGateway_DiagnosticsBundle_ConnectedAndOffline_HoldsNoLocalNamesOrPaths()
+    {
+        string? serverExe = Environment.GetEnvironmentVariable(EnvVarName);
+        if (string.IsNullOrWhiteSpace(serverExe) || !File.Exists(serverExe))
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-live-{Guid.NewGuid():N}"[..24]);
+        string appDir = Path.Combine(tempRoot, "gw");
+        Directory.CreateDirectory(appDir);
+        int? pid = null;
+
+        try
+        {
+            File.WriteAllText(Path.Combine(appDir, "portable.flag"), string.Empty);
+            var paths = new DesktopPlatformPaths(appDir);
+            PlatformPaths resolved = paths.Resolve();
+            var events = new ClientEventLog(resolved.ClientStateDir, "0.0.0-test");
+            await using var host = new DesktopGatewayProcessHost(paths, serverExe, TimeSpan.FromSeconds(15), events);
+            await host.InitAsync();
+            PatchPortInConfig(resolved.ConfigFile, ReserveLoopbackPort());
+            await host.StartOrAttachAsync();
+            pid = host.CurrentState.OwnedProcessId;
+
+            var vault = new InMemoryCredentialVault();
+            await using var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: false);
+            workspace.AddProfile(new GatewayProfile { Id = "local", Name = "Local", Kind = GatewayProfileKind.LocalIpc, DataDir = resolved.DataDir });
+            workspace.SetActiveGateway("local");
+            await workspace.ConnectAsync("local");
+
+            var ctx = new UiAppContext
+            {
+                Workspace = workspace,
+                CredentialVault = vault,
+                PlatformPaths = paths,
+                SystemIntegration = new NoSystemIntegration(),
+                VaultSync = new VaultSyncService(),
+                Dialogs = new AvaloniaDialogService(),
+                Files = new AvaloniaFileTransferService(),
+                Theme = new InMemoryThemeService(),
+                Notifications = new InlineNotificationService(),
+                Dispatcher = new InlineDispatcher(),
+                LocalGatewayHost = host,
+                Diagnostics = events,
+            };
+            var service = new DiagnosticsBundleService(ctx);
+
+            DiagnosticsBundleMaterial connected = await service.CollectAsync();
+            Assert.Equal(DiagnosticsReportSource.Connection, connected.GatewayReportSource);
+            Assert.Equal("ok", connected.GatewayReportStatus);
+            byte[] connectedZip = service.BuildZip(connected, includeLogs: true, "live connected export");
+
+            await workspace.DisconnectAsync("local");
+            await host.StopOwnedAsync();
+            DiagnosticsBundleMaterial offline = await service.CollectAsync();
+            Assert.Equal(DiagnosticsReportSource.LocalCli, offline.GatewayReportSource);
+            Assert.Equal("ok", offline.GatewayReportStatus);
+            byte[] offlineZip = service.BuildZip(offline, includeLogs: true, null);
+
+            string[] privateValues =
+            [
+                tempRoot,
+                tempRoot.Replace(@"\", @"\\", StringComparison.Ordinal),
+                tempRoot.Replace('\\', '/'),
+                Environment.UserName,
+                Environment.MachineName,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ];
+            foreach ((string label, byte[] zip) in new[] { ("connected", connectedZip), ("offline", offlineZip) })
+            {
+                Dictionary<string, string> entries = ReadZip(zip);
+                using (JsonDocument report = JsonDocument.Parse(entries["gateway/report.json"]))
+                {
+                    Assert.Equal(JsonValueKind.Array, report.RootElement.GetProperty("timeline").ValueKind);
+                }
+
+                Assert.Contains("gateway_started", entries["client/events.jsonl"], StringComparison.Ordinal);
+                foreach ((string name, string text) in entries)
+                {
+                    foreach (string value in privateValues.Where(static v => v.Trim().Length >= 4))
+                    {
+                        Assert.False(text.Contains(value, StringComparison.OrdinalIgnoreCase), $"{label} {name} holds a local name or path.");
+                    }
+                }
+
+                // For a manual look at real bundles: AIS2API_LIVE_BUNDLE_DIR keeps a copy of each.
+                if (Environment.GetEnvironmentVariable("AIS2API_LIVE_BUNDLE_DIR") is { Length: > 0 } keep)
+                {
+                    Directory.CreateDirectory(keep);
+                    File.WriteAllBytes(Path.Combine(keep, $"live-{label}.zip"), zip);
+                }
+            }
+        }
+        finally
+        {
+            if (pid.HasValue) AssertProcessExited(pid.Value);
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static Dictionary<string, string> ReadZip(byte[] bytes)
+    {
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+        foreach (ZipArchiveEntry entry in zip.Entries)
+        {
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+            entries.Add(entry.FullName, reader.ReadToEnd());
+        }
+
+        return entries;
+    }
+
+    private sealed class InlineDispatcher : IUiDispatcher
+    {
+        public void Post(Action action) => action();
+    }
+
+    private sealed class NoSystemIntegration : ISystemIntegration
+    {
+        public bool SupportsTray => false;
+        public bool SupportsAutoStart => false;
+        public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
+        public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
+        public ValueTask OpenDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask CopyTextAsync(string text, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }
 
     /// <summary>Waits until the event log holds <paramref name="count"/> events named <paramref name="name"/> and returns the last.</summary>

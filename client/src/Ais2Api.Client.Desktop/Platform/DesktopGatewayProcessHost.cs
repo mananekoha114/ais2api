@@ -62,6 +62,9 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
         RunCliJsonAsync(["doctor", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
 
+    public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) =>
+        RunCliJsonAsync(["diagnostics", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+
     public static IReadOnlyList<string> BuildSetupArguments(string configFile, string dataDir, string? backend = null)
     {
         var args = new List<string> { "setup", "--yes", "--config", configFile, "--data-dir", dataDir };

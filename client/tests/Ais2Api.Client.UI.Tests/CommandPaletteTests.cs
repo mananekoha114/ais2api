@@ -106,10 +106,11 @@ public sealed class CommandPaletteTests
         Assert.Equal("⌘1", shell.CommandPalette.FilteredItems.First(static item => item.Id == "nav.dashboard").ShortcutText);
         Assert.Equal("⌘,", shell.CommandPalette.FilteredItems.First(static item => item.Id == "nav.settings").ShortcutText);
 
-        // Offline: connected-session actions are present in the list but unavailable.
+        // Offline: connected-session actions are present in the list but unavailable; the diagnostics
+        // bundle works without a connection.
         Assert.False(shell.CommandPalette.FilteredItems.First(static item => item.Id == "accounts.rotate_next").IsAvailable);
         Assert.False(shell.CommandPalette.FilteredItems.First(static item => item.Id == "config.reload").IsAvailable);
-        Assert.False(shell.CommandPalette.FilteredItems.First(static item => item.Id == "diagnostics.export").IsAvailable);
+        Assert.True(shell.CommandPalette.FilteredItems.First(static item => item.Id == "diagnostics.export").IsAvailable);
     }
 
     [Fact]
