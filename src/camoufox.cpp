@@ -378,7 +378,7 @@ constexpr std::string_view read_gpu = R"((() => {
 // What an identity sets, as a page reads it.
 // A family is found as fingerprinting scripts find it: text set in the family,
 // with a generic fallback, measures differently from the fallback alone.
-constexpr std::string_view read_identity = R"((async (families) => {
+constexpr std::string_view read_identity = R"js((async (families) => {
   const context = document.createElement('canvas').getContext('2d');
   const measure = (font, text) => { context.font = font; return context.measureText(text).width; };
   const generics = ['monospace', 'serif', 'sans-serif'];
@@ -435,15 +435,30 @@ constexpr std::string_view read_identity = R"((async (families) => {
     w.readPixels(0, 0, 64, 64, w.RGBA, w.UNSIGNED_BYTE, pixels);
     return hash(pixels);
   };
+  const xsltOffset = (() => {
+    try {
+      const p = new DOMParser();
+      const x = new XSLTProcessor();
+      x.importStylesheet(p.parseFromString(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:date="http://exslt.org/dates-and-times"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="date:date-time()"/></xsl:template></xsl:stylesheet>',
+        'application/xml'));
+      const text = x.transformToFragment(p.parseFromString('<a/>', 'application/xml'), document).textContent || '';
+      const m = text.match(/(Z|[+-]\d{2}:\d{2})$/);
+      return m ? m[1] : null;
+    } catch (_) { return null; }
+  })();
+  const lastModifiedDeltaSeconds = Math.round((Date.parse(document.lastModified) - Date.now()) / 1000);
   return { userAgent: navigator.userAgent, platform: navigator.platform, oscpu: navigator.oscpu,
     hardwareConcurrency: navigator.hardwareConcurrency, maxTouchPoints: navigator.maxTouchPoints,
     language: navigator.language, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    lastModifiedDeltaSeconds, xsltOffset,
+    timezoneOffsets: [new Date(2026, 0, 15).getTimezoneOffset(), new Date(2026, 6, 15).getTimezoneOffset()],
     screen: [screen.width, screen.height],
     webgl: info ? [gl.getParameter(info.UNMASKED_VENDOR_WEBGL), gl.getParameter(info.UNMASKED_RENDERER_WEBGL)] : null,
     voices: voices.map((voice) => voice.name),
     fonts: { detected, widths, families: Object.fromEntries(families.map((family, f) => [family, measured[f]])) },
     readback: { canvas: [draw2d(), draw2d()], webgl: [drawWebgl(), drawWebgl()] } };
-}))";
+}))js";
 // The same readings from a launch configuration.
 json::object expected_identity(const json::object& config) {
     const auto value = [&](std::string_view key) { const auto* found = config.if_contains(key); return found ? *found : json::value(nullptr); };
@@ -506,9 +521,10 @@ struct CamoufoxGateway::Impl {
         std::shared_ptr<const firefox_identity::Identity> identity;
         std::string digest;  // of the identity as stored
         unsigned seed = 0;
-        std::string timezone, locale;
+        std::string timezone, locale, tz_env;
         bool operator==(const LaunchIdentity& other) const {
-            return digest == other.digest && seed == other.seed && timezone == other.timezone && locale == other.locale;
+            return digest == other.digest && seed == other.seed && timezone == other.timezone &&
+                   locale == other.locale && tz_env == other.tz_env;
         }
     };
     std::optional<LaunchIdentity> launched;
@@ -759,8 +775,10 @@ struct CamoufoxGateway::Impl {
             fingerprint.seed = default_fingerprint_seed(account.id);
             stored = false;
         }
-        LaunchIdentity result{nullptr, {}, fingerprint.seed, fingerprint.timezone.empty() ? host_timezone() : fingerprint.timezone,
-                              fingerprint.locale.empty() ? host_locale() : fingerprint.locale};
+        LaunchIdentity result{nullptr, {}, fingerprint.seed,
+                              fingerprint.timezone.empty() ? host_timezone() : fingerprint.timezone,
+                              fingerprint.locale.empty() ? host_locale() : fingerprint.locale, {}};
+        if (auto tz = region_detail::browser_timezone_env(result.timezone)) result.tz_env = std::move(*tz);
         if (stored && stored_identity && stored_identity->account == account.id && stored_identity->seed == fingerprint.seed) {
             result.identity = stored_identity->identity;
             result.digest = stored_identity->digest;
@@ -936,6 +954,9 @@ struct CamoufoxGateway::Impl {
             }
             browser_detail::ProcessOptions options;
             options.environment = browser_detail::camoufox_environment(json::serialize(launch_config));
+            // Align C/CRT local time (document.lastModified, XSLT date:date-time())
+            // with the claimed timezone (Camoufox #1130).
+            if (!identity.tz_env.empty()) options.environment.emplace_back("TZ", identity.tz_env);
             // Only this launch's identity reaches the browser.
             options.unset_prefixes = {"CAMOU_CONFIG_", "CAMOU_PREFS_"};
             // Persist browser output beyond the profile cleanup.
