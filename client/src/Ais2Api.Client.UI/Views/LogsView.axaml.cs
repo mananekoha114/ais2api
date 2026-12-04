@@ -6,6 +6,7 @@
 
 using System.Collections.Specialized;
 using System.ComponentModel;
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
@@ -15,7 +16,9 @@ namespace Ais2Api.Client.UI.Views;
 
 /// <summary>
 /// The logs page. While <see cref="LogsViewModel.IsFollowing"/> is on, the list keeps its newest line
-/// in view: a batch of added lines queues one scroll, run after the layout pass.
+/// in view: a batch of added lines queues one scroll, run after the layout pass. The shell keeps the
+/// view, attached and hidden, while other pages are shown; each time the page is shown again it
+/// scrolls to the newest line as well.
 /// </summary>
 public partial class LogsView : UserControl
 {
@@ -26,6 +29,7 @@ public partial class LogsView : UserControl
     {
         InitializeComponent();
         DataContextChanged += (_, _) => Attach(VisualRoot is null ? null : DataContext as LogsViewModel);
+        AddHandler(PageHost.PageShownEvent, (_, _) => QueueScrollToEnd());
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)

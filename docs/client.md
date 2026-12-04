@@ -160,3 +160,5 @@ python3 scripts/check-client-package.py build/client-pkg/packages/ais2api-client
 ```
 
 本地快速联调桌面端时可附加 `--without-camoufox` 跳过内置 Camoufox（正式发布请勿使用该参数）。
+
+排查界面卡顿或掉帧时，先设置环境变量 `AIS2API_CLIENT_RENDER_OVERLAY=1`，再启动桌面客户端。窗口角落会显示实际帧率，以及布局和渲染耗时图。

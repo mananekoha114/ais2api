@@ -13,6 +13,7 @@ using Avalonia.Controls.Chrome;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Avalonia.Rendering;
 
 namespace Ais2Api.Client.UI.Views;
 
@@ -33,6 +34,9 @@ public partial class MainWindow : Window
 
     /// <summary>Room for the macOS traffic lights at the left of the title bar.</summary>
     public const double TrafficLightsWidth = 72;
+
+    /// <summary>Set to <c>1</c> to draw Avalonia's frame rate and layout/render time overlays.</summary>
+    public const string RenderOverlayVariable = "AIS2API_CLIENT_RENDER_OVERLAY";
 
     private readonly IThemeService? _theme;
     private readonly IClientSettingsService? _settings;
@@ -68,6 +72,13 @@ public partial class MainWindow : Window
 
         UpdateTitleBarInset();
         ApplyBackdrop();
+
+        // For checking smoothness on a real display: the frame rate and the layout and render time graphs.
+        if (Environment.GetEnvironmentVariable(RenderOverlayVariable) == "1")
+        {
+            RendererDiagnostics.DebugOverlays =
+                RendererDebugOverlays.Fps | RendererDebugOverlays.LayoutTimeGraph | RendererDebugOverlays.RenderTimeGraph;
+        }
     }
 
     public MainWindow(MainShellViewModel shell)

@@ -542,15 +542,11 @@
         <Grid ColumnDefinitions="Auto,*">
           <Border Name="PaneSpacer" Width="{Binding PaneReservedWidth}" />
           <Border Name="ContentLayer" Grid.Column="1">
-            <TransitioningContentControl Name="PageHost"
-                                         Classes="page-host"
-                                         Classes.compact="{Binding IsCompactMode}"
-                                         Classes.minimal="{Binding IsMinimalMode}"
-                                         Content="{Binding CurrentPage}">
-              <TransitioningContentControl.PageTransition>
-                <c:EntrancePageTransition />
-              </TransitioningContentControl.PageTransition>
-            </TransitioningContentControl>
+            <c:PageHost Name="PageHost"
+                        Classes="page-host"
+                        Classes.compact="{Binding IsCompactMode}"
+                        Classes.minimal="{Binding IsMinimalMode}"
+                        Content="{Binding CurrentPage}" />
           </Border>
         </Grid>
 

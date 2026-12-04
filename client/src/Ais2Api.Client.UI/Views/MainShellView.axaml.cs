@@ -255,7 +255,8 @@ public partial class MainShellView : UserControl
             return true;
         }
 
-        TextBox? searchBox = PageHost
+        // Kept pages stay in the tree while hidden; only the current one is searched.
+        TextBox? searchBox = PageHost.CurrentView?
             .GetVisualDescendants()
             .OfType<TextBox>()
             .FirstOrDefault(static box =>
