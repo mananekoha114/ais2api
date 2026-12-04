@@ -34,7 +34,7 @@ public sealed record IntegrationSnippetViewModel(string Title, string EndpointPa
 /// Module 5: Managed and config API key administration, copyable OpenAI / Anthropic / Gemini /
 /// Responses integration snippets, and one-click local hot-restart when <c>restart_required</c>.
 /// </summary>
-public sealed partial class KeysViewModel : ModuleViewModelBase
+public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
 {
     /// <summary>Model of the examples until the catalog offers others.</summary>
     public const string DefaultSampleModel = "gemini-3.1-flash-lite";

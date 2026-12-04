@@ -83,7 +83,7 @@ public sealed class LogRingBuffer<T>
 /// Pausing keeps the stream's last cursor, so resuming continues after the last received line; a
 /// different source starts over.
 /// </summary>
-public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposable
+public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, IAsyncDisposable
 {
     public const int MaxRingLines = 20_000;
     public const string JournalSourceId = "journal";
@@ -207,6 +207,8 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IAsyncDisposabl
     }
 
     public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshSourcesAsync();
+
+    public Task RefreshAsync() => RefreshSourcesAsync();
 
     public override Task DeactivateAsync() => StopTailAsync();
 

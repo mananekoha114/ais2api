@@ -42,7 +42,8 @@
 
         <c:SettingsCard Icon="database" Header="{x:Static l:Tr.CatalogHeader}" Description="{Binding CatalogSourceText}" />
 
-        <TextBox Width="320"
+        <TextBox Name="PageSearchBox"
+                 Width="320"
                  HorizontalAlignment="Left"
                  Text="{Binding SearchQuery}"
                  PlaceholderText="{x:Static l:Tr.SearchModelsPlaceholder}"

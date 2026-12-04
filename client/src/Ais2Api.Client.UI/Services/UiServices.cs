@@ -78,6 +78,12 @@ public interface IUiDispatcher
     void Post(Action action);
 }
 
+/// <summary>A module view model that supports an explicit user-triggered refresh (e.g. F5 / Ctrl+R).</summary>
+public interface IRefreshable
+{
+    Task RefreshAsync();
+}
+
 /// <summary>
 /// In-app notifications shown as a stack of InfoBars. Several can be open at once; the shell
 /// mirrors <see cref="Active"/> whenever <see cref="Changed"/> fires, which may be on any thread.

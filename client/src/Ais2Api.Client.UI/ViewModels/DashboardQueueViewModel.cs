@@ -82,7 +82,7 @@ public sealed record AccountHealthItemViewModel(
 /// and the waiting queue (<c>request.live</c>, <c>queue.*</c>), account routing, quick actions,
 /// account health and, for a local gateway, the first-run setup.
 /// </summary>
-public sealed partial class DashboardQueueViewModel : ModuleViewModelBase
+public sealed partial class DashboardQueueViewModel : ModuleViewModelBase, IRefreshable
 {
     /// <summary>Samples kept for the tok/s sparkline, about ten seconds of live events.</summary>
     public const int SparklineCapacity = 40;

@@ -34,7 +34,7 @@ public sealed record ModelAliasRowViewModel(string Alias, string Target);
 /// Module 4: Model catalog, alias mappings, stripped ID copy, and zero-polling
 /// real-time model discovery via <c>operation.progress</c> push events.
 /// </summary>
-public sealed partial class ModelsViewModel : ModuleViewModelBase
+public sealed partial class ModelsViewModel : ModuleViewModelBase, IRefreshable
 {
     private readonly List<ModelRowViewModel> _allModels = [];
     private ModelCatalogDto? _catalog;

@@ -57,7 +57,7 @@ public sealed record MplSourceOfferNotice(
 /// Module 10: client preferences (theme, accent, Mica, language, tray, auto-start), the client's data
 /// (state folder and credential vault), the version, MPL-2.0 source code offers and open source notices.
 /// </summary>
-public sealed partial class SettingsViewModel : ModuleViewModelBase
+public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshable
 {
     private readonly bool _initialized;
 
@@ -447,6 +447,8 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase
             _showingAutoStart = false;
         }
     }
+
+    public Task RefreshAsync() => ActivateAsync();
 
     public override async Task ActivateAsync(CancellationToken cancellationToken = default)
     {

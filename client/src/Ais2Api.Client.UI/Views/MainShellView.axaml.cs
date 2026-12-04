@@ -237,6 +237,103 @@ public partial class MainShellView : UserControl
         }
     }
 
+    /// <summary>
+    /// Focuses the command palette search input if open, otherwise the current page's visible
+    /// <c>PageSearchBox</c> <see cref="TextBox"/>, selecting any existing text.
+    /// </summary>
+    public bool TryFocusPageSearch()
+    {
+        if (_viewModel is null || _viewModel.IsModalOpen)
+        {
+            return false;
+        }
+
+        if (_viewModel.IsCommandPaletteOpen)
+        {
+            CommandPaletteInput.Focus(NavigationMethod.Tab);
+            CommandPaletteInput.SelectAll();
+            return true;
+        }
+
+        TextBox? searchBox = PageHost
+            .GetVisualDescendants()
+            .OfType<TextBox>()
+            .FirstOrDefault(static box =>
+                string.Equals(box.Name, "PageSearchBox", StringComparison.Ordinal) &&
+                box.IsEffectivelyVisible &&
+                box.IsEffectivelyEnabled);
+        if (searchBox is null)
+        {
+            return false;
+        }
+
+        searchBox.Focus(NavigationMethod.Tab);
+        searchBox.SelectAll();
+        return true;
+    }
+
+    public bool HasOpenGatewayFlyout() =>
+        (GatewayCard.Flyout?.IsOpen ?? false) ||
+        (GatewaySwitcher.Flyout?.IsOpen ?? false);
+
+    /// <summary>Whether <see cref="TryHandleEscape"/> currently has an overlay or sub page to dismiss.</summary>
+    public bool CanHandleEscape() =>
+        _viewModel is not null &&
+        (_viewModel.IsCommandPaletteOpen ||
+         _viewModel.IsModalOpen ||
+         HasOpenGatewayFlyout() ||
+         _viewModel.IsPaneOverlayOpen ||
+         _viewModel.CanGoBack);
+
+    /// <summary>
+    /// Dismisses the top-most shell overlay (command palette, modal dialog, open gateway flyout,
+    /// compact pane overlay) or navigates back out of a sub page.
+    /// </summary>
+    public bool TryHandleEscape()
+    {
+        if (_viewModel is null)
+        {
+            return false;
+        }
+
+        if (_viewModel.IsCommandPaletteOpen)
+        {
+            _viewModel.CloseCommandPalette();
+            return true;
+        }
+
+        if (_viewModel.IsModalOpen)
+        {
+            _viewModel.EscapeModal();
+            return true;
+        }
+
+        if (GatewayCard.Flyout is { IsOpen: true } cardFlyout)
+        {
+            cardFlyout.Hide();
+            return true;
+        }
+
+        if (GatewaySwitcher.Flyout is { IsOpen: true } switcherFlyout)
+        {
+            switcherFlyout.Hide();
+            return true;
+        }
+
+        return _viewModel.HandleEscape();
+    }
+
+    public bool CanGoBackWithoutOverlays() =>
+        _viewModel is not null &&
+        !_viewModel.IsCommandPaletteOpen &&
+        !_viewModel.IsModalOpen &&
+        !HasOpenGatewayFlyout() &&
+        !_viewModel.IsPaneOverlayOpen &&
+        _viewModel.CanGoBack;
+
+    public bool TryGoBackWithoutOverlays() =>
+        CanGoBackWithoutOverlays() && _viewModel!.TryGoBack();
+
     /// <summary>Moves focus into an opened dialog and gives it back to the page afterwards.</summary>
     private void UpdateDialogFocus()
     {
@@ -281,7 +378,7 @@ public partial class MainShellView : UserControl
 
     private void OnBackRequested(object? sender, RoutedEventArgs e)
     {
-        if (_viewModel?.TryGoBack() == true)
+        if (TryGoBackWithoutOverlays())
         {
             e.Handled = true;
         }

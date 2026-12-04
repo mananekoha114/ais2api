@@ -208,7 +208,8 @@
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
-      <TextBox Text="{Binding KeywordFilter}"
+      <TextBox Name="PageSearchBox"
+               Text="{Binding KeywordFilter}"
                PlaceholderText="{x:Static l:Tr.KeywordFilterPlaceholder}"
                AutomationProperties.Name="{x:Static l:Tr.KeywordFilterPlaceholder}">
         <TextBox.InnerLeftContent>

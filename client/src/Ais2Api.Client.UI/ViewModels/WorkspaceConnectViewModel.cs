@@ -106,7 +106,7 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
 /// Windows, Linux and Android; remote WSS everywhere) with its connection state and last error.
 /// New gateways are added in the "add gateway" dialog (<see cref="AddGatewayViewModel"/>).
 /// </summary>
-public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
+public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRefreshable
 {
     /// <summary>Id of the local gateway's profile; there is one per client.</summary>
     public const string LocalProfileId = "local-ipc";
@@ -146,6 +146,12 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase
     public event Action<AcpSessionClient>? ConnectedAndReady;
 
     /// <summary>Brings the cards up to date with the workspace: updates them in place, adds new profiles and drops removed ones.</summary>
+    public Task RefreshAsync()
+    {
+        RefreshProfiles();
+        return Task.CompletedTask;
+    }
+
     public void RefreshProfiles()
     {
         string? activeId = Context.Workspace.ActiveGatewayId;

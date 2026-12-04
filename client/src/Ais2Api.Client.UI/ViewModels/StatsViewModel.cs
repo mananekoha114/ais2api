@@ -107,7 +107,7 @@ internal sealed record UsageTrendState(IReadOnlyList<UsageSlot> Slots, TrendUnit
 /// day, the token share of the top groups, cursor-paginated request history with a details dialog,
 /// pricing and quota refresh, and a UTF-8 BOM CSV export of the share table with raw numbers.
 /// </summary>
-public sealed partial class StatsViewModel : ModuleViewModelBase
+public sealed partial class StatsViewModel : ModuleViewModelBase, IRefreshable
 {
     /// <summary>Order of the range picker.</summary>
     private static readonly UsageRange[] RangeOrder =

@@ -447,6 +447,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             IsCommandPaletteOpen = false;
         }
 
+        OnPropertyChanged(nameof(CanGoBack));
         OnPropertyChanged(nameof(CanRefreshCurrentPage));
     }
 
@@ -469,32 +470,97 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     private void OnCurrentPagePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(ModuleViewModelBase.CanGoBack))
+        if (e.PropertyName is nameof(ModuleViewModelBase.CanGoBack) or nameof(ChangePasswordViewModel.IsForced))
         {
             OnPropertyChanged(nameof(CanGoBack));
         }
     }
 
-    /// <summary>Whether the current page shows a sub page; drives the title bar back button.</summary>
-    public bool CanGoBack => CurrentPage.CanGoBack;
+    /// <summary>Whether the current page shows a sub page or voluntary password change; drives the title bar back button.</summary>
+    public bool CanGoBack =>
+        CurrentPage.CanGoBack ||
+        (ReferenceEquals(CurrentPage, ChangePassword) && !IsPasswordChangeLocked && !ChangePassword.IsForced);
 
     /// <summary>Title bar back button: leaves the page's sub page.</summary>
     [RelayCommand]
     private void GoBack() => TryGoBack();
 
     /// <summary>
-    /// Android back key and mouse back button: leaves the page's sub page. Returns whether anything
-    /// was handled, so the platform can fall back to its default.
+    /// Android back key, mouse back button, Alt+Left and Escape: leaves the current sub page or
+    /// voluntary password change page. Returns whether anything was handled, so the platform can fall
+    /// back to its default.
     /// </summary>
     public bool TryGoBack()
     {
-        if (IsModalOpen || !CurrentPage.CanGoBack)
+        if (IsModalOpen || IsCommandPaletteOpen || IsPaneOverlayOpen)
         {
             return false;
         }
 
-        CurrentPage.GoBack();
-        return true;
+        if (CurrentPage.CanGoBack)
+        {
+            CurrentPage.GoBack();
+            return true;
+        }
+
+        if (ReferenceEquals(CurrentPage, ChangePassword) && !IsPasswordChangeLocked && !ChangePassword.IsForced)
+        {
+            _ = NavigateToAsync(NavigationModule.Config);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Handles Escape in priority order: command palette, modal dialog, compact pane overlay, then back navigation.
+    /// </summary>
+    public bool HandleEscape()
+    {
+        if (IsCommandPaletteOpen)
+        {
+            CloseCommandPalette();
+            return true;
+        }
+
+        if (IsModalOpen)
+        {
+            EscapeModal();
+            return true;
+        }
+
+        if (IsPaneOverlayOpen)
+        {
+            ClosePaneOverlay();
+            return true;
+        }
+
+        return TryGoBack();
+    }
+
+    /// <summary>Navigates to the 1-based navigation item (<c>Ctrl+1..9</c> / <c>⌘1..9</c>).</summary>
+    [RelayCommand]
+    public Task NavigateByShortcutIndexAsync(int index)
+    {
+        if (IsModalOpen || IsPasswordChangeLocked || index < 1 || index > 9 || index > NavigationItems.Count)
+        {
+            return Task.CompletedTask;
+        }
+
+        IsCommandPaletteOpen = false;
+        return NavigateToAsync(NavigationItems[index - 1].Module);
+    }
+
+    /// <summary>Navigates to settings via shortcut (<c>Ctrl+,</c> / <c>⌘,</c>).</summary>
+    public Task NavigateToSettingsByShortcutAsync()
+    {
+        if (IsModalOpen || IsPasswordChangeLocked)
+        {
+            return Task.CompletedTask;
+        }
+
+        IsCommandPaletteOpen = false;
+        return NavigateToAsync(NavigationModule.Settings);
     }
 
     [RelayCommand]
@@ -1307,7 +1373,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     public bool CanRefreshCurrentPage =>
         !IsModalOpen &&
         !IsPasswordChangeLocked &&
-        CurrentPage is not ChangePasswordViewModel and not MoreViewModel;
+        CurrentPage is IRefreshable or AccountsViewModel;
 
     [RelayCommand]
     public async Task RefreshCurrentPageAsync()
@@ -1317,7 +1383,13 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             return;
         }
 
-        await Task.WhenAll(RefreshHealthAsync(), CurrentPage.ActivateAsync()).ConfigureAwait(false);
+        Task pageRefresh = CurrentPage switch
+        {
+            IRefreshable refreshable => refreshable.RefreshAsync(),
+            AccountsViewModel accounts => accounts.RefreshAsync(),
+            _ => Task.CompletedTask,
+        };
+        await Task.WhenAll(RefreshHealthAsync(), pageRefresh).ConfigureAwait(false);
     }
 
     [RelayCommand]

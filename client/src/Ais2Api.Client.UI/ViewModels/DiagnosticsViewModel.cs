@@ -46,7 +46,7 @@ public sealed record RuntimeEngineViewModel(
 /// <c>browser.recycle</c>, the dual-backend event counters (Total / 7d / Today), the redacted
 /// diagnostics export, and local runtime maintenance (doctor, Camoufox setup and its log).
 /// </summary>
-public sealed partial class DiagnosticsViewModel : ModuleViewModelBase
+public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefreshable
 {
     public const string SpiderMonkeyEngineId = "spidermonkey";
     public const string CamoufoxEngineId = "camoufox";

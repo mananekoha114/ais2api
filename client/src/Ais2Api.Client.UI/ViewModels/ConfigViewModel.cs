@@ -56,7 +56,7 @@ public sealed class ConfigFieldErrors : INotifyPropertyChanged
 /// <c>admin_http_enabled</c>, the config folder and the local hot restart. Saving still sends the whole
 /// configuration.
 /// </summary>
-public sealed partial class ConfigViewModel : ModuleViewModelBase
+public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
 {
     // Changes of these properties revalidate the draft once a configuration is loaded.
     private static readonly HashSet<string> DraftProperties = new(StringComparer.Ordinal)

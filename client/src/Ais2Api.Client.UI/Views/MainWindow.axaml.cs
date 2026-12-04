@@ -10,6 +10,7 @@ using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Chrome;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Platform;
 
@@ -35,6 +36,7 @@ public partial class MainWindow : Window
 
     private readonly IThemeService? _theme;
     private readonly IClientSettingsService? _settings;
+    private readonly KeyModifiers _commandModifiers;
     private IDisposable? _solidBackground;
     private IDisposable? _solidShellBackground;
     private WindowPlacement? _normalBounds;
@@ -43,6 +45,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _commandModifiers = ShellHotkeys.Attach(this, () => DataContext as MainShellViewModel, () => Host.Shell);
         Host.ShellRebuilt += (_, _) => UpdateBackground();
 
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
@@ -81,6 +84,7 @@ public partial class MainWindow : Window
     {
         ArgumentNullException.ThrowIfNull(shell);
         DataContext = shell;
+        shell.SetCommandModifiers(_commandModifiers);
         _theme = shell.Context.Theme;
         _settings = shell.Context.Settings;
         _theme.Changed += OnThemeChanged;
@@ -91,6 +95,15 @@ public partial class MainWindow : Window
     }
 
     public MainShellView ShellView => Host.Shell;
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (DataContext is MainShellViewModel shell)
+        {
+            shell.SetCommandModifiers(_commandModifiers);
+        }
+    }
 
     protected override void OnOpened(EventArgs e)
     {
