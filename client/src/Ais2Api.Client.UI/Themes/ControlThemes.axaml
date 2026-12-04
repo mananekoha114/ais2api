@@ -948,4 +948,63 @@
       <Setter Property="Foreground" Value="{DynamicResource Ais.TextDisabledBrush}" />
     </Style>
   </ControlTheme>
+
+  <!--
+    ScrollViewer: Fluent2's DefaultScrollViewerTheme from Avalonia 12.2.0 (MIT License, Copyright (c)
+    AvaloniaUI OÜ), with SmoothScrollContentPresenter in place of ScrollContentPresenter so that mouse
+    wheel notches glide. Keyed by type, it applies to every scroll viewer, including those inside the
+    ListBox, TextBox and ComboBox templates. Keep it in step with Fluent2's ScrollViewer.axaml when
+    upgrading Avalonia; the scroll bar margin is written out (Fluent2's ScrollViewerScrollBarMargin).
+  -->
+  <ControlTheme x:Key="{x:Type ScrollViewer}" TargetType="ScrollViewer">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid ColumnDefinitions="*,Auto" RowDefinitions="*,Auto">
+          <c:SmoothScrollContentPresenter Name="PART_ContentPresenter"
+                                          Grid.Row="0"
+                                          Grid.Column="0"
+                                          Background="{TemplateBinding Background}"
+                                          HorizontalSnapPointsType="{TemplateBinding HorizontalSnapPointsType}"
+                                          VerticalSnapPointsType="{TemplateBinding VerticalSnapPointsType}"
+                                          HorizontalSnapPointsAlignment="{TemplateBinding HorizontalSnapPointsAlignment}"
+                                          VerticalSnapPointsAlignment="{TemplateBinding VerticalSnapPointsAlignment}"
+                                          Padding="{TemplateBinding Padding}"
+                                          ScrollViewer.IsScrollInertiaEnabled="{TemplateBinding IsScrollInertiaEnabled}">
+            <c:SmoothScrollContentPresenter.GestureRecognizers>
+              <ScrollGestureRecognizer CanHorizontallyScroll="{Binding CanHorizontallyScroll, ElementName=PART_ContentPresenter}"
+                                       CanVerticallyScroll="{Binding CanVerticallyScroll, ElementName=PART_ContentPresenter}"
+                                       IsScrollInertiaEnabled="{Binding (ScrollViewer.IsScrollInertiaEnabled), ElementName=PART_ContentPresenter}" />
+            </c:SmoothScrollContentPresenter.GestureRecognizers>
+          </c:SmoothScrollContentPresenter>
+          <ScrollBar Name="PART_HorizontalScrollBar"
+                     Margin="1"
+                     Grid.Row="1"
+                     Orientation="Horizontal" />
+          <ScrollBar Name="PART_VerticalScrollBar"
+                     Margin="1"
+                     Grid.Column="1"
+                     Orientation="Vertical" />
+          <Panel x:Name="PART_ScrollBarsSeparator"
+                 Grid.Row="1"
+                 Grid.Column="1"
+                 Background="{DynamicResource ScrollViewerScrollBarsSeparatorBackground}"
+                 Opacity="0">
+            <Panel.Transitions>
+              <Transitions>
+                <DoubleTransition Property="Opacity" Duration="{DynamicResource ControlFasterAnimationDuration}" Delay="0:0:0.1" />
+              </Transitions>
+            </Panel.Transitions>
+          </Panel>
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^[IsExpanded=true] /template/ Panel#PART_ScrollBarsSeparator">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="^[AllowAutoHide=True] /template/ ScrollContentPresenter#PART_ContentPresenter">
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+      <Setter Property="Grid.RowSpan" Value="2" />
+    </Style>
+  </ControlTheme>
 </ResourceDictionary>
