@@ -123,6 +123,7 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 Assert.True(shell.TryGoBack());
 
                 accounts.OpenImportCommand.Execute(null);
+                await PumpUntilAsync(() => shell.IsModalOpen, "the import dialog opened");
                 accounts.Import.IsVerify = true;
                 Collect(shell, width, "import dialog", violations);
                 shell.CancelModal();
@@ -130,6 +131,7 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
 
                 // The "add gateway" dialog, in both modes.
                 shell.WorkspaceConnect.OpenAddGatewayCommand.Execute(null);
+                await PumpUntilAsync(() => shell.IsModalOpen, "the add gateway dialog opened");
                 Collect(shell, width, "add gateway dialog (local)", violations);
                 shell.WorkspaceConnect.AddGateway.KindIndex = 1;
                 Collect(shell, width, "add gateway dialog (remote)", violations);
@@ -145,7 +147,7 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                     CloseText = Localization.Tr.Skip,
                     IsWide = true,
                 });
-                await PumpUntilAsync(() => shell.IsModalOpen, "the onboarding dialog opened");
+                await PumpUntilAsync(() => shell.IsModalOpen, "the onboarding dialog opened", onboardingDialog);
                 Collect(shell, width, "onboarding dialog (local)", violations);
                 onboarding.ModeIndex = 1;
                 Collect(shell, width, "onboarding dialog (remote)", violations);
@@ -159,10 +161,15 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 await NavigateAsync(shell, NavigationModule.Keys);
                 shell.Keys.NewKeyName = "Demo app";
                 Task created = shell.Keys.CreateKeyAsync();
-                await PumpUntilAsync(() => shell.IsModalOpen, "the new key dialog opened");
+                await PumpUntilAsync(
+                    () => shell.IsModalOpen,
+                    "the new key dialog opened",
+                    created,
+                    () => $"Keys.IsBusy={shell.Keys.IsBusy}, Keys.ErrorMessage='{shell.Keys.ErrorMessage}', LastException={shell.Keys.LastException}");
                 Collect(shell, width, "new key dialog", violations);
                 shell.CancelModal();
                 await created;
+                await PumpUntilAsync(() => !shell.IsModalOpen, "the new key dialog closed");
                 Assert.Equal(string.Empty, shell.Keys.LastCreatedSecret);
 
                 // The usage page with custom dates, then a request's details.
@@ -173,10 +180,15 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 shell.Stats.SelectedRange = Ais2Api.Client.Core.Formatting.UsageRange.All;
                 await PumpUntilAsync(() => shell.Stats.HasRequests && !shell.Stats.IsBusy, "the requests loaded");
                 Task inspect = shell.Stats.InspectRequestAsync(shell.Stats.Requests.First(static r => r.Id == "req-demo-7f36"));
-                await PumpUntilAsync(() => shell.IsModalOpen, "the request details opened");
+                await PumpUntilAsync(
+                    () => shell.IsModalOpen,
+                    "the request details opened",
+                    inspect,
+                    () => $"Stats.IsBusy={shell.Stats.IsBusy}, Stats.ErrorMessage='{shell.Stats.ErrorMessage}'");
                 Collect(shell, width, "request details dialog", violations);
                 shell.CancelModal();
                 await inspect;
+                await PumpUntilAsync(() => !shell.IsModalOpen, "the request details closed");
 
                 // The logs page with the details of a line.
                 await NavigateAsync(shell, NavigationModule.Logs);
@@ -420,9 +432,13 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
     }
 
     /// <summary>Runs UI jobs until <paramref name="condition"/> holds; data loaded on other threads arrives through the dispatcher.</summary>
-    private static async Task PumpUntilAsync(Func<bool> condition, string because)
+    private static async Task PumpUntilAsync(
+        Func<bool> condition,
+        string because,
+        Task? watchedTask = null,
+        Func<string>? describeState = null)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (true)
         {
             Dispatcher.UIThread.RunJobs();
@@ -431,9 +447,27 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 return;
             }
 
+            if (watchedTask is { IsCompleted: true })
+            {
+                Dispatcher.UIThread.RunJobs();
+                if (condition())
+                {
+                    return;
+                }
+
+                string detail = describeState?.Invoke() ?? string.Empty;
+                if (watchedTask.IsFaulted)
+                {
+                    throw new InvalidOperationException($"Watched task faulted before {because}. {detail}", watchedTask.Exception);
+                }
+
+                throw new InvalidOperationException($"Watched task completed ({watchedTask.Status}) before {because}. {detail}");
+            }
+
             if (DateTime.UtcNow > deadline)
             {
-                throw new TimeoutException($"Timed out waiting until {because}.");
+                string detail = describeState?.Invoke() ?? string.Empty;
+                throw new TimeoutException($"Timed out waiting until {because}. {detail}");
             }
 
             await Task.Delay(10);

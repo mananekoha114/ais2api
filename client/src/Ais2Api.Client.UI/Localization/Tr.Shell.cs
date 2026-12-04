@@ -77,6 +77,7 @@ public static partial class Tr
 
     // Command palette
     public static string SearchOrRunCommand => T("搜索页面或运行命令...", "Search pages or run commands...");
+    public static string CommandPaletteTitle => T("命令面板", "Command palette");
     public static string CommandPaletteTooltip => T("打开命令面板", "Open command palette");
     public static string CommandPalettePlaceholder => T("输入命令、页面或关键词（支持中英文）...", "Type a command, page, or keyword...");
     public static string CommandPaletteEmptyTitle => T("没有匹配的命令", "No matching commands");

@@ -1108,11 +1108,14 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     private string _modalPrimaryText = Tr.Ok;
     private bool _modalCancelVisible;
+    private long _modalVersion;
 
     public async Task<DialogResult> ShowDialogAsync(DialogRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         await _modalGate.WaitAsync().ConfigureAwait(false);
+        long version = Interlocked.Increment(ref _modalVersion);
+        IDialogContent? content = request.Content;
         try
         {
             var tcs = new TaskCompletionSource<ModalCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1120,6 +1123,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
             _context.Dispatcher.Post(() =>
             {
+                if (Volatile.Read(ref _modalVersion) != version)
+                {
+                    return;
+                }
+
                 ModalTitle = request.Title;
                 ModalMessage = request.Message;
                 IsModalPromptVisible = request.Prompt is not null;
@@ -1136,10 +1144,10 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                 HasModalMessage = request.Message.Length > 0;
                 IsModalWide = request.IsWide;
                 _modalPrimaryText = request.PrimaryText;
-                ModalContent = request.Content;
-                if (request.Content is not null)
+                ModalContent = content;
+                if (content is not null)
                 {
-                    request.Content.PropertyChanged += OnModalContentPropertyChanged;
+                    content.PropertyChanged += OnModalContentPropertyChanged;
                 }
 
                 UpdateModalContentState();
@@ -1152,20 +1160,26 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         finally
         {
             _activeModalTcs = null;
+            // Release before posting UI cleanup so any caller observing IsModalOpen == false can immediately open the next modal without racing _modalGate.
+            _modalGate.Release();
             _context.Dispatcher.Post(() =>
             {
+                if (content is not null)
+                {
+                    content.PropertyChanged -= OnModalContentPropertyChanged;
+                }
+
+                if (Volatile.Read(ref _modalVersion) != version)
+                {
+                    return;
+                }
+
                 IsModalOpen = false;
                 ModalPromptText = string.Empty;
                 _modalCancelVisible = false;
-                if (ModalContent is not null)
-                {
-                    ModalContent.PropertyChanged -= OnModalContentPropertyChanged;
-                    ModalContent = null;
-                }
-
+                ModalContent = null;
                 UpdateModalContentState();
             });
-            _modalGate.Release();
         }
     }
 

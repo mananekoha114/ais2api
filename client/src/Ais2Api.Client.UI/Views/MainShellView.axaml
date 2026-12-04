@@ -707,6 +707,7 @@
               <TextBox Name="CommandPaletteInput"
                        Grid.Column="1"
                        PlaceholderText="{x:Static l:Tr.CommandPalettePlaceholder}"
+                       AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
                        Text="{Binding CommandPalette.Query, Mode=TwoWay}" />
               <Button Grid.Column="2"
                       Classes="subtle icon"
@@ -724,12 +725,14 @@
                      MaxHeight="360"
                      ItemsSource="{Binding CommandPalette.FilteredItems}"
                      SelectedItem="{Binding CommandPalette.SelectedItem, Mode=TwoWay}"
+                     AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
                      IsVisible="{Binding CommandPalette.HasResults}">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:PaletteCommandItemViewModel">
                   <Button Classes="subtle palette-row"
                           Classes.selected="{Binding IsSelected}"
                           IsEnabled="{Binding IsAvailable}"
+                          AutomationProperties.Name="{Binding Title}"
                           Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).ExecutePaletteItemCommand}"
                           CommandParameter="{Binding}">
                     <Panel>
@@ -790,7 +793,9 @@
                   Background="{DynamicResource Ais.DialogFooterBrush}"
                   BorderBrush="{DynamicResource Ais.DividerBrush}"
                   BorderThickness="0,1,0,0">
-            <TextBlock Classes="caption tertiary" Text="{x:Static l:Tr.CommandPaletteFooterHint}" />
+            <TextBlock Classes="caption tertiary"
+                       TextWrapping="Wrap"
+                       Text="{x:Static l:Tr.CommandPaletteFooterHint}" />
           </Border>
         </Grid>
       </Border>
@@ -811,6 +816,7 @@
               <TextBox Name="DialogPrompt"
                        IsVisible="{Binding IsModalPromptVisible}"
                        PlaceholderText="{Binding ModalPromptPlaceholder}"
+                       AutomationProperties.Name="{Binding ModalTitle}"
                        Text="{Binding ModalPromptText}"
                        PasswordChar="{Binding ModalPasswordChar}" />
             </StackPanel>

@@ -719,6 +719,91 @@ public sealed class ShellTests
         }
     }
 
+    [Fact]
+    public async Task BackToBackModals_StaleCleanupDoesNotClobberSecondDialog()
+    {
+        var dispatcher = new QueuedUiDispatcher();
+        (UiAppContext context, _, _, _, _, _) = TestContextFactory.Create(
+            NoTransport,
+            dialogs: new AvaloniaDialogService(),
+            dispatcher: dispatcher);
+        var shell = new MainShellViewModel(context);
+        var firstContent = new FakeDialogForm { Ready = true };
+        var secondContent = new FakeDialogForm { Ready = true };
+
+        Task<DialogResult> first = context.Dialogs.ShowAsync(new DialogRequest("First", string.Empty)
+        {
+            Content = firstContent,
+            PrimaryText = "OK",
+            CloseText = "Cancel",
+        });
+        dispatcher.Drain();
+        Assert.True(shell.IsModalOpen);
+        Assert.Equal("First", shell.ModalTitle);
+        Assert.True(firstContent.HasListeners);
+
+        // Close the first modal and await its task; its queued UI cleanup has not drained yet,
+        // while _modalGate is already released so the second modal can acquire immediately.
+        shell.CancelModal();
+        await first;
+
+        Task<DialogResult> second = context.Dialogs.ShowAsync(new DialogRequest("Second", string.Empty)
+        {
+            Content = secondContent,
+            PrimaryText = "OK",
+            CloseText = "Cancel",
+        });
+
+        // Draining runs the first modal's stale cleanup before/around the second modal's open callback;
+        // the second modal must stay open with its own title and content.
+        dispatcher.Drain();
+        Assert.True(shell.IsModalOpen);
+        Assert.Equal("Second", shell.ModalTitle);
+        Assert.Same(secondContent, shell.ModalContent);
+        Assert.False(firstContent.HasListeners);
+        Assert.True(secondContent.HasListeners);
+
+        shell.CancelModal();
+        await second;
+        dispatcher.Drain();
+        Assert.False(shell.IsModalOpen);
+        Assert.Null(shell.ModalContent);
+        Assert.False(secondContent.HasListeners);
+        await shell.DisposeAsync();
+    }
+
+    private sealed class QueuedUiDispatcher : IUiDispatcher
+    {
+        private readonly Queue<Action> _queue = new();
+
+        public void Post(Action action)
+        {
+            lock (_queue)
+            {
+                _queue.Enqueue(action);
+            }
+        }
+
+        public void Drain()
+        {
+            while (true)
+            {
+                Action next;
+                lock (_queue)
+                {
+                    if (_queue.Count == 0)
+                    {
+                        return;
+                    }
+
+                    next = _queue.Dequeue();
+                }
+
+                next();
+            }
+        }
+    }
+
     private static IAcpTransport NoTransport(GatewayProfile profile, string? secret) =>
         throw new InvalidOperationException("These tests never open a transport.");
 
