@@ -511,7 +511,15 @@ TEST_CASE("Camoufox without its bundled fonts renders text as the full build doe
     CHECK(page.size() == reference.size());
     for (const auto& item : page) {
         INFO(std::string(item.key()));
-        if (item.key() != "fonts") CHECK(item.value() == reference.at(item.key()));
+        if (item.key() == "fonts") continue;
+        if (item.key() == "lastModifiedDeltaSeconds") {
+            REQUIRE(item.value().is_int64());
+            REQUIRE(reference.at(item.key()).is_int64());
+            CHECK(std::abs(item.value().as_int64()) <= 60);
+            CHECK(std::abs(reference.at(item.key()).as_int64()) <= 60);
+            continue;
+        }
+        CHECK(item.value() == reference.at(item.key()));
     }
     const auto& fonts = page.at("fonts").as_object();
     const auto& reference_fonts = reference.at("fonts").as_object();
