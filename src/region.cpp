@@ -45,7 +45,105 @@ std::string android_property(const char *name) {
     return trimmed(output);
 }
 #endif
+bool syntax_valid_timezone(std::string_view value) {
+    if (value.empty() || value.size() > 64 || value.front() == '/' || value.back() == '/' ||
+        value.find("//") != std::string_view::npos || value.find("..") != std::string_view::npos)
+        return false;
+    if (!std::isalpha(static_cast<unsigned char>(value.front()))) return false;
+    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '/' || c == '_' || c == '-' || c == '+';
+    });
+}
+
+bool tzdb_available() {
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+    static const bool available = [] {
+        try {
+            return std::chrono::locate_zone("America/New_York") != nullptr &&
+                   std::chrono::locate_zone("Asia/Shanghai") != nullptr;
+        } catch (const std::exception &) {
+            return false;
+        }
+    }();
+    return available;
+#else
+    return false;
+#endif
+}
+
+bool zoneinfo_exists(std::string_view timezone) {
+    if (!syntax_valid_timezone(timezone)) return false;
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+    if (tzdb_available()) {
+        try {
+            return std::chrono::locate_zone(timezone) != nullptr;
+        } catch (const std::exception &) {
+            return false;
+        }
+    }
+#endif
+#if defined(__ANDROID__)
+    // Android NDK libc++ lacks chrono::tzdb, while Camoufox on Termux runs inside
+    // its Ubuntu proot container with tzdata installed.
+    return true;
+#elif !defined(_WIN32)
+    std::error_code ec;
+    if (const auto tzdir = environment("TZDIR"); !tzdir.empty()) {
+        if (fs::is_regular_file(fs::path(tzdir) / std::string(timezone), ec)) return true;
+    }
+    return fs::is_regular_file(fs::path("/usr/share/zoneinfo") / std::string(timezone), ec);
+#else
+    return false;
+#endif
+}
 } // namespace
+
+std::string region_detail::posix_offset_tz(std::chrono::seconds utc_offset) {
+    const auto seconds = utc_offset.count();
+    if (seconds <= -86400 || seconds >= 86400) return {};
+    if (seconds == 0) return "UTC0";
+    // POSIX TZ uses the opposite sign from ISO 8601 / UTC offsets (west is +, east is -).
+    const auto posix = -seconds;
+    const char sign = posix > 0 ? '+' : '-';
+    const auto magnitude = posix > 0 ? posix : -posix;
+    const auto hours = magnitude / 3600;
+    const auto minutes = (magnitude % 3600) / 60;
+    const auto rem_seconds = magnitude % 60;
+    char buffer[24];
+    if (rem_seconds != 0)
+        std::snprintf(buffer, sizeof buffer, "UTC%c%02lld:%02lld:%02lld", sign,
+                      static_cast<long long>(hours), static_cast<long long>(minutes), static_cast<long long>(rem_seconds));
+    else
+        std::snprintf(buffer, sizeof buffer, "UTC%c%02lld:%02lld", sign,
+                      static_cast<long long>(hours), static_cast<long long>(minutes));
+    return buffer;
+}
+
+std::optional<std::string> region_detail::browser_timezone_env(std::string_view timezone,
+                                                               std::chrono::system_clock::time_point at,
+                                                               bool fixed_offset_only) {
+    if (!syntax_valid_timezone(timezone)) return std::nullopt;
+    if (fixed_offset_only) {
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+        try {
+            const auto *zone = std::chrono::locate_zone(timezone);
+            if (!zone) return std::nullopt;
+            const auto offset = zone->get_info(std::chrono::floor<std::chrono::seconds>(at)).offset;
+            auto formatted = posix_offset_tz(offset);
+            if (formatted.empty()) return std::nullopt;
+            return formatted;
+        } catch (const std::exception &) {
+            return std::nullopt;
+        }
+#else
+        (void)at;
+        return std::nullopt;
+#endif
+    }
+    (void)at;
+    if (!zoneinfo_exists(timezone)) return std::nullopt;
+    return ":" + std::string(timezone);
+}
 
 std::string region_detail::normalize_locale(std::string_view value) {
     std::string text(value.substr(0, value.find_first_of(".@")));
@@ -80,13 +178,17 @@ std::string region_detail::zone_from_path(std::string_view path) {
 }
 
 bool valid_timezone(std::string_view value) {
-    if (value.empty() || value.size() > 64 || value.front() == '/' || value.back() == '/' ||
-        value.find("//") != std::string_view::npos || value.find("..") != std::string_view::npos)
-        return false;
-    if (!std::isalpha(static_cast<unsigned char>(value.front()))) return false;
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return std::isalnum(c) || c == '/' || c == '_' || c == '-' || c == '+';
-    });
+    if (!syntax_valid_timezone(value)) return false;
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+    if (tzdb_available()) {
+        try {
+            return std::chrono::locate_zone(value) != nullptr;
+        } catch (const std::exception &) {
+            return false;
+        }
+    }
+#endif
+    return true;
 }
 
 bool valid_locale(std::string_view value) {

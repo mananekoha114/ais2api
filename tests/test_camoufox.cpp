@@ -11,6 +11,9 @@
 #include "ais2api/store.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <set>
@@ -404,6 +407,10 @@ TEST_CASE("a generated identity is what the page reads", "[.camoufox-runtime]") 
     }
     CHECK(string_or(page, "language") == "zh-CN");
     CHECK(string_or(page, "timezone") == "Asia/Shanghai");
+    REQUIRE(page.at("lastModifiedDeltaSeconds").is_int64());
+    CHECK(std::abs(page.at("lastModifiedDeltaSeconds").as_int64()) <= 60);
+    CHECK(string_or(page, "xsltOffset") == "+08:00");
+    CHECK(page.at("timezoneOffsets") == json::array{-480, -480});
     CHECK_FALSE(page.at("voices").as_array().empty());
     const auto& identity = result.at("identity").as_object();
     CHECK(string_or(identity, "hostGpu") == "unchanged");
@@ -434,6 +441,34 @@ TEST_CASE("a generated identity is what the page reads", "[.camoufox-runtime]") 
     CHECK(again.at("expected") == result.at("expected"));
     CHECK(again.at("page").at("readback") == page.at("readback"));
     CHECK(store.firefox_identity(account.id) == stored);
+
+    // Switching to another IANA timezone aligns C/CRT local time
+    // (document.lastModified and XSLT date:date-time()) without disturbing
+    // SpiderMonkey's full IANA DST rules.
+    store.set_fingerprint_region(account.id, std::string("America/Los_Angeles"), std::nullopt);
+    const auto pacific = gateway.verify_identity(account.id);
+    INFO(json::serialize(pacific));
+    const auto& pacific_page = pacific.at("page").as_object();
+    CHECK(string_or(pacific_page, "timezone") == "America/Los_Angeles");
+    REQUIRE(pacific_page.at("lastModifiedDeltaSeconds").is_int64());
+    CHECK(std::abs(pacific_page.at("lastModifiedDeltaSeconds").as_int64()) <= 60);
+    const auto pacific_xslt = string_or(pacific_page, "xsltOffset");
+    CHECK((pacific_xslt == "-08:00" || pacific_xslt == "-07:00"));
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+    try {
+        const auto offset =
+            std::chrono::locate_zone("America/Los_Angeles")
+                ->get_info(std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()))
+                .offset.count();
+        char expected_offset[16];
+        const auto abs_off = offset < 0 ? -offset : offset;
+        std::snprintf(expected_offset, sizeof expected_offset, "%c%02lld:%02lld", offset < 0 ? '-' : '+',
+                      static_cast<long long>(abs_off / 3600), static_cast<long long>((abs_off % 3600) / 60));
+        CHECK(pacific_xslt == expected_offset);
+    } catch (const std::exception&) {
+    }
+#endif
+    CHECK(pacific_page.at("timezoneOffsets") == json::array{480, 420});
 }
 
 // Hidden by default: select it with the Camoufox setup installed
