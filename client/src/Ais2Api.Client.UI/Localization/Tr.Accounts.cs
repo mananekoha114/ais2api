@@ -268,4 +268,66 @@ public static partial class Tr
 
     public static string ImportedAccounts(long count) =>
         T($"已导入 {count.ToString(CultureInfo.InvariantCulture)} 个账号", $"Imported {Locale.Plural(count, "account")}");
+
+    // Batch selection and actions
+    public static string BatchActions => T("批量操作", "Batch actions");
+    public static string SelectAllVisible => T("全选当前列表", "Select all visible");
+    public static string ClearSelection => T("取消选择", "Clear selection");
+    public static string BatchEnable => T("启用", "Enable");
+    public static string BatchDisable => T("禁用", "Disable");
+    public static string BatchClearCooldowns => T("清冷却", "Clear cooldowns");
+    public static string BatchSetBackend => T("设置后端", "Set backend");
+    public static string BatchSyncToGateway => T("同步到网关", "Sync to gateway");
+    public static string BatchDeleteTitle => T("删除所选账号", "Delete selected accounts");
+    public static string BatchEnabling => T("正在启用账号", "Enabling accounts");
+    public static string BatchDisabling => T("正在禁用账号", "Disabling accounts");
+    public static string BatchClearingCooldowns => T("正在清除冷却", "Clearing cooldowns");
+    public static string BatchDeleting => T("正在删除账号", "Deleting accounts");
+    public static string BatchExportingVault => T("正在导出 .ais2vault", "Exporting .ais2vault");
+    public static string BatchOpEnable => T("批量启用", "Batch enable");
+    public static string BatchOpDisable => T("批量禁用", "Batch disable");
+    public static string BatchOpClearCooldowns => T("批量清除冷却", "Batch clear cooldowns");
+    public static string BatchOpSetBackend => T("批量设置后端", "Batch set backend");
+    public static string BatchOpDelete => T("批量删除", "Batch delete");
+
+    public static string BatchSelectedCount(int count) =>
+        T($"已选 {count.ToString(CultureInfo.InvariantCulture)} 个账号", $"{Locale.Plural(count, "account")} selected");
+
+    public static string BatchDeleteMessage(int count) =>
+        T($"将从数据库中永久删除所选的 {count.ToString(CultureInfo.InvariantCulture)} 个账号及其凭据。此操作无法撤销。",
+          $"Permanently delete the {Locale.Plural(count, "selected account")} and their credentials from the database? This can't be undone.");
+
+    public static string BatchSettingBackend(string backend) =>
+        T($"正在设置后端为 {backend}", $"Setting backend to {backend}");
+
+    public static string BatchSyncingToGateway(string gateway) =>
+        T($"正在同步到“{gateway}”", $"Syncing to {gateway}");
+
+    public static string BatchProgress(string action, int completed, int total) =>
+        T($"{action}（{completed.ToString(CultureInfo.InvariantCulture)}/{total.ToString(CultureInfo.InvariantCulture)}）…",
+          $"{action} ({completed.ToString(CultureInfo.InvariantCulture)}/{total.ToString(CultureInfo.InvariantCulture)})…");
+
+    public static string BatchEnabledTitle(int count) =>
+        T($"已启用 {count.ToString(CultureInfo.InvariantCulture)} 个账号", $"Enabled {Locale.Plural(count, "account")}");
+
+    public static string BatchDisabledTitle(int count) =>
+        T($"已禁用 {count.ToString(CultureInfo.InvariantCulture)} 个账号", $"Disabled {Locale.Plural(count, "account")}");
+
+    public static string BatchCooldownsClearedTitle(int count) =>
+        T($"已清除 {count.ToString(CultureInfo.InvariantCulture)} 个账号的冷却", $"Cleared cooldowns for {Locale.Plural(count, "account")}");
+
+    public static string BatchBackendUpdatedTitle(int count, string backend) =>
+        T($"已将 {count.ToString(CultureInfo.InvariantCulture)} 个账号的后端设为 {backend}",
+          $"Set backend to {backend} for {Locale.Plural(count, "account")}");
+
+    public static string BatchDeletedTitle(int count) =>
+        T($"已删除 {count.ToString(CultureInfo.InvariantCulture)} 个账号", $"Deleted {Locale.Plural(count, "account")}");
+
+    public static string BatchPartialFailureTitle(string operation, int succeeded, int failed) =>
+        T($"{operation}部分失败：成功 {succeeded.ToString(CultureInfo.InvariantCulture)} 个，失败 {failed.ToString(CultureInfo.InvariantCulture)} 个",
+          $"{operation} partially failed: {succeeded.ToString(CultureInfo.InvariantCulture)} succeeded, {failed.ToString(CultureInfo.InvariantCulture)} failed");
+
+    public static string BatchAllFailedTitle(string operation, int failed) =>
+        T($"{operation}失败：{failed.ToString(CultureInfo.InvariantCulture)} 个账号均未成功",
+          $"{operation} failed for all {Locale.Plural(failed, "account")}");
 }

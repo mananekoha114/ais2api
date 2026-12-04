@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Acp.Models;
+using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
@@ -188,6 +189,31 @@ public sealed class ViewRenderSmokeTests(HeadlessSessionFixture fixture)
             Assert.True(
                 sink.Events.Count == 0,
                 $"MainShellViewModel (command palette) logged at {width}px ({theme}):{Environment.NewLine}{string.Join(Environment.NewLine, sink.Events)}");
+
+            // Also verify AccountsView with the batch action bar, progress indicator, and failure summary visible.
+            shell.Accounts.IsBatchRunning = true;
+            shell.Accounts.BatchProgressCount = 1;
+            shell.Accounts.BatchProgressTotal = 2;
+            shell.Accounts.BatchProgressText = "Enabling accounts (1/2)";
+            shell.Accounts.BatchFailureSeverity = NotificationSeverity.Warning;
+            shell.Accounts.BatchFailureTitle = "Batch enable partially failed (1 succeeded, 1 failed)";
+            shell.Accounts.BatchFailureDetail = "Demo Two: transient error";
+            shell.Accounts.HasBatchFailureSummary = true;
+            Control batchAccountsView = locator.Build(shell.Accounts) ?? throw new InvalidOperationException("Locator returned null.");
+            batchAccountsView.DataContext = shell.Accounts;
+            var batchWindow = new Window { Width = width, Height = 800, Content = batchAccountsView };
+            batchWindow.Show();
+            batchWindow.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(
+                batchAccountsView.IsMeasureValid && batchAccountsView.IsArrangeValid,
+                $"AccountsViewModel (batch bar + failure summary) did not complete layout at {width}px ({theme}).");
+            batchWindow.Close();
+            shell.Accounts.IsBatchRunning = false;
+            shell.Accounts.DismissBatchFailureSummaryCommand.Execute(null);
+            Assert.True(
+                sink.Events.Count == 0,
+                $"AccountsViewModel (batch bar + failure summary) logged at {width}px ({theme}):{Environment.NewLine}{string.Join(Environment.NewLine, sink.Events)}");
 
             await shell.DisposeAsync();
             Logger.Sink = null;

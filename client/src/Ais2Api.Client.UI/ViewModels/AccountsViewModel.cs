@@ -96,6 +96,9 @@ public sealed record SegmentOption(string Label, string Icon);
 /// <summary>Another connected gateway that accounts can be synchronized to.</summary>
 public sealed record SyncTargetOption(string Id, string Name);
 
+/// <summary>One account that failed during a batch operation.</summary>
+public sealed record AccountBatchFailure(string AccountId, string DisplayName, string Error);
+
 /// <summary>The sub page the accounts page shows over its list.</summary>
 public enum AccountsSubPage
 {
@@ -241,6 +244,12 @@ public sealed partial class AccountRowViewModel : ObservableObject
 
     partial void OnIsSelectedForSyncChanged(bool value) => Owner.NotifySyncSelectionChanged();
 
+    /// <summary>Checked on the accounts list for batch operations.</summary>
+    [ObservableProperty]
+    private bool _isSelectedForBatch;
+
+    partial void OnIsSelectedForBatchChanged(bool value) => Owner.NotifyBatchSelectionChanged(this);
+
     private static string OrHost(string? value) => string.IsNullOrEmpty(value) ? Tr.FollowHost : value;
 }
 
@@ -250,7 +259,7 @@ public sealed partial class AccountRowViewModel : ObservableObject
 /// <c>.ais2vault</c> backup and sync to other connected gateways; Cookie import in direct or verified
 /// mode as a dialog (<see cref="AccountImportViewModel"/>).
 /// </summary>
-public sealed partial class AccountsViewModel : ModuleViewModelBase
+public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshable
 {
     private const int OperationTimeoutMinutes = 10;
 
@@ -258,6 +267,8 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     private FingerprintViewDto? _fingerprint;
     private QuotaStatusDto? _quotas;
     private bool _selectionGuard;
+    private bool _batchSelectionGuard;
+    private string? _lastBatchAnchorId;
     private int _fingerprintRequest;
     private long? _serverQuotaResetsAt;
 
@@ -478,6 +489,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     public ObservableCollection<SyncTargetOption> SyncTargets { get; } = [];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanBatchSyncToGateway), nameof(BatchSyncTooltip))]
     private bool _hasSyncTargets;
 
     [ObservableProperty]
@@ -508,6 +520,217 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
     }
 
     internal void NotifySyncSelectionChanged() => OnPropertyChanged(nameof(SyncSelectionText));
+
+    // ---- Batch multi-select, progress and failure summary ----
+
+    public int SelectedBatchCount => _allAccounts.Count(static row => row.IsSelectedForBatch);
+
+    public bool HasBatchSelection => SelectedBatchCount > 0;
+
+    public bool ShowBatchBar => HasBatchSelection || IsBatchRunning;
+
+    public string BatchSelectedText => Tr.BatchSelectedCount(SelectedBatchCount);
+
+    public bool CanRunBatchActions => HasBatchSelection && !IsBatchRunning;
+
+    public bool CanBatchSyncToGateway => CanRunBatchActions && HasSyncTargets;
+
+    public string? BatchSyncTooltip => HasSyncTargets ? null : Tr.NoOtherGateways;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowBatchBar), nameof(CanRunBatchActions), nameof(CanBatchSyncToGateway))]
+    private bool _isBatchRunning;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BatchProgressRatio))]
+    private int _batchProgressCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BatchProgressRatio))]
+    private int _batchProgressTotal;
+
+    public double BatchProgressRatio => BatchProgressTotal > 0
+        ? Math.Clamp((double)BatchProgressCount / BatchProgressTotal, 0, 1)
+        : 0;
+
+    [ObservableProperty]
+    private string _batchProgressText = string.Empty;
+
+    public ObservableCollection<AccountBatchFailure> LastBatchFailures { get; } = [];
+
+    [ObservableProperty]
+    private bool _hasBatchFailureSummary;
+
+    [ObservableProperty]
+    private NotificationSeverity _batchFailureSeverity = NotificationSeverity.Warning;
+
+    [ObservableProperty]
+    private string _batchFailureTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _batchFailureDetail = string.Empty;
+
+    internal void NotifyBatchSelectionChanged(AccountRowViewModel row)
+    {
+        if (_batchSelectionGuard)
+        {
+            return;
+        }
+
+        _lastBatchAnchorId = row.Id;
+        NotifyBatchSelectionStateChanged();
+    }
+
+    private void NotifyBatchSelectionStateChanged()
+    {
+        OnPropertyChanged(nameof(SelectedBatchCount));
+        OnPropertyChanged(nameof(HasBatchSelection));
+        OnPropertyChanged(nameof(ShowBatchBar));
+        OnPropertyChanged(nameof(BatchSelectedText));
+        OnPropertyChanged(nameof(CanRunBatchActions));
+        OnPropertyChanged(nameof(CanBatchSyncToGateway));
+    }
+
+    /// <summary>
+    /// Handles a modified pointer click on a visible account card: Shift extends the selection
+    /// across the currently visible list from the last anchor; Ctrl/Cmd toggles the clicked row.
+    /// </summary>
+    public void HandleRowSelectionClick(AccountRowViewModel row, bool shift, bool toggle)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        if (!shift && !toggle)
+        {
+            return;
+        }
+
+        if (shift && !string.IsNullOrEmpty(_lastBatchAnchorId))
+        {
+            int anchorIndex = -1;
+            int targetIndex = -1;
+            for (int i = 0; i < Accounts.Count; i++)
+            {
+                if (string.Equals(Accounts[i].Id, _lastBatchAnchorId, StringComparison.Ordinal))
+                {
+                    anchorIndex = i;
+                }
+
+                if (ReferenceEquals(Accounts[i], row) || string.Equals(Accounts[i].Id, row.Id, StringComparison.Ordinal))
+                {
+                    targetIndex = i;
+                }
+            }
+
+            if (anchorIndex >= 0 && targetIndex >= 0)
+            {
+                int start = Math.Min(anchorIndex, targetIndex);
+                int end = Math.Max(anchorIndex, targetIndex);
+                _batchSelectionGuard = true;
+                try
+                {
+                    for (int i = start; i <= end; i++)
+                    {
+                        Accounts[i].IsSelectedForBatch = true;
+                    }
+                }
+                finally
+                {
+                    _batchSelectionGuard = false;
+                }
+
+                NotifyBatchSelectionStateChanged();
+                return;
+            }
+        }
+
+        _batchSelectionGuard = true;
+        try
+        {
+            row.IsSelectedForBatch = !row.IsSelectedForBatch;
+            _lastBatchAnchorId = row.Id;
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    [RelayCommand]
+    public void SelectAllVisible()
+    {
+        _batchSelectionGuard = true;
+        try
+        {
+            foreach (AccountRowViewModel row in Accounts)
+            {
+                row.IsSelectedForBatch = true;
+            }
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    [RelayCommand]
+    public void ClearBatchSelection()
+    {
+        _batchSelectionGuard = true;
+        try
+        {
+            foreach (AccountRowViewModel row in _allAccounts)
+            {
+                row.IsSelectedForBatch = false;
+            }
+
+            _lastBatchAnchorId = null;
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
+
+    [RelayCommand]
+    public void DismissBatchFailureSummary()
+    {
+        LastBatchFailures.Clear();
+        HasBatchFailureSummary = false;
+        BatchFailureTitle = string.Empty;
+        BatchFailureDetail = string.Empty;
+    }
+
+    private void SetBatchSelection(IReadOnlySet<string> selectedIds)
+    {
+        _batchSelectionGuard = true;
+        try
+        {
+            foreach (AccountRowViewModel row in _allAccounts)
+            {
+                row.IsSelectedForBatch = selectedIds.Contains(row.Id);
+            }
+
+            if (selectedIds.Count == 0)
+            {
+                _lastBatchAnchorId = null;
+            }
+            else if (_lastBatchAnchorId is not null && !selectedIds.Contains(_lastBatchAnchorId))
+            {
+                _lastBatchAnchorId = _allAccounts.FirstOrDefault(static row => row.IsSelectedForBatch)?.Id;
+            }
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
+        }
+
+        NotifyBatchSelectionStateChanged();
+    }
 
     partial void OnSearchQueryChanged(string value) => ApplyFilter();
 
@@ -549,6 +772,9 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
         UpdateQuotaCountdown(_serverQuotaResetsAt);
         UpdateFingerprintTexts();
+        OnPropertyChanged(nameof(SyncSelectionText));
+        OnPropertyChanged(nameof(BatchSelectedText));
+        OnPropertyChanged(nameof(BatchSyncTooltip));
     }
 
     public void UpdateQuotaCountdown(long? serverResetsAt = null)
@@ -575,15 +801,19 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         }
 
         await LoadAsync(session).ConfigureAwait(false);
+        if (SubPage == AccountsSubPage.Details)
+        {
+            await ReloadSelectedFingerprintAsync().ConfigureAwait(false);
+        }
     });
 
-    private async Task LoadAsync(AcpSessionClient session)
+    private async Task LoadAsync(AcpSessionClient session, IReadOnlySet<string>? batchSelectionOverride = null)
     {
         Task<AccountsListResponse> list = session.ListAccountsAsync();
         Task quotas = LoadQuotasAsync(session, refresh: false);
         await Task.WhenAll(list, quotas).ConfigureAwait(false);
         AccountsListResponse result = list.Result;
-        Context.Dispatcher.Post(() => ApplyAccounts(result));
+        Context.Dispatcher.Post(() => ApplyAccounts(result, batchSelectionOverride));
     }
 
     private async Task LoadQuotasAsync(AcpSessionClient session, bool refresh)
@@ -610,35 +840,59 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
         IsRefreshingQuotas = status?.Refreshing == true;
     }
 
-    private void ApplyAccounts(AccountsListResponse list)
+    private void ApplyAccounts(AccountsListResponse list, IReadOnlySet<string>? batchSelectionOverride = null)
     {
         long now = NowSeconds();
         HashSet<string> checkedIds = _allAccounts.Where(static row => row.IsSelectedForSync).Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
-        _allAccounts.Clear();
-        int available = 0;
-        // An absent list arrives as null (generated JSON metadata ignores initializers of init-only properties).
-        foreach (AccountDto account in list.Accounts ?? [])
+        IReadOnlySet<string> batchSelectedIds = batchSelectionOverride
+            ?? _allAccounts.Where(static row => row.IsSelectedForBatch).Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
+        _batchSelectionGuard = true;
+        try
         {
-            var row = new AccountRowViewModel(
-                this,
-                account,
-                string.Equals(account.Id, list.PreferredAccountId, StringComparison.Ordinal),
-                string.Equals(account.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal),
-                now);
-            row.IsSelectedForSync = checkedIds.Contains(account.Id);
-            available += row.IsAvailable ? 1 : 0;
-            _allAccounts.Add(row);
+            _allAccounts.Clear();
+            int available = 0;
+            // An absent list arrives as null (generated JSON metadata ignores initializers of init-only properties).
+            foreach (AccountDto account in list.Accounts ?? [])
+            {
+                var row = new AccountRowViewModel(
+                    this,
+                    account,
+                    string.Equals(account.Id, list.PreferredAccountId, StringComparison.Ordinal),
+                    string.Equals(account.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal),
+                    now);
+                row.IsSelectedForSync = checkedIds.Contains(account.Id);
+                row.IsSelectedForBatch = batchSelectedIds.Contains(account.Id);
+                available += row.IsAvailable ? 1 : 0;
+                _allAccounts.Add(row);
+            }
+
+            if (_lastBatchAnchorId is not null && !_allAccounts.Any(row => string.Equals(row.Id, _lastBatchAnchorId, StringComparison.Ordinal)))
+            {
+                _lastBatchAnchorId = null;
+            }
+            else if (batchSelectionOverride is not null)
+            {
+                _lastBatchAnchorId = batchSelectedIds.Count == 0
+                    ? null
+                    : _allAccounts.FirstOrDefault(static row => row.IsSelectedForBatch)?.Id;
+            }
+
+            FilterOptions[0].SetCount(_allAccounts.Count);
+            FilterOptions[1].SetCount(available);
+            FilterOptions[2].SetCount(_allAccounts.Count - available);
+            HasAnyAccounts = _allAccounts.Count > 0;
+            CanRotate = available > 0;
+            UpdateQuotaCountdown(list.QuotaResetsAt);
+            RefreshSyncTargets();
+            ApplyFilter();
+        }
+        finally
+        {
+            _batchSelectionGuard = false;
         }
 
-        FilterOptions[0].SetCount(_allAccounts.Count);
-        FilterOptions[1].SetCount(available);
-        FilterOptions[2].SetCount(_allAccounts.Count - available);
-        HasAnyAccounts = _allAccounts.Count > 0;
-        CanRotate = available > 0;
-        UpdateQuotaCountdown(list.QuotaResetsAt);
-        RefreshSyncTargets();
-        ApplyFilter();
         NotifySyncSelectionChanged();
+        NotifyBatchSelectionStateChanged();
         HasLoaded = true;
     }
 
@@ -1255,6 +1509,363 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase
 
     private List<string> SelectedSyncIds() =>
         _allAccounts.Where(static row => row.IsSelectedForSync).Select(static row => row.Id).ToList();
+
+    private List<AccountRowViewModel> SelectedBatchRows() =>
+        _allAccounts.Where(static row => row.IsSelectedForBatch).ToList();
+
+    private List<string> SelectedBatchIds() =>
+        _allAccounts.Where(static row => row.IsSelectedForBatch).Select(static row => row.Id).ToList();
+
+    // ---- Batch actions ----
+
+    [RelayCommand]
+    public Task BatchEnableAsync() => RunBatchPerAccountAsync(
+        SelectedBatchRows(),
+        Tr.BatchEnabling,
+        Tr.BatchOpEnable,
+        static (session, row) => session.UpdateAccountAsync(new AccountUpdateRequest { Id = row.Id, Disabled = false }),
+        Tr.BatchEnabledTitle);
+
+    [RelayCommand]
+    public Task BatchDisableAsync() => RunBatchPerAccountAsync(
+        SelectedBatchRows(),
+        Tr.BatchDisabling,
+        Tr.BatchOpDisable,
+        static (session, row) => session.UpdateAccountAsync(new AccountUpdateRequest { Id = row.Id, Disabled = true }),
+        Tr.BatchDisabledTitle);
+
+    [RelayCommand]
+    public Task BatchClearCooldownsAsync() => RunBatchPerAccountAsync(
+        SelectedBatchRows(),
+        Tr.BatchClearingCooldowns,
+        Tr.BatchOpClearCooldowns,
+        static (session, row) => session.ClearRotationCooldownsAsync(row.Id),
+        Tr.BatchCooldownsClearedTitle);
+
+    [RelayCommand]
+    public Task BatchSetBackendAsync(string backend)
+    {
+        if (string.IsNullOrWhiteSpace(backend))
+        {
+            return Task.CompletedTask;
+        }
+
+        string label = BackendChoice.Find(backend).Label;
+        return RunBatchPerAccountAsync(
+            SelectedBatchRows(),
+            Tr.BatchSettingBackend(label),
+            Tr.BatchOpSetBackend,
+            (session, row) => session.UpdateAccountFingerprintAsync(new FingerprintUpdateRequest { Id = row.Id, Backend = backend }),
+            count => Tr.BatchBackendUpdatedTitle(count, label),
+            Tr.TakesEffectNextUseEach);
+    }
+
+    [RelayCommand]
+    public async Task BatchDeleteAsync()
+    {
+        if (IsBatchRunning)
+        {
+            return;
+        }
+
+        List<AccountRowViewModel> targets = SelectedBatchRows();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        DialogResult answer = await Context.Dialogs.ShowAsync(new DialogRequest(
+                Tr.BatchDeleteTitle,
+                Tr.BatchDeleteMessage(targets.Count))
+            {
+                PrimaryText = Tr.Delete,
+                IsDanger = true,
+            })
+            .ConfigureAwait(false);
+        if (answer.Button != DialogButton.Primary)
+        {
+            return;
+        }
+
+        await RunBatchPerAccountAsync(
+                targets,
+                Tr.BatchDeleting,
+                Tr.BatchOpDelete,
+                static (session, row) => session.DeleteAccountAsync(row.Id),
+                Tr.BatchDeletedTitle)
+            .ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    public Task BatchExportVaultAsync() => RunSafelyAsync(async () =>
+    {
+        if (IsBatchRunning)
+        {
+            return;
+        }
+
+        List<string> selectedIds = SelectedBatchIds();
+        if (selectedIds.Count == 0)
+        {
+            return;
+        }
+
+        AcpSessionClient session = RequireSession();
+        string? passphrase = await Context.Dialogs.PromptAsync(
+                Tr.ExportVaultTitle,
+                Tr.ExportVaultMessage,
+                Tr.AtLeast8Bytes,
+                isSecret: true)
+            .ConfigureAwait(false);
+        if (passphrase is null)
+        {
+            return;
+        }
+
+        if (System.Text.Encoding.UTF8.GetByteCount(passphrase) < VaultCrypto.MinPassphraseBytes)
+        {
+            throw new InvalidOperationException(Tr.PassphraseTooShort);
+        }
+
+        Context.Dispatcher.Post(() =>
+        {
+            IsBatchRunning = true;
+            BatchProgressTotal = selectedIds.Count;
+            BatchProgressCount = 0;
+            BatchProgressText = Tr.BatchProgress(Tr.BatchExportingVault, 0, selectedIds.Count);
+        });
+        try
+        {
+            (byte[] vaultBytes, VaultExportResponse meta) = await Context.VaultSync.ExportBytesAsync(
+                    session,
+                    passphrase,
+                    selectedIds,
+                    VaultIncludeModels)
+                .ConfigureAwait(false);
+
+            Context.Dispatcher.Post(() =>
+            {
+                BatchProgressCount = selectedIds.Count;
+                BatchProgressText = Tr.BatchProgress(Tr.BatchExportingVault, selectedIds.Count, selectedIds.Count);
+            });
+
+            bool saved = await Context.Files.SaveBytesAsync(
+                    Tr.SaveVaultTitle,
+                    $"ais2api-accounts-{Context.Time.GetUtcNow():yyyyMMdd}.ais2vault",
+                    "ais2vault",
+                    vaultBytes)
+                .ConfigureAwait(false);
+
+            if (saved)
+            {
+                Context.Notifications.Notify(
+                    NotificationSeverity.Success,
+                    Tr.VaultExported,
+                    Tr.VaultExportedDetail(meta.AccountsExported, GatewayFormatters.FormatBytes((ulong)vaultBytes.Length)));
+            }
+        }
+        finally
+        {
+            Context.Dispatcher.Post(() =>
+            {
+                IsBatchRunning = false;
+                BatchProgressCount = 0;
+                BatchProgressTotal = 0;
+                BatchProgressText = string.Empty;
+            });
+        }
+    });
+
+    [RelayCommand]
+    public Task BatchSyncToGatewayAsync(string? targetGatewayId = null) => RunSafelyAsync(async () =>
+    {
+        if (IsBatchRunning)
+        {
+            return;
+        }
+
+        List<string> selectedIds = SelectedBatchIds();
+        if (selectedIds.Count == 0)
+        {
+            return;
+        }
+
+        AcpSessionClient source = RequireSession();
+        RefreshSyncTargets();
+        string? resolvedTargetId = string.IsNullOrWhiteSpace(targetGatewayId)
+            ? SelectedSyncTargetGatewayId
+            : targetGatewayId;
+        if (string.IsNullOrWhiteSpace(resolvedTargetId))
+        {
+            throw new InvalidOperationException(Tr.ConnectAnotherGatewayFirst);
+        }
+
+        GatewayWorkspaceEntry? targetEntry = Context.Workspace.GetGateway(resolvedTargetId);
+        AcpSessionClient? target = targetEntry?.Session;
+        if (target is null || target.State != AcpConnectionState.Connected)
+        {
+            throw new InvalidOperationException(
+                Tr.TargetGatewayNotConnected(targetEntry is null ? resolvedTargetId : Tr.GatewayName(targetEntry.Profile.Name)));
+        }
+
+        string gatewayName = Tr.GatewayName(targetEntry!.Profile.Name);
+        string actionLabel = Tr.BatchSyncingToGateway(gatewayName);
+        Context.Dispatcher.Post(() =>
+        {
+            IsBatchRunning = true;
+            BatchProgressTotal = selectedIds.Count;
+            BatchProgressCount = 0;
+            BatchProgressText = Tr.BatchProgress(actionLabel, 0, selectedIds.Count);
+        });
+        try
+        {
+            VaultSyncResult result = await Context.VaultSync.SyncBetweenGatewaysAsync(
+                    source,
+                    target,
+                    selectedIds,
+                    VaultIncludeModels)
+                .ConfigureAwait(false);
+
+            Context.Dispatcher.Post(() =>
+            {
+                BatchProgressCount = selectedIds.Count;
+                BatchProgressText = Tr.BatchProgress(actionLabel, selectedIds.Count, selectedIds.Count);
+            });
+
+            Context.Notifications.Notify(
+                NotificationSeverity.Success,
+                Tr.AccountsSynced,
+                Tr.AccountsSyncedDetail(result.AccountsImported, gatewayName));
+        }
+        finally
+        {
+            Context.Dispatcher.Post(() =>
+            {
+                IsBatchRunning = false;
+                BatchProgressCount = 0;
+                BatchProgressTotal = 0;
+                BatchProgressText = string.Empty;
+            });
+        }
+    });
+
+    private Task RunBatchPerAccountAsync(
+        IReadOnlyList<AccountRowViewModel> targets,
+        string progressAction,
+        string operationTitle,
+        Func<AcpSessionClient, AccountRowViewModel, Task> perAccountAction,
+        Func<int, string> successTitle,
+        string? successDetail = null)
+    {
+        if (IsBatchRunning || targets.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return RunSafelyAsync(async () =>
+        {
+            AcpSessionClient session = RequireSession();
+            int total = targets.Count;
+            var failures = new List<AccountBatchFailure>();
+            var failedIds = new HashSet<string>(StringComparer.Ordinal);
+
+            Context.Dispatcher.Post(() =>
+            {
+                IsBatchRunning = true;
+                BatchProgressTotal = total;
+                BatchProgressCount = 0;
+                BatchProgressText = Tr.BatchProgress(progressAction, 0, total);
+            });
+
+            try
+            {
+                int completed = 0;
+                foreach (AccountRowViewModel row in targets)
+                {
+                    int before = completed;
+                    Context.Dispatcher.Post(() =>
+                    {
+                        BatchProgressCount = before;
+                        BatchProgressText = Tr.BatchProgress(progressAction, before, total);
+                    });
+
+                    try
+                    {
+                        await perAccountAction(session, row).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        failures.Add(new AccountBatchFailure(row.Id, row.DisplayName, FormatException(ex)));
+                        failedIds.Add(row.Id);
+                    }
+
+                    completed++;
+                    int after = completed;
+                    Context.Dispatcher.Post(() =>
+                    {
+                        BatchProgressCount = after;
+                        BatchProgressText = Tr.BatchProgress(progressAction, after, total);
+                    });
+                }
+
+                try
+                {
+                    await LoadAsync(session, failedIds).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Context.Dispatcher.Post(() => SetBatchSelection(failedIds));
+                    ErrorMessage = FormatException(ex);
+                }
+
+                if (failures.Count == 0)
+                {
+                    Context.Dispatcher.Post(DismissBatchFailureSummary);
+                    Context.Notifications.Notify(
+                        NotificationSeverity.Success,
+                        successTitle(total),
+                        successDetail ?? string.Empty);
+                }
+                else
+                {
+                    int succeeded = total - failures.Count;
+                    NotificationSeverity severity = succeeded > 0
+                        ? NotificationSeverity.Warning
+                        : NotificationSeverity.Error;
+                    string title = succeeded > 0
+                        ? Tr.BatchPartialFailureTitle(operationTitle, succeeded, failures.Count)
+                        : Tr.BatchAllFailedTitle(operationTitle, failures.Count);
+                    string detail = string.Join("\n", failures.Select(static failure => $"{failure.DisplayName}: {failure.Error}"));
+
+                    Context.Dispatcher.Post(() =>
+                    {
+                        LastBatchFailures.Clear();
+                        foreach (AccountBatchFailure failure in failures)
+                        {
+                            LastBatchFailures.Add(failure);
+                        }
+
+                        BatchFailureSeverity = severity;
+                        BatchFailureTitle = title;
+                        BatchFailureDetail = detail;
+                        HasBatchFailureSummary = true;
+                    });
+
+                    Context.Notifications.Notify(severity, title, detail);
+                }
+            }
+            finally
+            {
+                Context.Dispatcher.Post(() =>
+                {
+                    IsBatchRunning = false;
+                    BatchProgressCount = 0;
+                    BatchProgressTotal = 0;
+                    BatchProgressText = string.Empty;
+                });
+            }
+        });
+    }
 
     // ---- Helpers ----
 

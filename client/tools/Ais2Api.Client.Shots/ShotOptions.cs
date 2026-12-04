@@ -30,8 +30,8 @@ internal sealed class ShotOptions
           --out <dir>        Output directory for PNG files (created if missing). Required.
           --pages <list>     Comma-separated pages (default: all). Known pages:
                              onboarding, onboarding-ready, workspace, workspace-add, dashboard,
-                             command-palette, accounts, account-details, account-import,
-                             account-transfer, models, keys, key-created, usage, usage-week,
+                             command-palette, accounts, accounts-batch, account-details,
+                             account-import, account-transfer, models, keys, key-created, usage, usage-week,
                              usage-custom, usage-request, logs, config, diagnostics,
                              diagnostics-maintenance, settings, settings-licenses, password,
                              password-forced, more
@@ -85,6 +85,15 @@ internal sealed class ShotOptions
         new("dashboard", NavigationModule.DashboardQueue),
         new("command-palette", NavigationModule.DashboardQueue, static shell => shell.OpenCommandPalette()),
         new("accounts", NavigationModule.Accounts),
+        new("accounts-batch", NavigationModule.Accounts, static shell =>
+        {
+            // Select two accounts so the adaptive batch action bar renders in the shot.
+            AccountsViewModel accounts = shell.Accounts;
+            foreach (AccountRowViewModel row in accounts.Accounts.Take(2))
+            {
+                row.IsSelectedForBatch = true;
+            }
+        }),
         new("account-details", NavigationModule.Accounts, static shell =>
         {
             // The account with cooldowns and today's usage shows the most of the details page.

@@ -105,10 +105,11 @@ public sealed class ShellHotkeysUnitTests
     }
 
     [Fact]
-    public async Task RefreshableModulesAndAccountsFallback_RespondToRefreshCurrentPage()
+    public async Task AllRefreshableModules_RespondToRefreshCurrentPage()
     {
         int modelsCatalogCalls = 0;
         int accountsListCalls = 0;
+        int fingerprintCalls = 0;
         int statusCalls = 0;
 
         (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
@@ -116,8 +117,9 @@ public sealed class ShellHotkeysUnitTests
         {
             AcpMethods.DomainStatus => MockAcpServer.Ok(new StatusDto { Version = $"1.0.{Interlocked.Increment(ref statusCalls)}", Running = true }, AcpJsonContext.Default.StatusDto),
             AcpMethods.ModelsCatalog => IncrementAndReturn(ref modelsCatalogCalls, """{"models":[],"source":"cache"}"""),
-            AcpMethods.AccountsList => IncrementAndReturn(ref accountsListCalls, """{"accounts":[]}"""),
+            AcpMethods.AccountsList => IncrementAndReturn(ref accountsListCalls, """{"accounts":[{"id":"acc-1","email":"demo@example.com"}]}"""),
             AcpMethods.AccountsActive => MockAcpServer.Ok(new RotationDto { Accounts = [] }, AcpJsonContext.Default.RotationDto),
+            AcpMethods.AccountsFingerprint => IncrementAndReturn(ref fingerprintCalls, """{"seed":42,"identity":"firefox","platform":"windows","backend":"auto","effective_backend":"spidermonkey","effective_timezone":"UTC","effective_locale":"en-US","host_timezone":"UTC","host_locale":"en-US","spidermonkey_available":true}"""),
             _ => MockAcpServer.OkJson("{}"),
         }));
         await server.StartAsync();
@@ -125,8 +127,9 @@ public sealed class ShellHotkeysUnitTests
         var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => clientT);
         await using var shell = new MainShellViewModel(ctx);
 
-        // Verify all 9 non-Accounts modules implement IRefreshable.
+        // Verify all 10 top-level modules implement IRefreshable.
         Assert.IsAssignableFrom<IRefreshable>(shell.DashboardQueue);
+        Assert.IsAssignableFrom<IRefreshable>(shell.Accounts);
         Assert.IsAssignableFrom<IRefreshable>(shell.Models);
         Assert.IsAssignableFrom<IRefreshable>(shell.Keys);
         Assert.IsAssignableFrom<IRefreshable>(shell.Stats);
@@ -145,11 +148,24 @@ public sealed class ShellHotkeysUnitTests
         Assert.True(Volatile.Read(ref modelsCatalogCalls) > modelsBefore);
         Assert.True(Volatile.Read(ref statusCalls) > statusBefore);
 
-        // Accounts fallback works even before IRefreshable is added to AccountsViewModel.
+        // Accounts list refresh via IRefreshable.
         await shell.NavigateToAsync(NavigationModule.Accounts);
         int accountsBefore = Volatile.Read(ref accountsListCalls);
         await shell.RefreshCurrentPageAsync();
         Assert.True(Volatile.Read(ref accountsListCalls) > accountsBefore);
+
+        // Accounts details subpage also reloads the selected account's fingerprint.
+        shell.Accounts.OpenDetailsCommand.Execute(Assert.Single(shell.Accounts.Accounts));
+        DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!shell.Accounts.HasFingerprint && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(shell.Accounts.HasFingerprint);
+        int fpBefore = Volatile.Read(ref fingerprintCalls);
+        await shell.RefreshCurrentPageAsync();
+        Assert.True(Volatile.Read(ref fingerprintCalls) > fpBefore);
 
         // Modal dialog disables refresh.
         Task<DialogResult> dialog = shell.ShowDialogAsync(new DialogRequest("Busy", "Wait"));
@@ -223,6 +239,13 @@ public sealed class ShellHotkeysHeadlessTests(HeadlessSessionFixture fixture)
                 Dispatcher.UIThread.RunJobs();
 
                 KeyModifiers cmd = ShellHotkeys.ResolveCommandModifiers();
+
+                // AccountsView: Ctrl/Cmd+F focuses PageSearchBox.
+                await shell.NavigateToAsync(NavigationModule.Accounts);
+                Pump(window);
+                window.KeyPressQwerty(PhysicalKey.F, ToRawModifiers(cmd));
+                Pump(window);
+                AssertFocusedSearchBox(window, "PageSearchBox");
 
                 // ModelsView: Ctrl/Cmd+F focuses PageSearchBox.
                 await shell.NavigateToAsync(NavigationModule.Models);

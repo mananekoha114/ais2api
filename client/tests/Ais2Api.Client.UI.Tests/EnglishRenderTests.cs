@@ -92,10 +92,28 @@ public sealed partial class EnglishRenderTests(HeadlessSessionFixture fixture)
                 Collect(shell, width, "command palette (empty)", violations);
                 shell.CloseCommandPalette();
 
-                // The accounts sub pages and the import dialog.
+                // The accounts batch bar, failure summary, sub pages, and the import dialog.
                 AccountsViewModel accounts = shell.Accounts;
                 await NavigateAsync(shell, NavigationModule.Accounts);
                 await PumpUntilAsync(() => accounts.HasLoaded, "the accounts loaded");
+                foreach (AccountRowViewModel row in accounts.Accounts.Take(2))
+                {
+                    row.IsSelectedForBatch = true;
+                }
+
+                accounts.BatchFailureSeverity = NotificationSeverity.Warning;
+                accounts.BatchFailureTitle = Localization.Tr.BatchPartialFailureTitle(Localization.Tr.BatchOpEnable, 1, 1);
+                accounts.BatchFailureDetail = "demo-02: transient failure";
+                accounts.HasBatchFailureSummary = true;
+                accounts.IsBatchRunning = true;
+                accounts.BatchProgressCount = 1;
+                accounts.BatchProgressTotal = 2;
+                accounts.BatchProgressText = Localization.Tr.BatchProgress(Localization.Tr.BatchEnabling, 1, 2);
+                Collect(shell, width, "accounts batch bar and failure summary", violations);
+                accounts.IsBatchRunning = false;
+                accounts.DismissBatchFailureSummaryCommand.Execute(null);
+                accounts.ClearBatchSelectionCommand.Execute(null);
+
                 accounts.OpenDetailsCommand.Execute(accounts.Accounts.Single(static row => row.Id == "demo-03"));
                 await PumpUntilAsync(() => accounts.HasFingerprint, "the fingerprint loaded");
                 Collect(shell, width, "account details", violations);

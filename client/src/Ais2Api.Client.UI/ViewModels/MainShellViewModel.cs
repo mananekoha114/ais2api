@@ -566,7 +566,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     [RelayCommand]
     public async Task NavigateToAsync(NavigationModule module)
     {
-        _context.Dispatcher.Post(() => IsPaneOverlayOpen = false);
+        _context.Dispatcher.Post(() =>
+        {
+            IsPaneOverlayOpen = false;
+            CloseCommandPalette();
+        });
         if (IsPasswordChangeLocked && module != NavigationModule.ChangePassword)
         {
             CurrentPage = ChangePassword;
@@ -1373,23 +1377,17 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     public bool CanRefreshCurrentPage =>
         !IsModalOpen &&
         !IsPasswordChangeLocked &&
-        CurrentPage is IRefreshable or AccountsViewModel;
+        CurrentPage is IRefreshable;
 
     [RelayCommand]
     public async Task RefreshCurrentPageAsync()
     {
-        if (!CanRefreshCurrentPage)
+        if (!CanRefreshCurrentPage || CurrentPage is not IRefreshable refreshable)
         {
             return;
         }
 
-        Task pageRefresh = CurrentPage switch
-        {
-            IRefreshable refreshable => refreshable.RefreshAsync(),
-            AccountsViewModel accounts => accounts.RefreshAsync(),
-            _ => Task.CompletedTask,
-        };
-        await Task.WhenAll(RefreshHealthAsync(), pageRefresh).ConfigureAwait(false);
+        await Task.WhenAll(RefreshHealthAsync(), refreshable.RefreshAsync()).ConfigureAwait(false);
     }
 
     [RelayCommand]
