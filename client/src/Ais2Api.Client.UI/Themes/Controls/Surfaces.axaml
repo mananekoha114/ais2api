@@ -1,5 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:Ais2Api.Client.UI.Controls">
   <!--
     Surfaces from webui/src/styles/controls.css. Unlike the WebUI .card, Border.card carries the
     usual 16px padding; add "flush" for cards that host edge-to-edge lists.
@@ -85,10 +86,10 @@
     <Setter Property="MaxWidth" Value="{DynamicResource Ais.ContentMaxWidth}" />
     <Setter Property="Margin" Value="40,12,40,40" />
   </Style>
-  <Style Selector=".page-host.compact :is(Panel).page">
+  <Style Selector="c|PageHost.compact :is(Panel).page">
     <Setter Property="Margin" Value="24,12,24,32" />
   </Style>
-  <Style Selector=".page-host.minimal :is(Panel).page">
+  <Style Selector="c|PageHost.minimal :is(Panel).page">
     <Setter Property="Margin" Value="16,16,16,24" />
   </Style>
 </Styles>

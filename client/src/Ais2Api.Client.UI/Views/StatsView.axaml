@@ -37,7 +37,7 @@
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <!-- On narrow pages the time column hides, so the model becomes the first cell. -->
-    <Style Selector=".narrow Grid.cells > :is(Control).cell.lead">
+    <Style Selector="Grid.cells[(c|Adaptive.IsNarrow)=True] > :is(Control).cell.lead">
       <Setter Property="Margin" Value="0" />
     </Style>
     <Style Selector="Grid.cells > TextBlock.cell.end">
@@ -238,8 +238,8 @@
                   </Grid.ColumnDefinitions>
                   <Border Width="10" />
                   <TextBlock Grid.Column="1" Classes="caption secondary cell" Text="{Binding GroupColumnText}" />
-                  <TextBlock Grid.Column="2" Classes="caption secondary cell end wide-only" Text="{x:Static l:Tr.RequestsColumn}" />
-                  <TextBlock Grid.Column="3" Classes="caption secondary cell wide-only" Width="140" Text="{x:Static l:Tr.SuccessRateColumn}" />
+                  <TextBlock Grid.Column="2" Classes="caption secondary cell end" c:Adaptive.ShowWhen="Wide" Text="{x:Static l:Tr.RequestsColumn}" />
+                  <TextBlock Grid.Column="3" Classes="caption secondary cell" c:Adaptive.ShowWhen="Wide" Width="140" Text="{x:Static l:Tr.SuccessRateColumn}" />
                   <TextBlock Grid.Column="4" Classes="caption secondary cell end" Text="{x:Static l:Tr.TokensColumn}" />
                   <TextBlock Grid.Column="5" Classes="caption secondary cell end" Text="{x:Static l:Tr.AmountColumn}" />
                 </Grid>
@@ -260,9 +260,9 @@
                           </Grid.ColumnDefinitions>
                           <c:ProportionSwatch VerticalAlignment="Center" Slot="{Binding Slot}" />
                           <TextBlock Grid.Column="1" Classes="truncate cell" Text="{Binding GroupKey}" ToolTip.Tip="{Binding GroupKey}" />
-                          <TextBlock Grid.Column="2" Classes="tabular cell end wide-only" Text="{Binding RequestsText}" />
+                          <TextBlock Grid.Column="2" Classes="tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding RequestsText}" />
                           <c:SuccessMeter Grid.Column="3"
-                                          Classes="cell wide-only"
+                                          Classes="cell" c:Adaptive.ShowWhen="Wide"
                                           Width="140"
                                           Success="{Binding Success}"
                                           Failure="{Binding Failure}" />
@@ -270,7 +270,7 @@
                           <TextBlock Grid.Column="5" Classes="tabular cell end" Text="{Binding AmountText}" ToolTip.Tip="{Binding CoverageText}" />
                         </Grid>
                         <!-- Outside the grid, so it cannot widen the Auto columns. -->
-                        <c:SuccessMeter Classes="narrow-only"
+                        <c:SuccessMeter c:Adaptive.ShowWhen="Narrow"
                                         Margin="26,8,0,0"
                                         Success="{Binding Success}"
                                         Failure="{Binding Failure}" />
@@ -300,12 +300,12 @@
                   <ColumnDefinition Width="Auto" SharedSizeGroup="ReqCost" />
                   <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Classes="caption secondary wide-only" VerticalAlignment="Center" Text="{x:Static l:Tr.TimeColumn}" />
+                <TextBlock Classes="caption secondary" c:Adaptive.ShowWhen="Wide" VerticalAlignment="Center" Text="{x:Static l:Tr.TimeColumn}" />
                 <TextBlock Grid.Column="1" Classes="caption secondary cell lead" Text="{x:Static l:Tr.ModelColumn}" />
-                <TextBlock Grid.Column="2" Classes="caption secondary cell wide-only" Text="{x:Static l:Tr.AccountColumn}" />
+                <TextBlock Grid.Column="2" Classes="caption secondary cell" c:Adaptive.ShowWhen="Wide" Text="{x:Static l:Tr.AccountColumn}" />
                 <TextBlock Grid.Column="3" Classes="caption secondary cell" Text="{x:Static l:Tr.StatusColumn}" />
-                <TextBlock Grid.Column="4" Classes="caption secondary cell end wide-only" Text="{x:Static l:Tr.DurationColumn}" />
-                <TextBlock Grid.Column="5" Classes="caption secondary cell end wide-only" Text="{x:Static l:Tr.AmountColumn}" />
+                <TextBlock Grid.Column="4" Classes="caption secondary cell end" c:Adaptive.ShowWhen="Wide" Text="{x:Static l:Tr.DurationColumn}" />
+                <TextBlock Grid.Column="5" Classes="caption secondary cell end" c:Adaptive.ShowWhen="Wide" Text="{x:Static l:Tr.AmountColumn}" />
                 <Border Grid.Column="6" Classes="cell" Width="16" />
               </Grid>
             </Border>
@@ -330,12 +330,12 @@
                           <ColumnDefinition Width="Auto" SharedSizeGroup="ReqCost" />
                           <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Classes="caption secondary tabular wide-only" VerticalAlignment="Center" Text="{Binding TimeText}" />
+                        <TextBlock Classes="caption secondary tabular" c:Adaptive.ShowWhen="Wide" VerticalAlignment="Center" Text="{Binding TimeText}" />
                         <StackPanel Grid.Column="1" Classes="cell lead">
                           <TextBlock Classes="mono truncate" Text="{Binding Model}" />
                           <TextBlock Classes="caption secondary truncate" Text="{Binding EndpointText}" />
                         </StackPanel>
-                        <TextBlock Grid.Column="2" Classes="caption secondary truncate cell wide-only" MaxWidth="160" Text="{Binding AccountText}" />
+                        <TextBlock Grid.Column="2" Classes="caption secondary truncate cell" c:Adaptive.ShowWhen="Wide" MaxWidth="160" Text="{Binding AccountText}" />
                         <c:StatusBadge Grid.Column="3"
                                        Classes="cell"
                                        HorizontalAlignment="Left"
@@ -343,12 +343,12 @@
                                        Tone="{Binding StatusTone}"
                                        Icon="{Binding StatusIcon}"
                                        Text="{Binding StatusText}" />
-                        <TextBlock Grid.Column="4" Classes="caption tabular cell end wide-only" Text="{Binding DurationText}" />
-                        <TextBlock Grid.Column="5" Classes="caption tabular cell end wide-only" Text="{Binding CostText}" />
+                        <TextBlock Grid.Column="4" Classes="caption tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding DurationText}" />
+                        <TextBlock Grid.Column="5" Classes="caption tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding CostText}" />
                         <c:FluentIcon Grid.Column="6" Classes="cell" Foreground="{DynamicResource Ais.TextSecondaryBrush}" Icon="chevron_right" />
                       </Grid>
                       <!-- Outside the grid, so its unwrapped width cannot widen the Auto columns. -->
-                      <TextBlock Classes="caption secondary narrow-only"
+                      <TextBlock Classes="caption secondary" c:Adaptive.ShowWhen="Narrow"
                                  Margin="0,4,0,0"
                                  TextWrapping="Wrap"
                                  Text="{Binding CompactDetails}" />

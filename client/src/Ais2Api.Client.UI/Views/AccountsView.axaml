@@ -96,11 +96,16 @@
       <Setter Property="Foreground" Value="{DynamicResource Ais.CautionBrush}" />
     </Style>
 
+    <!-- Faded content of a disabled account (WebUI .account.dim). -->
+    <Style Selector="Border.dim, StackPanel.dim, Grid.dim">
+      <Setter Property="Opacity" Value="0.6" />
+    </Style>
+
     <!-- Row parts that give way first: the backend below 880px, the quota bar below 640px. -->
-    <Style Selector=".medium TextBlock.row-backend">
+    <Style Selector="TextBlock.row-backend[(c|Adaptive.IsMedium)=True]">
       <Setter Property="IsVisible" Value="False" />
     </Style>
-    <Style Selector=".narrow StackPanel.row-quota">
+    <Style Selector="StackPanel.row-quota[(c|Adaptive.IsNarrow)=True]">
       <Setter Property="IsVisible" Value="False" />
     </Style>
 

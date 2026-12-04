@@ -797,24 +797,60 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         {
             var host = new Border();
             Adaptive.SetNarrowWidth(host, 640);
-            var wide = new Border { Height = 10, Classes = { "wide-only" } };
-            var narrow = new Border { Height = 10, Classes = { "narrow-only" } };
+            var wide = new Border { Height = 10 };
+            var narrow = new Border { Height = 10 };
+            Adaptive.SetShowWhen(wide, AdaptiveShow.Wide);
+            Adaptive.SetShowWhen(narrow, AdaptiveShow.Narrow);
             host.Child = new StackPanel { Children = { wide, narrow } };
             panel.Children.Add(host);
             return () =>
             {
                 Assert.DoesNotContain(Adaptive.NarrowClass, host.Classes);
+                Assert.False(Adaptive.GetIsNarrow(wide));
                 Assert.True(wide.IsVisible);
                 Assert.False(narrow.IsVisible);
 
                 panel.Width = 500;
                 panel.UpdateLayout();
                 Assert.Contains(Adaptive.NarrowClass, host.Classes);
+                Assert.True(Adaptive.GetIsNarrow(wide));
                 Assert.False(wide.IsVisible);
                 Assert.True(narrow.IsVisible);
 
                 Adaptive.SetNarrowWidth(host, double.NaN);
                 Assert.DoesNotContain(Adaptive.NarrowClass, host.Classes);
+                Assert.False(Adaptive.GetIsNarrow(wide));
+                Assert.True(wide.IsVisible);
+                Assert.False(narrow.IsVisible);
+
+                // Showing in both layouts again leaves IsVisible to the control.
+                Adaptive.SetShowWhen(narrow, AdaptiveShow.Always);
+                Assert.True(narrow.IsVisible);
+            };
+        });
+
+    [Fact]
+    public Task AdaptiveNarrowStateReachesEverythingInsideANarrowContainer() =>
+        RunInWindow("Light", 500, panel =>
+        {
+            // A wide container inside a narrow one: what is inside both is still in a narrow container.
+            var outer = new Border();
+            var inner = new Border();
+            Adaptive.SetNarrowWidth(outer, 640);
+            Adaptive.SetNarrowWidth(inner, 200);
+            var leaf = new Border { Height = 10 };
+            inner.Child = leaf;
+            outer.Child = inner;
+            panel.Children.Add(outer);
+            return () =>
+            {
+                Assert.Contains(Adaptive.NarrowClass, outer.Classes);
+                Assert.DoesNotContain(Adaptive.NarrowClass, inner.Classes);
+                Assert.True(Adaptive.GetIsNarrow(leaf));
+
+                panel.Width = 900;
+                panel.UpdateLayout();
+                Assert.False(Adaptive.GetIsNarrow(leaf));
             };
         });
 

@@ -21,13 +21,13 @@
     <Style Selector="StackPanel.theme-card > TextBlock">
       <Setter Property="Margin" Value="12,8" />
     </Style>
-    <Style Selector=".narrow StackPanel.theme-card">
+    <Style Selector="StackPanel.theme-card[(c|Adaptive.IsNarrow)=True]">
       <Setter Property="Width" Value="84" />
     </Style>
-    <Style Selector=".narrow StackPanel.theme-card > c|ThemePreview">
+    <Style Selector="StackPanel.theme-card[(c|Adaptive.IsNarrow)=True] > c|ThemePreview">
       <Setter Property="Height" Value="54" />
     </Style>
-    <Style Selector=".narrow StackPanel.theme-card > TextBlock">
+    <Style Selector="StackPanel.theme-card[(c|Adaptive.IsNarrow)=True] > TextBlock">
       <Setter Property="Margin" Value="10,6" />
     </Style>
   </UserControl.Styles>

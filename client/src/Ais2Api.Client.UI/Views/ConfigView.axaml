@@ -14,7 +14,7 @@
   -->
   <UserControl.Styles>
     <!-- Fixed-width controls start at the left when a narrow card stacks them under the text. -->
-    <Style Selector=":is(Control).field">
+    <Style Selector="TextBox.field, NumericUpDown.field, StackPanel.field">
       <Setter Property="HorizontalAlignment" Value="Left" />
     </Style>
     <Style Selector="NumericUpDown.number">

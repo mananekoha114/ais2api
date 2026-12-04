@@ -79,7 +79,7 @@
       <Setter Property="Margin" Value="8,0,0,0" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
-    <Style Selector=".narrow Grid.log-row > TextBlock.event">
+    <Style Selector="Grid.log-row[(c|Adaptive.IsNarrow)=True] > TextBlock.event">
       <Setter Property="Width" Value="104" />
     </Style>
     <Style Selector="Grid.log-row.caution > TextBlock.event">
@@ -101,10 +101,10 @@
       <Setter Property="Grid.Column" Value="2" />
       <Setter Property="Margin" Value="16,0,0,0" />
     </Style>
-    <Style Selector=".narrow Grid.toolbar > TextBox">
+    <Style Selector="Grid.toolbar[(c|Adaptive.IsNarrow)=True] > TextBox">
       <Setter Property="Grid.ColumnSpan" Value="3" />
     </Style>
-    <Style Selector=".narrow Grid.toolbar > StackPanel.state">
+    <Style Selector="Grid.toolbar[(c|Adaptive.IsNarrow)=True] > StackPanel.state">
       <Setter Property="Grid.Row" Value="1" />
       <Setter Property="Grid.Column" Value="0" />
       <Setter Property="Grid.ColumnSpan" Value="3" />
@@ -119,7 +119,7 @@
       <Setter Property="Width" Value="360" />
       <Setter Property="Margin" Value="12,0,0,0" />
     </Style>
-    <Style Selector=".medium Border.details">
+    <Style Selector="Border.details[(c|Adaptive.IsMedium)=True]">
       <Setter Property="Grid.Row" Value="1" />
       <Setter Property="Grid.Column" Value="0" />
       <Setter Property="Width" Value="NaN" />

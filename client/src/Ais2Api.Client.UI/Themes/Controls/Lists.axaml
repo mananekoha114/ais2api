@@ -199,27 +199,6 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 
-  <!-- Faded content of a disabled item (WebUI .account.dim). -->
-  <Style Selector=":is(Control).dim">
-    <Setter Property="Opacity" Value="0.6" />
-  </Style>
-
-  <!--
-    Container queries: inside an element with the Adaptive "narrow" class the wide-only parts hide
-    and the narrow-only parts show; elsewhere the reverse. The later style wins, so narrow-only is
-    hidden first and shown again under .narrow. Do not bind IsVisible on these elements: a local
-    value would override the styles.
-  -->
-  <Style Selector=":is(Control).narrow-only">
-    <Setter Property="IsVisible" Value="False" />
-  </Style>
-  <Style Selector=".narrow :is(Control).narrow-only">
-    <Setter Property="IsVisible" Value="True" />
-  </Style>
-  <Style Selector=".narrow :is(Control).wide-only">
-    <Setter Property="IsVisible" Value="False" />
-  </Style>
-
   <!--
     KPI tiles: at least 170px, spread evenly over the rows they need (five tiles: one row when wide,
     3 + 2 at medium widths). On phones they sit closer, narrower and with smaller values.
@@ -228,12 +207,12 @@
     <Setter Property="MinItemWidth" Value="170" />
     <Setter Property="BalanceRows" Value="True" />
   </Style>
-  <Style Selector=".page-host.minimal c|CardGrid.kpis">
+  <Style Selector="c|PageHost.minimal c|CardGrid.kpis">
     <Setter Property="MinItemWidth" Value="140" />
     <Setter Property="ColumnSpacing" Value="8" />
     <Setter Property="RowSpacing" Value="8" />
   </Style>
-  <Style Selector=".page-host.minimal c|CardGrid.kpis c|StatTile /template/ TextBlock#PART_Value">
+  <Style Selector="c|PageHost.minimal c|CardGrid.kpis c|StatTile /template/ TextBlock#PART_Value">
     <Setter Property="FontSize" Value="22" />
     <Setter Property="LineHeight" Value="28" />
   </Style>

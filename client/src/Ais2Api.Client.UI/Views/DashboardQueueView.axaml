@@ -412,14 +412,14 @@
                                      Icon="{Binding StateIcon}"
                                      Text="{Binding StateText}" />
                       <c:SuccessMeter Grid.Column="3"
-                                      Classes="wide-only"
+                                      c:Adaptive.ShowWhen="Wide"
                                       Width="200"
                                       Margin="16,0,0,0"
                                       Success="{Binding Success}"
                                       Failure="{Binding Failure}" />
                       <c:SuccessMeter Grid.Row="1"
                                       Grid.ColumnSpan="4"
-                                      Classes="narrow-only"
+                                      c:Adaptive.ShowWhen="Narrow"
                                       Margin="0,8,0,0"
                                       Success="{Binding Success}"
                                       Failure="{Binding Failure}" />

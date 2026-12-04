@@ -152,7 +152,7 @@
                     <ColumnDefinition Width="Auto" SharedSizeGroup="EvToday" />
                   </Grid.ColumnDefinitions>
                   <TextBlock Classes="caption secondary" VerticalAlignment="Center" Text="{x:Static l:Tr.EventColumn}" />
-                  <TextBlock Grid.Column="1" Classes="caption secondary cell wide-only" Text="{x:Static l:Tr.BackendColumn}" />
+                  <TextBlock Grid.Column="1" Classes="caption secondary cell" c:Adaptive.ShowWhen="Wide" Text="{x:Static l:Tr.BackendColumn}" />
                   <TextBlock Grid.Column="2" Classes="caption secondary cell end" Text="{x:Static l:Tr.TotalColumn}" />
                   <TextBlock Grid.Column="3" Classes="caption secondary cell end" Text="{x:Static l:Tr.Last7DaysColumn}" />
                   <TextBlock Grid.Column="4" Classes="caption secondary cell end" Text="{x:Static l:Tr.TodayColumn}" />
@@ -172,9 +172,9 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
                           <TextBlock Classes="truncate" Text="{Binding EventLabel}" />
-                          <TextBlock Classes="caption secondary narrow-only" Text="{Binding BackendLabel}" />
+                          <TextBlock Classes="caption secondary" c:Adaptive.ShowWhen="Narrow" Text="{Binding BackendLabel}" />
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Classes="secondary cell wide-only" Text="{Binding BackendLabel}" />
+                        <TextBlock Grid.Column="1" Classes="secondary cell" c:Adaptive.ShowWhen="Wide" Text="{Binding BackendLabel}" />
                         <TextBlock Grid.Column="2" Classes="tabular cell end" Text="{Binding Total}" />
                         <TextBlock Grid.Column="3" Classes="tabular cell end" Text="{Binding Last7Days}" />
                         <TextBlock Grid.Column="4" Classes="tabular cell end" Text="{Binding Today}" />
