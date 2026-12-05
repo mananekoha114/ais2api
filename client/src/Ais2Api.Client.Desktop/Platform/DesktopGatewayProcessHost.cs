@@ -185,6 +185,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
 
         var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start local gateway executable '{exe}'.");
+        int pid = proc.Id;
 
         _stderrWriter?.Dispose();
         var logStream = new FileStream(Paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
@@ -204,7 +205,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
                 UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
             }
 
-            RecordExit(proc, startedAt);
+            RecordExit(proc, pid, startedAt);
         };
 
         _ownedProcess = proc;
@@ -222,7 +223,10 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
             Status = readyStatus,
         });
 
+        // The pid tells two starts apart; without it a quick restart that took the same
+        // milliseconds would read as a repeat and be counted instead of written.
         _events.Record(ClientEventLevel.Info, "gateway", "gateway_started",
+            ("pid", pid),
             ("initialized_now", initializedNow),
             ("startup_ms", Environment.TickCount64 - startedAt));
         return BuildBootstrapResult(initializedNow, attachedExternal: false);
@@ -575,10 +579,10 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     }
 
     /// <summary>
-    /// Records how the owned gateway ended: its exit code, whether this host asked it to stop, how long
-    /// it ran and, for an unexpected exit, the last lines it wrote.
+    /// Records how the owned gateway ended: its pid and exit code, whether this host asked it to stop,
+    /// how long it ran and, for an unexpected exit, the last lines it wrote.
     /// </summary>
-    private void RecordExit(Process proc, long startedAt)
+    private void RecordExit(Process proc, int pid, long startedAt)
     {
         int? exitCode = null;
         try
@@ -594,7 +598,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         if (intentional)
         {
             _events.Record(ClientEventLevel.Info, "gateway", "gateway_exited",
-                ("exit_code", exitCode), ("intentional", true), ("uptime_ms", uptimeMs));
+                ("pid", pid), ("exit_code", exitCode), ("intentional", true), ("uptime_ms", uptimeMs));
             return;
         }
 
@@ -609,7 +613,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         }
 
         _events.Record(ClientEventLevel.Error, "gateway", "gateway_exited",
-            ("exit_code", exitCode), ("intentional", false), ("uptime_ms", uptimeMs),
+            ("pid", pid), ("exit_code", exitCode), ("intentional", false), ("uptime_ms", uptimeMs),
             ("output_tail", _outputTail.Snapshot(20)));
     }
 

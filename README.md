@@ -19,7 +19,7 @@ ais2api 是一个 C++20 编写的 AI Studio 网页会话网关：它驱动本地
 
 ## 快速开始
 
-1. 从 GitHub Actions 下载对应平台的运行包并解压（详见 [快速开始](docs/getting-started.md)）。
+1. 从 [GitHub Releases](https://github.com/mananekoha114/ais2api/releases) 下载对应平台的运行包并解压（详见 [快速开始](docs/getting-started.md)）。想用图形界面，下载同一页的跨平台客户端包，见 [跨平台客户端](docs/client.md)。
 2. 启动：Windows 双击 `start.cmd`；Linux / Termux 执行 `sh start.sh`。首次运行会自动初始化并下载浏览器。
 3. 在生成的 `config.json` 中填写 `api_key`，执行 `ais2api config reload`。
 4. 打开 `http://127.0.0.1:18451/`，用默认密码 `admin` 登录控制台并按提示修改。

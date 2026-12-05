@@ -323,6 +323,7 @@ public sealed class LiveCppGatewayInteropTests
             JsonElement stopped = await WaitForEventAsync(events, "gateway_exited", 1);
             Assert.Equal("info", stopped.GetProperty("level").GetString());
             Assert.True(stopped.GetProperty("intentional").GetBoolean());
+            Assert.Equal(firstPid.Value, stopped.GetProperty("pid").GetInt32());
 
             // The owned child ending on its own is an error with its exit code.
             await host.StartOrAttachAsync();
@@ -340,9 +341,14 @@ public sealed class LiveCppGatewayInteropTests
             Assert.Equal(JsonValueKind.Number, crashed.GetProperty("exit_code").ValueKind);
             Assert.NotEqual(0, crashed.GetProperty("exit_code").GetInt32());
             Assert.Equal(JsonValueKind.Array, crashed.GetProperty("output_tail").ValueKind);
+            Assert.Equal(secondPid.Value, crashed.GetProperty("pid").GetInt32());
 
-            string[] started = [.. events.ReadLines().Where(static l => l.Contains("\"gateway_started\"", StringComparison.Ordinal))];
-            Assert.Equal(2, started.Length);
+            // Each start is written with its own pid, even when both took the same milliseconds.
+            int[] startedPids = [.. events.ReadLines()
+                .Select(static line => JsonDocument.Parse(line).RootElement.Clone())
+                .Where(static e => e.GetProperty("event").GetString() == "gateway_started")
+                .Select(static e => e.GetProperty("pid").GetInt32())];
+            Assert.Equal(new[] { firstPid.Value, secondPid.Value }, startedPids);
             Assert.DoesNotContain(events.ReadLines(), l => l.Contains(tempRoot, StringComparison.OrdinalIgnoreCase));
         }
         finally

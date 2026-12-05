@@ -179,8 +179,11 @@ public sealed class GatewayForegroundService : Service
         base.OnDestroy();
     }
 
-    /// <summary>Records how the owned gateway ended; see <c>DesktopGatewayProcessHost</c>.</summary>
-    private void RecordExit(SysProcess proc, long startedAt)
+    /// <summary>
+    /// Records how the owned gateway ended; see <c>DesktopGatewayProcessHost</c>. The pid keeps two
+    /// exits with the same fields from reading as one repeated event.
+    /// </summary>
+    private void RecordExit(SysProcess proc, int pid, long startedAt)
     {
         int? exitCode = null;
         try
@@ -195,7 +198,7 @@ public sealed class GatewayForegroundService : Service
         if (ReferenceEquals(_stopRequestedFor, proc))
         {
             AndroidClientDiagnostics.Events.Record(ClientEventLevel.Info, "gateway", "gateway_exited",
-                ("exit_code", exitCode), ("intentional", true), ("uptime_ms", uptimeMs));
+                ("pid", pid), ("exit_code", exitCode), ("intentional", true), ("uptime_ms", uptimeMs));
             return;
         }
 
@@ -209,7 +212,7 @@ public sealed class GatewayForegroundService : Service
         }
 
         AndroidClientDiagnostics.Events.Record(ClientEventLevel.Error, "gateway", "gateway_exited",
-            ("exit_code", exitCode), ("intentional", false), ("uptime_ms", uptimeMs),
+            ("pid", pid), ("exit_code", exitCode), ("intentional", false), ("uptime_ms", uptimeMs),
             ("output_tail", _outputTail.Snapshot(20)));
     }
 
@@ -351,6 +354,7 @@ public sealed class GatewayForegroundService : Service
 
         SysProcess proc = SysProcess.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start local gateway '{exe}'.");
+        int pid = proc.Id;
 
         _logWriter?.Dispose();
         var logStream = new FileStream(paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
@@ -387,7 +391,7 @@ public sealed class GatewayForegroundService : Service
                 UpdateNotificationSafe();
             }
 
-            RecordExit(proc, startedAt);
+            RecordExit(proc, pid, startedAt);
         };
 
         _ownedProcess = proc;

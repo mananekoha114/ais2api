@@ -160,6 +160,25 @@ public sealed class ClientEventLogTests : IDisposable
     }
 
     [Fact]
+    public void Record_TwoGatewayStartsWithTheSameTiming_AreOneRepeat_UnlessThePidDiffers()
+    {
+        // Startup times come from Environment.TickCount64, which moves in ~15.6 ms steps on
+        // Windows, so two quick restarts often report the same startup_ms.
+        ClientEventLog log = Create();
+        log.Record(ClientEventLevel.Info, "gateway", "gateway_started", ("initialized_now", false), ("startup_ms", 1016L));
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        log.Record(ClientEventLevel.Info, "gateway", "gateway_started", ("initialized_now", false), ("startup_ms", 1016L));
+        Assert.Single(log.ReadLines());
+
+        log.Clear();
+        log.Record(ClientEventLevel.Info, "gateway", "gateway_started", ("pid", 4100), ("initialized_now", false), ("startup_ms", 1016L));
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        log.Record(ClientEventLevel.Info, "gateway", "gateway_started", ("pid", 4188), ("initialized_now", false), ("startup_ms", 1016L));
+        int[] pids = [.. log.ReadLines().Select(static line => JsonDocument.Parse(line).RootElement.GetProperty("pid").GetInt32())];
+        Assert.Equal(new[] { 4100, 4188 }, pids);
+    }
+
+    [Fact]
     public void Record_RotatesAndKeepsBothFilesInOrder()
     {
         ClientEventLog log = Create();
