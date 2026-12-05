@@ -14,7 +14,9 @@ using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
+using Ais2Api.Client.UI.Views;
 using Avalonia;
+using Avalonia.Controls.Platform;
 using Xunit;
 
 namespace Ais2Api.Client.UI.Tests;
@@ -157,6 +159,8 @@ public sealed class ShellTests
             nameof(MainShellViewModel.AreBottomTabsVisible),
             nameof(MainShellViewModel.RootPadding),
             nameof(MainShellViewModel.BottomTabsPadding),
+            nameof(MainShellViewModel.DialogOverlayPadding),
+            nameof(MainShellViewModel.DialogFooterBottomPadding),
         ];
         foreach (string name in derived)
         {
@@ -166,6 +170,74 @@ public sealed class ShellTests
         // Layout passes of an unmeasured view report zero; they must not reset the layout.
         shell.UpdateViewportWidth(0);
         Assert.Equal(500, shell.ViewportWidth);
+    }
+
+    [Theory]
+    [InlineData(InputPaneState.Open, 0, 581, 411, 289, 891, 21, 310)] // Android 15+ edge-to-edge: OccludedRect sits above safeBottom
+    [InlineData(InputPaneState.Open, 0, 536, 411, 289, 825, 0, 289)] // Android 9-14 non-edge-to-edge: safeBottom is zero
+    [InlineData(InputPaneState.Open, 0, 581, 411, 310, 891, 21, 310)] // OccludedRect already reaches ClientSize.Height (no double counting)
+    [InlineData(InputPaneState.Closed, 0, 581, 411, 289, 891, 21, 0)] // Closed keyboard
+    [InlineData(InputPaneState.Open, 0, 581, 411, 0, 891, 21, 0)] // Zero height
+    [InlineData(InputPaneState.Open, 0, 581, 411, -10, 891, 21, 0)] // Negative height
+    [InlineData(InputPaneState.Open, 0, 581, 411, double.NaN, 891, 21, 0)] // NaN height
+    [InlineData(InputPaneState.Open, 0, 581, 411, double.PositiveInfinity, 891, 21, 0)] // Non-finite height
+    [InlineData(InputPaneState.Open, 0, 200, 411, 200, 891, 21, 221)] // Floating keyboard mid-screen: gap bounded by safeBottom
+    [InlineData(InputPaneState.Open, 0, 581, 411, 289, 891, -5, 289)] // Negative safeBottom ignored
+    [InlineData(InputPaneState.Open, 0, 581, 411, 289, 891, double.NaN, 289)] // NaN safeBottom ignored
+    public void ComputeInputPaneBottomInset_HandlesEdgeToEdgeAndEdgeCases(
+        InputPaneState state,
+        double rectX,
+        double rectY,
+        double rectWidth,
+        double rectHeight,
+        double clientHeight,
+        double safeAreaBottom,
+        double expected)
+    {
+        double actual = TopLevelShellInsetsSource.ComputeInputPaneBottomInset(
+            state,
+            new Rect(rectX, rectY, rectWidth, rectHeight),
+            clientHeight,
+            safeAreaBottom);
+
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task DialogInsets_TrackSafeAreaAndKeyboard_AndRaisePropertyChanged()
+    {
+        await using MainShellViewModel shell = CreateOfflineShell(out _);
+        shell.UpdateViewportWidth(412);
+
+        var raised = new List<string?>();
+        shell.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        shell.UpdateSafeAreaPadding(new Thickness(12, 45, 16, 21));
+
+        // Keyboard closed: dialog overlay preserves left/top/right and leaves bottom at 0 for edge-to-edge sheets,
+        // while the footer buttons clear the gesture navigation bar.
+        Assert.Equal(new Thickness(12, 45, 16, 0), shell.DialogOverlayPadding);
+        Assert.Equal(new Thickness(0, 0, 0, 21), shell.DialogFooterBottomPadding);
+        Assert.Contains(nameof(MainShellViewModel.DialogOverlayPadding), raised);
+        Assert.Contains(nameof(MainShellViewModel.DialogFooterBottomPadding), raised);
+
+        // Keyboard open: dialog overlay lifts above the IME and the footer bottom margin collapses to 0.
+        raised.Clear();
+        shell.UpdateInputPaneBottomInset(310);
+
+        Assert.Equal(new Thickness(12, 45, 16, 310), shell.DialogOverlayPadding);
+        Assert.Equal(default, shell.DialogFooterBottomPadding);
+        Assert.Contains(nameof(MainShellViewModel.DialogOverlayPadding), raised);
+        Assert.Contains(nameof(MainShellViewModel.DialogFooterBottomPadding), raised);
+
+        // Keyboard closed again: overlay bottom resets to 0 and footer padding restores safe-area bottom.
+        raised.Clear();
+        shell.UpdateInputPaneBottomInset(0);
+
+        Assert.Equal(new Thickness(12, 45, 16, 0), shell.DialogOverlayPadding);
+        Assert.Equal(new Thickness(0, 0, 0, 21), shell.DialogFooterBottomPadding);
+        Assert.Contains(nameof(MainShellViewModel.DialogOverlayPadding), raised);
+        Assert.Contains(nameof(MainShellViewModel.DialogFooterBottomPadding), raised);
     }
 
     [Fact]

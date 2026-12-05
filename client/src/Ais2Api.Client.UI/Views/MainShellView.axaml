@@ -688,163 +688,167 @@
     <Border Name="CommandPaletteLayer"
             IsVisible="{Binding IsCommandPaletteOpen}"
             Classes.minimal="{Binding IsMinimalMode}">
-      <Border Name="CommandPaletteCard" KeyboardNavigation.TabNavigation="Cycle">
-        <Grid RowDefinitions="Auto,*,Auto">
-          <Border Padding="12,8"
-                  BorderBrush="{DynamicResource Ais.DividerBrush}"
-                  BorderThickness="0,0,0,1">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-              <c:FluentIcon Icon="search"
-                            Width="16"
-                            Height="16"
-                            VerticalAlignment="Center"
-                            Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
-              <TextBox Name="CommandPaletteInput"
-                       Grid.Column="1"
-                       PlaceholderText="{x:Static l:Tr.CommandPalettePlaceholder}"
-                       AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
-                       Text="{Binding CommandPalette.Query, Mode=TwoWay}" />
-              <Button Grid.Column="2"
-                      Classes="subtle icon"
-                      Width="28"
-                      Height="28"
-                      Command="{Binding CloseCommandPaletteCommand}"
-                      ToolTip.Tip="{x:Static l:Tr.Close}"
-                      AutomationProperties.Name="{x:Static l:Tr.Close}">
-                <c:FluentIcon Icon="dismiss" Width="12" Height="12" />
-              </Button>
-            </Grid>
-          </Border>
-          <Panel Grid.Row="1">
-            <ListBox Name="CommandPaletteList"
-                     MaxHeight="360"
-                     ItemsSource="{Binding CommandPalette.FilteredItems}"
-                     SelectedItem="{Binding CommandPalette.SelectedItem, Mode=TwoWay}"
-                     AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
-                     IsVisible="{Binding CommandPalette.HasResults}">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:PaletteCommandItemViewModel">
-                  <Button Classes="subtle palette-row"
-                          Classes.selected="{Binding IsSelected}"
-                          IsEnabled="{Binding IsAvailable}"
-                          AutomationProperties.Name="{Binding Title}"
-                          Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).ExecutePaletteItemCommand}"
-                          CommandParameter="{Binding}">
-                    <Panel>
-                      <Border Width="3"
+      <Panel Margin="{Binding EffectiveShellPadding}">
+        <Border Name="CommandPaletteCard" KeyboardNavigation.TabNavigation="Cycle">
+          <Grid RowDefinitions="Auto,*,Auto">
+            <Border Padding="12,8"
+                    BorderBrush="{DynamicResource Ais.DividerBrush}"
+                    BorderThickness="0,0,0,1">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <c:FluentIcon Icon="search"
+                              Width="16"
                               Height="16"
-                              Margin="-8,0,0,0"
-                              CornerRadius="2"
-                              HorizontalAlignment="Left"
                               VerticalAlignment="Center"
-                              Background="{DynamicResource Ais.AccentBrush}"
-                              IsVisible="{Binding IsSelected}" />
-                      <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-                        <c:FluentIcon Grid.Column="0"
-                                      Icon="{Binding Icon}"
-                                      Width="16"
-                                      Height="16"
-                                      VerticalAlignment="Center"
-                                      Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
-                        <TextBlock Grid.Column="1"
-                                   VerticalAlignment="Center"
-                                   Classes="body truncate"
-                                   Text="{Binding Title}" />
-                        <TextBlock Grid.Column="2"
-                                   VerticalAlignment="Center"
-                                   Classes="caption tertiary"
-                                   Text="{Binding Category}" />
-                        <Border Grid.Column="3"
-                                Classes="kbd-badge"
+                              Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+                <TextBox Name="CommandPaletteInput"
+                         Grid.Column="1"
+                         PlaceholderText="{x:Static l:Tr.CommandPalettePlaceholder}"
+                         AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
+                         Text="{Binding CommandPalette.Query, Mode=TwoWay}" />
+                <Button Grid.Column="2"
+                        Classes="subtle icon"
+                        Width="28"
+                        Height="28"
+                        Command="{Binding CloseCommandPaletteCommand}"
+                        ToolTip.Tip="{x:Static l:Tr.Close}"
+                        AutomationProperties.Name="{x:Static l:Tr.Close}">
+                  <c:FluentIcon Icon="dismiss" Width="12" Height="12" />
+                </Button>
+              </Grid>
+            </Border>
+            <Panel Grid.Row="1">
+              <ListBox Name="CommandPaletteList"
+                       MaxHeight="360"
+                       ItemsSource="{Binding CommandPalette.FilteredItems}"
+                       SelectedItem="{Binding CommandPalette.SelectedItem, Mode=TwoWay}"
+                       AutomationProperties.Name="{x:Static l:Tr.CommandPaletteTitle}"
+                       IsVisible="{Binding CommandPalette.HasResults}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:PaletteCommandItemViewModel">
+                    <Button Classes="subtle palette-row"
+                            Classes.selected="{Binding IsSelected}"
+                            IsEnabled="{Binding IsAvailable}"
+                            AutomationProperties.Name="{Binding Title}"
+                            Command="{Binding $parent[UserControl].((vm:MainShellViewModel)DataContext).ExecutePaletteItemCommand}"
+                            CommandParameter="{Binding}">
+                      <Panel>
+                        <Border Width="3"
+                                Height="16"
+                                Margin="-8,0,0,0"
+                                CornerRadius="2"
+                                HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
-                                IsVisible="{Binding HasShortcut}">
-                          <TextBlock Classes="caption secondary mono" Text="{Binding ShortcutText}" />
-                        </Border>
-                      </Grid>
-                    </Panel>
-                  </Button>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-            <StackPanel HorizontalAlignment="Center"
-                        Margin="24,32"
-                        Spacing="6"
-                        IsVisible="{Binding CommandPalette.ShowEmptyState}">
-              <c:FluentIcon Icon="search"
-                            Width="24"
-                            Height="24"
-                            HorizontalAlignment="Center"
-                            Foreground="{DynamicResource Ais.TextTertiaryBrush}" />
-              <TextBlock HorizontalAlignment="Center"
-                         Classes="body-strong"
-                         Text="{x:Static l:Tr.CommandPaletteEmptyTitle}" />
-              <TextBlock HorizontalAlignment="Center"
-                         Classes="caption secondary"
-                         Text="{x:Static l:Tr.CommandPaletteEmptyMessage}" />
-            </StackPanel>
-          </Panel>
-          <Border Grid.Row="2"
-                  Padding="12,8"
-                  Background="{DynamicResource Ais.DialogFooterBrush}"
-                  BorderBrush="{DynamicResource Ais.DividerBrush}"
-                  BorderThickness="0,1,0,0">
-            <TextBlock Classes="caption tertiary"
-                       TextWrapping="Wrap"
-                       Text="{x:Static l:Tr.CommandPaletteFooterHint}" />
-          </Border>
-        </Grid>
-      </Border>
+                                Background="{DynamicResource Ais.AccentBrush}"
+                                IsVisible="{Binding IsSelected}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                          <c:FluentIcon Grid.Column="0"
+                                        Icon="{Binding Icon}"
+                                        Width="16"
+                                        Height="16"
+                                        VerticalAlignment="Center"
+                                        Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+                          <TextBlock Grid.Column="1"
+                                     VerticalAlignment="Center"
+                                     Classes="body truncate"
+                                     Text="{Binding Title}" />
+                          <TextBlock Grid.Column="2"
+                                     VerticalAlignment="Center"
+                                     Classes="caption tertiary"
+                                     Text="{Binding Category}" />
+                          <Border Grid.Column="3"
+                                  Classes="kbd-badge"
+                                  VerticalAlignment="Center"
+                                  IsVisible="{Binding HasShortcut}">
+                            <TextBlock Classes="caption secondary mono" Text="{Binding ShortcutText}" />
+                          </Border>
+                        </Grid>
+                      </Panel>
+                    </Button>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <StackPanel HorizontalAlignment="Center"
+                          Margin="24,32"
+                          Spacing="6"
+                          IsVisible="{Binding CommandPalette.ShowEmptyState}">
+                <c:FluentIcon Icon="search"
+                              Width="24"
+                              Height="24"
+                              HorizontalAlignment="Center"
+                              Foreground="{DynamicResource Ais.TextTertiaryBrush}" />
+                <TextBlock HorizontalAlignment="Center"
+                           Classes="body-strong"
+                           Text="{x:Static l:Tr.CommandPaletteEmptyTitle}" />
+                <TextBlock HorizontalAlignment="Center"
+                           Classes="caption secondary"
+                           Text="{x:Static l:Tr.CommandPaletteEmptyMessage}" />
+              </StackPanel>
+            </Panel>
+            <Border Grid.Row="2"
+                    Padding="12,8"
+                    Background="{DynamicResource Ais.DialogFooterBrush}"
+                    BorderBrush="{DynamicResource Ais.DividerBrush}"
+                    BorderThickness="0,1,0,0">
+              <TextBlock Classes="caption tertiary"
+                         TextWrapping="Wrap"
+                         Text="{x:Static l:Tr.CommandPaletteFooterHint}" />
+            </Border>
+          </Grid>
+        </Border>
+      </Panel>
     </Border>
 
     <!-- ContentDialog overlay, used on every platform. -->
     <Border Name="DialogLayer" IsVisible="{Binding IsModalOpen}" Classes.minimal="{Binding IsMinimalMode}">
-      <Border Name="DialogCard" KeyboardNavigation.TabNavigation="Cycle" Classes.wide="{Binding IsModalWide}">
-        <Grid RowDefinitions="*,Auto">
-          <ScrollViewer Background="{DynamicResource Ais.DialogBodyBrush}">
-            <StackPanel Name="DialogBody" Margin="24" Spacing="12">
-              <TextBlock Margin="0,0,0,4" Classes="subtitle" TextWrapping="Wrap" Text="{Binding ModalTitle}" />
-              <SelectableTextBlock TextWrapping="Wrap" Text="{Binding ModalMessage}" IsVisible="{Binding HasModalMessage}" />
-              <ContentControl Name="DialogContent"
-                              HorizontalContentAlignment="Stretch"
-                              Content="{Binding ModalContent}"
-                              IsVisible="{Binding HasModalContent}" />
-              <TextBox Name="DialogPrompt"
-                       IsVisible="{Binding IsModalPromptVisible}"
-                       PlaceholderText="{Binding ModalPromptPlaceholder}"
-                       AutomationProperties.Name="{Binding ModalTitle}"
-                       Text="{Binding ModalPromptText}"
-                       PasswordChar="{Binding ModalPasswordChar}" />
-            </StackPanel>
-          </ScrollViewer>
-          <Border Name="DialogFooter"
-                  Grid.Row="1"
-                  Background="{DynamicResource Ais.DialogFooterBrush}"
-                  BorderBrush="{DynamicResource Ais.CardStrokeBrush}"
-                  BorderThickness="0,1,0,0">
-            <UniformGrid Rows="1" ColumnSpacing="8" Margin="{Binding BottomTabsPadding}">
-              <Button Name="DialogPrimary"
-                      Classes.accent="{Binding !IsModalDanger}"
-                      Classes.danger="{Binding IsModalDanger}"
-                      Classes="block"
-                      IsDefault="{Binding !HasModalContent}"
-                      IsCancel="{Binding !IsModalCancelVisible}"
-                      IsEnabled="{Binding IsModalPrimaryEnabled}"
-                      Content="{Binding ModalConfirmText}"
-                      Command="{Binding ConfirmModalCommand}" />
-              <Button Classes="block"
-                      IsVisible="{Binding IsModalSecondaryVisible}"
-                      Content="{Binding ModalSecondaryText}"
-                      Command="{Binding SecondaryModalCommand}" />
-              <Button Classes="block"
-                      IsCancel="{Binding IsModalCancelVisible}"
-                      IsVisible="{Binding IsModalCancelVisible}"
-                      IsEnabled="{Binding IsModalCloseEnabled}"
-                      Content="{Binding ModalCancelText}"
-                      Command="{Binding CancelModalCommand}" />
-            </UniformGrid>
-          </Border>
-        </Grid>
-      </Border>
+      <Panel Margin="{Binding DialogOverlayPadding}">
+        <Border Name="DialogCard" KeyboardNavigation.TabNavigation="Cycle" Classes.wide="{Binding IsModalWide}">
+          <Grid RowDefinitions="*,Auto">
+            <ScrollViewer Background="{DynamicResource Ais.DialogBodyBrush}">
+              <StackPanel Name="DialogBody" Margin="24" Spacing="12">
+                <TextBlock Margin="0,0,0,4" Classes="subtitle" TextWrapping="Wrap" Text="{Binding ModalTitle}" />
+                <SelectableTextBlock TextWrapping="Wrap" Text="{Binding ModalMessage}" IsVisible="{Binding HasModalMessage}" />
+                <ContentControl Name="DialogContent"
+                                HorizontalContentAlignment="Stretch"
+                                Content="{Binding ModalContent}"
+                                IsVisible="{Binding HasModalContent}" />
+                <TextBox Name="DialogPrompt"
+                         IsVisible="{Binding IsModalPromptVisible}"
+                         PlaceholderText="{Binding ModalPromptPlaceholder}"
+                         AutomationProperties.Name="{Binding ModalTitle}"
+                         Text="{Binding ModalPromptText}"
+                         PasswordChar="{Binding ModalPasswordChar}" />
+              </StackPanel>
+            </ScrollViewer>
+            <Border Name="DialogFooter"
+                    Grid.Row="1"
+                    Background="{DynamicResource Ais.DialogFooterBrush}"
+                    BorderBrush="{DynamicResource Ais.CardStrokeBrush}"
+                    BorderThickness="0,1,0,0">
+              <UniformGrid Rows="1" ColumnSpacing="8" Margin="{Binding DialogFooterBottomPadding}">
+                <Button Name="DialogPrimary"
+                        Classes.accent="{Binding !IsModalDanger}"
+                        Classes.danger="{Binding IsModalDanger}"
+                        Classes="block"
+                        IsDefault="{Binding !HasModalContent}"
+                        IsCancel="{Binding !IsModalCancelVisible}"
+                        IsEnabled="{Binding IsModalPrimaryEnabled}"
+                        Content="{Binding ModalConfirmText}"
+                        Command="{Binding ConfirmModalCommand}" />
+                <Button Classes="block"
+                        IsVisible="{Binding IsModalSecondaryVisible}"
+                        Content="{Binding ModalSecondaryText}"
+                        Command="{Binding SecondaryModalCommand}" />
+                <Button Classes="block"
+                        IsCancel="{Binding IsModalCancelVisible}"
+                        IsVisible="{Binding IsModalCancelVisible}"
+                        IsEnabled="{Binding IsModalCloseEnabled}"
+                        Content="{Binding ModalCancelText}"
+                        Command="{Binding CancelModalCommand}" />
+              </UniformGrid>
+            </Border>
+          </Grid>
+        </Border>
+      </Panel>
     </Border>
   </Panel>
 </UserControl>
