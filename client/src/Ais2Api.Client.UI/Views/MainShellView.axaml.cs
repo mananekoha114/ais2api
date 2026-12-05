@@ -8,7 +8,6 @@ using System.ComponentModel;
 using Ais2Api.Client.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Platform;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -26,16 +25,24 @@ public partial class MainShellView : UserControl
         AvaloniaProperty.Register<MainShellView, Thickness>(nameof(TitleBarInset));
 
     private static readonly Thickness TitleBarPadding = new(4, 0, 12, 0);
+    private static readonly Func<TopLevel, IShellInsetsSource> DefaultInsetsSourceFactory =
+        static topLevel => new TopLevelShellInsetsSource(topLevel);
 
+    private readonly Func<TopLevel, IShellInsetsSource>? _insetsSourceFactory;
     private TopLevel? _topLevel;
-    private IInsetsManager? _insetsManager;
-    private IInputPane? _inputPane;
+    private IShellInsetsSource? _insetsSource;
     private MainShellViewModel? _viewModel;
     private IInputElement? _focusBeforeDialog;
     private IInputElement? _focusBeforePalette;
 
     public MainShellView()
+        : this(null)
     {
+    }
+
+    public MainShellView(Func<TopLevel, IShellInsetsSource>? insetsSourceFactory)
+    {
+        _insetsSourceFactory = insetsSourceFactory;
         InitializeComponent();
         SizeChanged += OnShellSizeChanged;
         PaneDismiss.PointerPressed += OnPaneDismissPressed;
@@ -79,6 +86,8 @@ public partial class MainShellView : UserControl
             {
                 _viewModel.UpdateViewportWidth(Bounds.Width);
             }
+
+            SyncInsetsToViewModel();
         }
     }
 
@@ -104,19 +113,9 @@ public partial class MainShellView : UserControl
         _topLevel = topLevel;
         _topLevel.BackRequested += OnBackRequested;
 
-        _insetsManager = topLevel.InsetsManager;
-        if (_insetsManager is not null)
-        {
-            _insetsManager.SafeAreaChanged += OnSafeAreaChanged;
-            ApplySafeArea(_insetsManager.SafeAreaPadding);
-        }
-
-        _inputPane = topLevel.InputPane;
-        if (_inputPane is not null)
-        {
-            _inputPane.StateChanged += OnInputPaneStateChanged;
-            ApplyInputPane(_inputPane.State, _inputPane.OccludedRect);
-        }
+        _insetsSource = (_insetsSourceFactory ?? DefaultInsetsSourceFactory)(topLevel);
+        _insetsSource.Changed += OnInsetsSourceChanged;
+        SyncInsetsToViewModel();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -399,27 +398,17 @@ public partial class MainShellView : UserControl
         }
     }
 
-    private void OnSafeAreaChanged(object? sender, SafeAreaChangedArgs e) =>
-        ApplySafeArea(e.SafeAreaPadding);
+    private void OnInsetsSourceChanged(object? sender, EventArgs e) => SyncInsetsToViewModel();
 
-    private void OnInputPaneStateChanged(object? sender, InputPaneStateEventArgs e) =>
-        ApplyInputPane(e.NewState, e.EndRect);
-
-    private void ApplySafeArea(Thickness padding)
+    private void SyncInsetsToViewModel()
     {
-        if (DataContext is MainShellViewModel vm)
+        if (_insetsSource is null || DataContext is not MainShellViewModel vm)
         {
-            vm.UpdateSafeAreaPadding(padding);
+            return;
         }
-    }
 
-    private void ApplyInputPane(InputPaneState state, Rect occludedRect)
-    {
-        if (DataContext is MainShellViewModel vm)
-        {
-            double bottomInset = state == InputPaneState.Open ? occludedRect.Height : 0.0;
-            vm.UpdateInputPaneBottomInset(bottomInset);
-        }
+        vm.UpdateSafeAreaPadding(_insetsSource.SafeAreaPadding);
+        vm.UpdateInputPaneBottomInset(_insetsSource.InputPaneBottomInset);
     }
 
     private void DetachTopLevel()
@@ -430,16 +419,11 @@ public partial class MainShellView : UserControl
             _topLevel = null;
         }
 
-        if (_insetsManager is not null)
+        if (_insetsSource is not null)
         {
-            _insetsManager.SafeAreaChanged -= OnSafeAreaChanged;
-            _insetsManager = null;
-        }
-
-        if (_inputPane is not null)
-        {
-            _inputPane.StateChanged -= OnInputPaneStateChanged;
-            _inputPane = null;
+            _insetsSource.Changed -= OnInsetsSourceChanged;
+            _insetsSource.Dispose();
+            _insetsSource = null;
         }
     }
 }

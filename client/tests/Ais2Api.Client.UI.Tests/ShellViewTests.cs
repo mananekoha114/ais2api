@@ -139,4 +139,166 @@ public sealed class ShellViewTests(HeadlessSessionFixture fixture)
             await shell.DisposeAsync();
             return true;
         }, CancellationToken.None);
+
+    [Fact]
+    public Task ShellHostView_DisablesAutoSafeAreaPadding_AndKeepsHostPaddingZero() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+                static (_, _) => throw new InvalidOperationException("Shell view tests never open a transport."));
+            var shell = new MainShellViewModel(ctx);
+            var source = new FakeShellInsetsSource(new Thickness(0, 45, 0, 21));
+            var host = new ShellHostView(_ => source) { DataContext = shell };
+            var window = new Window { Width = 412, Height = 915, Content = host };
+
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(TopLevel.GetAutoSafeAreaPadding(host));
+            Assert.Equal(default, host.Padding);
+
+            window.Close();
+            await shell.DisposeAsync();
+            return true;
+        }, CancellationToken.None);
+
+    [Fact]
+    public Task MainShellView_RefreshesSafeAreaWhenInsetsSourceUpdatesAfterScaling() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+                static (_, _) => throw new InvalidOperationException("Shell view tests never open a transport."));
+            var shell = new MainShellViewModel(ctx);
+            var source = new FakeShellInsetsSource(new Thickness(0, 118, 0, 56));
+            var host = new ShellHostView(_ => source);
+            var window = new Window { Width = 412, Height = 915, Content = host };
+
+            // Attach the visual tree before assigning DataContext to verify post-attach DataContext sync.
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            host.DataContext = shell;
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Grid shellRoot = host.Shell.FindControl<Grid>("ShellRoot")!;
+            Border bottomTabs = host.Shell.FindControl<Border>("BottomTabs")!;
+
+            Assert.Equal(new Thickness(0, 118, 0, 56), shell.SafeAreaPadding);
+            Assert.Equal(new Thickness(0, 118, 0, 0), shell.RootPadding);
+            Assert.Equal(new Thickness(0, 0, 0, 56), shell.BottomTabsPadding);
+            Assert.Equal(new Thickness(0, 118, 0, 0), shellRoot.Margin);
+            Assert.Equal(new Thickness(0, 0, 0, 56), bottomTabs.Padding);
+            Assert.Equal(default, host.Padding);
+
+            // Simulate TopLevel.ScalingChanged updating safe-area padding from raw px to DIPs.
+            source.Update(new Thickness(0, 45, 0, 21));
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal(new Thickness(0, 45, 0, 21), shell.SafeAreaPadding);
+            Assert.Equal(new Thickness(0, 45, 0, 0), shell.RootPadding);
+            Assert.Equal(new Thickness(0, 0, 0, 21), shell.BottomTabsPadding);
+            Assert.Equal(new Thickness(0, 45, 0, 0), shellRoot.Margin);
+            Assert.Equal(new Thickness(0, 0, 0, 21), bottomTabs.Padding);
+            Assert.Equal(default, host.Padding);
+
+            window.Close();
+            await shell.DisposeAsync();
+            return true;
+        }, CancellationToken.None);
+
+    [Fact]
+    public Task ShellHostView_Rebuild_DisposesPreviousInsetsSource_AndKeepsAutoSafeAreaDisabled() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+                static (_, _) => throw new InvalidOperationException("Shell view tests never open a transport."));
+            var shell = new MainShellViewModel(ctx);
+            var created = new List<FakeShellInsetsSource>();
+            Thickness nextInitial = new(0, 45, 0, 21);
+
+            var host = new ShellHostView(_ =>
+            {
+                var source = new FakeShellInsetsSource(nextInitial);
+                created.Add(source);
+                return source;
+            })
+            {
+                DataContext = shell,
+            };
+            var window = new Window { Width = 412, Height = 915, Content = host };
+
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Single(created);
+            Assert.False(created[0].IsDisposed);
+            Assert.Equal(new Thickness(0, 45, 0, 21), shell.SafeAreaPadding);
+            Assert.False(TopLevel.GetAutoSafeAreaPadding(host));
+
+            nextInitial = new Thickness(0, 32, 0, 18);
+            host.Rebuild();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, created.Count);
+            Assert.True(created[0].IsDisposed);
+            Assert.False(created[1].IsDisposed);
+            Assert.Equal(new Thickness(0, 32, 0, 18), shell.SafeAreaPadding);
+            Assert.False(TopLevel.GetAutoSafeAreaPadding(host));
+
+            // Updates on the rebuilt source propagate; the old detached source no longer affects the shell.
+            created[0].Update(new Thickness(0, 99, 0, 99));
+            Assert.Equal(new Thickness(0, 32, 0, 18), shell.SafeAreaPadding);
+
+            created[1].Update(new Thickness(0, 40, 0, 20));
+            Assert.Equal(new Thickness(0, 40, 0, 20), shell.SafeAreaPadding);
+
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(created[1].IsDisposed);
+
+            await shell.DisposeAsync();
+            return true;
+        }, CancellationToken.None);
+
+    [Fact]
+    public Task TopLevelShellInsetsSource_AttachesAndDisposesCleanly_OnDesktopWindow() =>
+        fixture.Session.Dispatch(() =>
+        {
+            var window = new Window { Width = 800, Height = 600 };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var source = new TopLevelShellInsetsSource(window);
+            Assert.Equal(default, source.SafeAreaPadding);
+            Assert.Equal(0.0, source.InputPaneBottomInset);
+
+            source.Dispose();
+            source.Dispose();
+
+            window.Close();
+            return true;
+        }, CancellationToken.None);
+
+    private sealed class FakeShellInsetsSource(Thickness initialSafeArea, double initialInputPaneBottomInset = 0.0)
+        : IShellInsetsSource
+    {
+        public Thickness SafeAreaPadding { get; private set; } = initialSafeArea;
+
+        public double InputPaneBottomInset { get; private set; } = initialInputPaneBottomInset;
+
+        public bool IsDisposed { get; private set; }
+
+        public event EventHandler? Changed;
+
+        public void Update(Thickness safeAreaPadding, double inputPaneBottomInset = 0.0)
+        {
+            SafeAreaPadding = safeAreaPadding;
+            InputPaneBottomInset = inputPaneBottomInset;
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        public void Dispose() => IsDisposed = true;
+    }
 }

@@ -339,6 +339,30 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
     public Thickness BottomTabsPadding => new(0.0, 0.0, 0.0, ComputeEffectiveShellPadding(SafeAreaPadding, 0.0).Bottom);
 
+    /// <summary>
+    /// Overlay padding around the dialog card: keeps left/top/right clear of cutouts and status bars,
+    /// and lifts the bottom edge above the soft keyboard while letting closed bottom sheets stay edge-to-edge.
+    /// </summary>
+    public Thickness DialogOverlayPadding
+    {
+        get
+        {
+            Thickness effective = EffectiveShellPadding;
+            return new Thickness(
+                effective.Left,
+                effective.Top,
+                effective.Right,
+                InputPaneBottomInset > 0.0 ? effective.Bottom : 0.0);
+        }
+    }
+
+    /// <summary>
+    /// Bottom margin for dialog footer buttons: avoids the gesture navigation bar when the keyboard is
+    /// closed, and collapses to zero once <see cref="DialogOverlayPadding"/> lifts the dialog above the IME.
+    /// </summary>
+    public Thickness DialogFooterBottomPadding =>
+        InputPaneBottomInset > 0.0 ? default : BottomTabsPadding;
+
     public static ShellLayoutMode ResolveLayoutMode(double width) =>
         width >= ExpandedMinWidth ? ShellLayoutMode.Expanded
         : width > MinimalMaxWidth ? ShellLayoutMode.Compact
@@ -385,6 +409,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         OnPropertyChanged(nameof(AreBottomTabsVisible));
         OnPropertyChanged(nameof(RootPadding));
         OnPropertyChanged(nameof(BottomTabsPadding));
+        OnPropertyChanged(nameof(DialogOverlayPadding));
+        OnPropertyChanged(nameof(DialogFooterBottomPadding));
     }
 
     public void UpdateViewportWidth(double width)

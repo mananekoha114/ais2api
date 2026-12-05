@@ -24,9 +24,20 @@ public sealed class ShellHostView : Decorator
     public static readonly StyledProperty<Thickness> TitleBarInsetProperty =
         AvaloniaProperty.Register<ShellHostView, Thickness>(nameof(TitleBarInset));
 
+    private readonly Func<TopLevel, IShellInsetsSource>? _insetsSourceFactory;
+
     public ShellHostView()
+        : this(null)
     {
-        Shell = new MainShellView();
+    }
+
+    public ShellHostView(Func<TopLevel, IShellInsetsSource>? insetsSourceFactory)
+    {
+        _insetsSourceFactory = insetsSourceFactory;
+        // MainShellView owns safe-area and input-pane insets so backgrounds, bottom tabs,
+        // and full-screen scrims stay edge-to-edge without TopLevel adding a second padding layer.
+        TopLevel.SetAutoSafeAreaPadding(this, false);
+        Shell = new MainShellView(_insetsSourceFactory);
         Child = Shell;
     }
 
@@ -46,7 +57,7 @@ public sealed class ShellHostView : Decorator
     public void Rebuild()
     {
         (DataContext as MainShellViewModel)?.ApplyLanguage();
-        Shell = new MainShellView { TitleBarInset = TitleBarInset };
+        Shell = new MainShellView(_insetsSourceFactory) { TitleBarInset = TitleBarInset };
         Child = Shell;
         ShellRebuilt?.Invoke(this, EventArgs.Empty);
     }
