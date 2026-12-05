@@ -19,7 +19,7 @@ public static class AcpProtocolConstants
     public const int MaxPingPayloadBytes = 64;
 
     public const string DefaultClientName = "ais2api-avalonia";
-    public const string DefaultClientVersion = "0.2.0";
+    public const string DefaultClientVersion = "0.3.0";
     public const string WebSocketPath = "/api/acp/v1";
     public const string EndpointFileName = "acp.endpoint.json";
     public const string UnixSocketFileName = "acp.sock";

@@ -20,7 +20,7 @@ public sealed record AcpHelloPayload
 {
     public int Version { get; init; } = 2;
     public string Client { get; init; } = "ais2api-avalonia";
-    public string ClientVersion { get; init; } = "0.2.0";
+    public string ClientVersion { get; init; } = "0.3.0";
     public string ClientNonce { get; init; } = string.Empty;
 }
 
