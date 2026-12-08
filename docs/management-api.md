@@ -123,7 +123,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 `GET /diagnostics` 的 `events` 是按后端统计的排查计数：`backends.<后端>.<事件>` 给出 `total`、`last_7_days`、`today`（按 UTC 日期）和 `last_at`，`since` 是上次重置统计的时间（Unix 秒）。后端为 `camoufox`、`spidermonkey`，或自定义后端的 `custom`；事件有 `permission_denied`（403，包括随后被救回的）、`login_redirect`、`auth_cooldown`、`permission_cooldown`、`login_expired`、`terms_required`、`session_rebuild`、`browser_restart` 与 `backend_switch`（自动后端 6 小时切换）。`DELETE /stats` 会一并清零。
 
-`POST /diagnostics/export` 返回 `report: "ais2api-diagnostics"` 的安全报告，它不是在完整诊断上做脱敏，而是只复制白名单内的字段：版本、平台、服务状态、运行时版本与来源（含 `spidermonkey` 就绪状态）、浏览器适配状态、配置开关（代理只给协议）、按后端统计、账号（按顺序编号为 `account-N`，只有后端、当前生效后端、临时切换截止时间、状态和冷却）、最近 50 条故障、拥塞与后端切换事件（`recent`，含 `upstream_congestion`）、最近 300 条事件的时间线（`timeline`）和日志大小与最后写入时间。报告不含 Cookie、邮箱、账号 ID、请求 ID、请求内容、本机路径、代理地址、模型别名、User-Agent 和 GPU 字符串。
+`POST /diagnostics/export` 返回 `report: "ais2api-diagnostics"` 的安全报告，它不是在完整诊断上做脱敏，而是只复制白名单内的字段：版本、平台、服务状态、运行时版本与来源（含 `spidermonkey` 就绪状态）、浏览器适配状态、配置开关（代理只给协议）、按后端统计、账号（按顺序编号为 `account-N`，只有后端、当前生效后端、临时切换截止时间、状态和冷却）、最近 50 条故障、拥塞与后端切换事件（`recent`，含 `generation_attempt_failed` 与 `upstream_congestion`）、最近 300 条事件的时间线（`timeline`，含安全数值/枚举字段如 `backend`、`ttft_ms`、token 计数、`phase`、`network_detail`、`route` 模板与白名单后端事件）以及日志来源类型、大小与最后写入时间。报告不含 Cookie、邮箱、账号 ID、请求 ID、请求内容、本机路径、代理地址、URL 查询串、模型别名、User-Agent 和 GPU 字符串。
 
 `timeline` 按时间先后排列，每条有 `timestamp` 和 `event`，其余字段按事件逐类列入白名单：错误码、状态码、后端、尝试次数、耗时、字节数和开关。请求 ID 按报告内首次出现的顺序换成 `r1`、`r2`…，同一请求的尝试、故障和结果仍能对上，`recent` 里的同一请求用同一个编号。参数名、线上字段位置这类列表只给个数，异常消息与上游原始错误文本从不复制；不在白名单里的事件只保留名称和时间。冷却与上游重试相关安全事件与字段包括：
 
@@ -196,24 +196,40 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 ## 日志与断点续读
 
+`/capabilities` 的 `logs` 对象同时声明 `tail_mode: true`、`server_filter: true` 与 `push: true`。以下查询参数在 HTTP（`/logs`、`/logs/stream`）与 ACP（`domain.logs.read`、`logs.tail`）上保持一致。
+
 ### 日志来源
 
-- 省略 `source` 时读取结构化的管理日志（journal）。
-- `GET /logs/sources` 列出原始日志来源，包括 `service`、`management` 以及 `browser-X.log`、`camoufox-X.log` 等浏览器日志，每项给出 `bytes` 和最后写入时间 `modified`（Unix 秒）。请使用返回的来源标识，不要自行拼接文件路径。
-- 要显示全部日志：列出来源、读取各来源的完整历史、跟随活动来源，并定期刷新来源列表以发现新的浏览器会话。
-- 管理日志同时镜像到 stderr，因此也可能出现在 `service` 原始来源中。前台 `serve` 总会记录服务事件；`service.log` 由后台 `start` 创建。
+- 省略 `source` 或传 `source=journal` 时读取结构化的管理日志（journal）。
+- `GET /logs/sources` 列出原始日志来源，每项给出 `id`、`kind`（`"service"` | `"browser"` | `"raw_journal"`）、`bytes` 和最后写入时间 `modified`（Unix 秒）。浏览器日志按 `modified` 倒序排列（最新会话在前）。请使用返回的来源标识，不要自行拼接文件路径。
+- 后台 `start` 将 stderr 重定向到 `service.log` 时，已持久化到 `management.log` 的结构化 JSON 行不会再重复镜像写入 `service.log`（`service.log` 仅保留进程启动、崩溃与非结构化 stderr）；交互终端、管道和 Docker 容器中的 stderr 输出保持不变。
 - 原始数据以 base64 传输，可以无损传递任意字节和被拆开的 UTF-8 序列。游标是不透明的，且只对所属来源有效，不要混用。
 
-### 读取历史
+### 结构化记录格式与默认降噪
 
-`GET /logs` 接受 `cursor`（默认 `0`）和 `limit`（1–500，默认 100）。管理日志每批最多 256 KiB；原始来源每批最多传输 48 KiB，并返回 `next_cursor` 与 `has_more`。读取管理日志不会等待 fsync。
+- 每条结构化记录包含 `timestamp`（Unix 秒）、`id`（24 位十六进制）、`event`（小写蛇形）与显式 `level`（`"debug"` | `"info"` | `"warn"` | `"error"`）。读取旧日志缺失 `level` 时按事件规则自动推导。
+- `http_request` 记录静态白名单 `route` 模板（不含路径参数或查询串）、`method`、`elapsed_ms` 与可选 `request_id`。默认仅审计 `status >= 400`、写操作（`POST` / `PUT` / `PATCH` / `DELETE`）、鉴权失败及数据面失败；静态资源、`/health`、`/ready`、`/logs*`、`/api/acp/v1`、只读 `GET <400` 管理轮询以及成功的常规生成请求（已由 `generation` 记录覆盖）默认不刷入 `management.log`。
+- 生成链路事件包含：`generation_attempt`（含 `model`、`backend`、可选 `probed`）、每次失败尝试必记的 `generation_attempt_failed`（含 `attempt`、`round`、`elapsed_ms`、`status`、`code`、`upstream_status`、`rpc_code`、`quota_scope`、`phase`、`network_detail`、`action`、`delivered`）、终态 `generation`（补充 `account_id`、`backend`、`endpoint`、`rounds`、可选 `ttft_ms` / `input_tokens` / `output_tokens` / `thought_tokens` / `finish_reason`，失败时附带 `http_status` / `upstream_status` / `rpc_code` / `phase` / `network_detail`），以及覆盖网络、代理与超时的 `browser_failure`。
+- 后端事件（`spidermonkey_vm`、`spidermonkey_vm_refresh_timeout`、`spidermonkey_redirect`（仅保留 host+path）、`spidermonkey_interpreter`、`spidermonkey_identity`、`camoufox_identity`、`camoufox_properties_dropped`、`backend_migrated`）在 `serve` 运行期间统一汇入 `management.log`。
 
+### 读取历史与尾部查询
+
+`GET /logs` 支持以下参数（全部可选，向后兼容）：
+
+- 顺序分页：`cursor`（默认 `0`）与 `limit`（1–500，默认 100）。管理日志每批最多 256 KiB；原始来源每批最多传输 48 KiB，返回 `next_cursor` 与 `has_more`。读取管理日志不会等待 fsync。
+- 结构化尾部读取：`tail`（1–2000，仅适用于 journal，与显式 `cursor` 互斥）。从文件尾部反向分块扫描（跨连续的 `management.1.log`），按时间正序返回最近 N 条匹配记录，同时返回 `next_cursor`（文件末尾游标）、`has_more: false` 与 `oldest_cursor`。
+- 原始来源尾部读取：`tail_bytes`（1–1048576，仅适用于原始源，与显式 `cursor` 互斥）。从文件末尾回退指定字节并自动对齐到下一个行首；跳过文件头部时返回 `truncated_head: true`，后续可继续使用 `next_cursor` 分页或跟随。
+- 服务端筛选（仅适用于 journal，可与 `cursor` 或 `tail` 组合）：
+  - `min_level`：`debug` | `info` | `warn` | `error`
+  - `events`：逗号分隔的事件名（如 `generation,account_failure`）
+  - `request_id`、`account_id`：精确匹配
+  - `q`：不区分大小写的子串搜索
 - 日志会一直保留到本地显式删除。`management.log` 超过 8 MiB 时轮转为 `management.1.log`（保留一份），游标在轮转后仍单调递增；后台运行时 `service.log` 超过 8 MiB 也会复制为 `service.1.log` 后截断。
 - 原始来源文件变小时返回 `409 log_truncated`，请从头重新打开。
 
 ### 实时流
 
-`GET /logs/stream` 先回放历史，追上后每 200 毫秒读取新数据：
+`GET /logs/stream` 支持与 `GET /logs` 相同的 `source`、`cursor`、`limit`、`tail`、`tail_bytes` 与筛选参数。追上末尾后，结构化日志由落盘完成通知即时唤醒推送（替代空轮询），原始来源保持 200 毫秒轮询；空闲时每 5 秒发送心跳注释：
 
 - SSE 数据事件为 `event: logs`、`id: <next_cursor>`；空闲时发送心跳注释。
 - 断线后用 `Last-Event-ID` 或显式的 `cursor` 查询参数（优先）续读。

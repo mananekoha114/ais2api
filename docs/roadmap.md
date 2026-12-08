@@ -59,3 +59,10 @@
 - RikkaHub `includeServerSideToolInvocations` 要求的额外调用记录未实现。
 - 没有 Files、embeddings、独立的图片/音频接口；Responses 没有服务端存储与续接。
 - 分区 Cookie 不支持。
+
+### 日志功能后续演进（P4 & P5）
+
+结构化日志级别、默认降噪、生成链路与网络细分诊断（P1）、尾部读取/服务端筛选/事件推送唤醒（P2）以及 WebUI 与跨平台客户端日志体验升级（P3）已规划并推进；以下两项留待后续独立排期：
+
+- **P4（CLI `ais2api logs` 子命令与 `AIS2API_LOG_LEVEL`）**：新增离线/在线直读本地日志的 `ais2api logs` 子命令，支持 `--tail`、`-f/--follow`、`--level`、`--event`、`--request`、`--account`、`--grep`、`--source`、`--json/--text` 及轮转跟踪，并引入 `AIS2API_LOG_LEVEL` 环境变量控制控制台输出级别。
+- **P5（`logging` 配置节与限时诊断模式）**：在 `config.json` 中新增可热更新的 `logging` 配置节（`level`、`http_audit`、`rotate_mb`、`keep_files`、`mirror_to_service_log`），以及仅内存生效、5/10/30 分钟后自动回落的 `diagnostics.debug_logging` 限时调试窗口。
