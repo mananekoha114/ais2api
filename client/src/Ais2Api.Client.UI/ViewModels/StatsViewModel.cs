@@ -598,13 +598,29 @@ public sealed partial class StatsViewModel : ModuleViewModelBase, IRefreshable
             return;
         }
 
-        await Context.Dialogs.ShowAsync(new DialogRequest(Tr.RequestDetailsTitle, string.Empty)
+        DialogResult result = await Context.Dialogs.ShowAsync(new DialogRequest(Tr.RequestDetailsTitle, string.Empty)
         {
             Content = new RequestDetailsViewModel(Context, detail),
             PrimaryText = Tr.CopyRequestId,
+            SecondaryText = Tr.ViewLogs,
             CloseText = Tr.Close,
             IsWide = true,
         }).ConfigureAwait(false);
+
+        if (result.Button == DialogButton.Secondary && !string.IsNullOrEmpty(detail.Id))
+        {
+            RequestLogTrace(requestId: detail.Id);
+        }
+    }
+
+    /// <summary>Jumps to the logs page focused on the given request's <c>request_id</c>.</summary>
+    [RelayCommand]
+    public void ViewRequestLogs(RequestHistoryRowViewModel? row)
+    {
+        if (row is not null && !string.IsNullOrEmpty(row.Id))
+        {
+            RequestLogTrace(requestId: row.Id);
+        }
     }
 
     [RelayCommand]

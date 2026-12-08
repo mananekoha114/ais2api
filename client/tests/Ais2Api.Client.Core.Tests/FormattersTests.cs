@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using Ais2Api.Acp.Models;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
 using Xunit;
@@ -250,7 +251,9 @@ public sealed class FormattersTests
 
         var jErr = ParseDict("""{"timestamp":1800000000,"event":"browser_failure","id":"req-1","code":"code7","empty":"","nil":null,"status":502}""");
         Assert.Equal(SemanticTone.Critical, GatewayFormatters.JournalTone(jErr));
-        Assert.Equal("code=code7  status=502", GatewayFormatters.SummarizeJournal(jErr));
+        Assert.Equal("code7 · HTTP 502", GatewayFormatters.SummarizeJournal(jErr));
+        var jUnknown = ParseDict("""{"timestamp":1800000000,"event":"custom_future_event","id":"req-1","level":"info","code":"x","empty":"","nil":null,"status":202}""");
+        Assert.Equal("code=x  status=202", GatewayFormatters.SummarizeJournal(jUnknown));
 
         Assert.Equal("Error: failed", GatewayFormatters.StripAnsi("\x1b[31mError\x1b[0m: failed"));
         Assert.Equal(SemanticTone.Critical, GatewayFormatters.RawTone("2026-11-16 [ERROR] request failed"));
@@ -522,6 +525,143 @@ public sealed class FormattersTests
             {
                 Details = new AccountProbeImportDetailsDto { Truncated = true, DiscardedOrigins = 2 },
             }));
+    }
+
+    [Fact]
+    public void JournalLevelToneDisplayLabelAndSummaries_HandleNewAndLegacyRecords()
+    {
+        // Explicit level takes precedence over event heuristics.
+        Assert.Equal(SemanticTone.Critical, GatewayFormatters.JournalTone(ParseDict("""{"event":"listening","level":"error"}""")));
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(ParseDict("""{"event":"listening","level":"warn"}""")));
+        Assert.Equal(SemanticTone.Neutral, GatewayFormatters.JournalTone(ParseDict("""{"event":"browser_failure","level":"info"}""")));
+        Assert.Equal(SemanticTone.Neutral, GatewayFormatters.JournalTone(ParseDict("""{"event":"browser_failure","level":"debug"}""")));
+        Assert.Equal("debug", GatewayFormatters.JournalLevel(ParseDict("""{"event":"spidermonkey_vm","level":"debug"}""")));
+
+        // Legacy generation records without explicit level infer tone & display label from error.
+        var genOk = ParseDict("""{"event":"generation","model":"models/gemini-3.1-flash-lite","backend":"spidermonkey","ttft_ms":340,"elapsed_ms":1800,"input_tokens":120,"output_tokens":450,"finish_reason":"STOP"}""");
+        var genFailed = ParseDict("""{"event":"generation","model":"gemini-3.1-pro","backend":"camoufox","error":"upstream_timeout","http_status":504,"upstream_status":504,"phase":"read","network_detail":"read_timeout","elapsed_ms":30200}""");
+        var genCancelled = ParseDict("""{"event":"generation","model":"gemini-3.1-flash-lite","error":"cancelled","elapsed_ms":520}""");
+
+        Assert.Equal(SemanticTone.Neutral, GatewayFormatters.JournalTone(genOk));
+        Assert.Equal(SemanticTone.Critical, GatewayFormatters.JournalTone(genFailed));
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(genCancelled));
+
+        Assert.Equal("生成完成", GatewayFormatters.EventDisplayLabel(genOk));
+        Assert.Equal("生成失败", GatewayFormatters.EventDisplayLabel(genFailed));
+        Assert.Equal("生成已取消", GatewayFormatters.EventDisplayLabel(genCancelled));
+
+        string okSummary = GatewayFormatters.SummarizeJournal(genOk);
+        Assert.Contains("gemini-3.1-flash-lite", okSummary);
+        Assert.Contains("SpiderMonkey", okSummary);
+        Assert.Contains("TTFT 340ms", okSummary);
+        Assert.Contains("1.8s", okSummary);
+        Assert.Contains("120→450 tokens", okSummary);
+
+        string failSummary = GatewayFormatters.SummarizeJournal(genFailed);
+        Assert.Contains("HTTP 504", failSummary);
+        Assert.Contains("read_timeout", failSummary);
+
+        var attemptFailed = ParseDict("""{"event":"generation_attempt_failed","level":"warn","model":"gemini-3.1-pro","backend":"spidermonkey","code":"permission_denied","status":403,"rpc_code":7,"action":"cool_and_switch","elapsed_ms":850}""");
+        Assert.Equal("生成尝试失败", GatewayFormatters.EventDisplayLabel(attemptFailed));
+        string attemptSummary = GatewayFormatters.SummarizeJournal(attemptFailed);
+        Assert.Contains("HTTP 403", attemptSummary);
+        Assert.Contains("RPC 7", attemptSummary);
+        Assert.Contains("冷却并切换账号", attemptSummary);
+
+        // Gateway's exact field names: generation_ms+normalize_ms, string probed, from_backend/to_backend, reverted_accounts.
+        var genSplitLatency = ParseDict("""{"event":"generation","model":"gemini-3.1-flash-lite","backend":"spidermonkey","generation_ms":1450,"normalize_ms":50,"input_tokens":10,"output_tokens":20}""");
+        Assert.Contains("1.5s", GatewayFormatters.SummarizeJournal(genSplitLatency));
+        var probedAttempt = ParseDict("""{"event":"generation_attempt","model":"gemini-3.1-pro","backend":"spidermonkey","attempt":1,"probed":"rate_limit_model"}""");
+        Assert.Contains("探针", GatewayFormatters.SummarizeJournal(probedAttempt));
+        var backendSwitched = ParseDict("""{"event":"backend_switch","from_backend":"spidermonkey","to_backend":"camoufox","reason":"permission_denied","duration_seconds":21600}""");
+        Assert.Contains("SpiderMonkey → Camoufox", GatewayFormatters.SummarizeJournal(backendSwitched));
+        var congestion = ParseDict("""{"event":"upstream_congestion","model":"gemini-3.1-pro","status":503,"reverted_accounts":3,"window_seconds":30}""");
+        string congestionSummary = GatewayFormatters.SummarizeJournal(congestion);
+        Assert.Contains("3 个账号受影响", congestionSummary);
+        Assert.Contains("窗口", congestionSummary);
+
+        // Categories.
+        Assert.Equal(LogEventCategory.Generation, GatewayFormatters.JournalCategory("generation_attempt_failed"));
+        Assert.Equal(LogEventCategory.Accounts, GatewayFormatters.JournalCategory("tier_skip"));
+        Assert.Equal(LogEventCategory.Backend, GatewayFormatters.JournalCategory("spidermonkey_vm_refresh_timeout"));
+        Assert.Equal(LogEventCategory.Backend, GatewayFormatters.JournalCategory("camoufox_properties_dropped"));
+        Assert.Equal(LogEventCategory.System, GatewayFormatters.JournalCategory("journal_rotated"));
+
+        // Routine HTTP classification keeps admin write audits visible while filtering routine reads & /v1 200s.
+        Assert.True(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"GET","route":"/v1/models","status":200}""")));
+        Assert.True(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"POST","category":"api","route":"/v1/chat/completions","status":200}""")));
+        Assert.True(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"POST","route":"/v1/messages","status":200}""")));
+        Assert.True(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","status":200}""")));
+        Assert.False(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"POST","category":"admin","route":"/api/admin/v1/accounts","status":200}""")));
+        Assert.False(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"PATCH","route":"/api/admin/v1/config","status":200}""")));
+        Assert.False(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"DELETE","route":"/api/admin/v1/keys/{id}","status":200}""")));
+        Assert.False(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"GET","route":"/v1/models","status":500}""")));
+        Assert.False(GatewayFormatters.IsRoutineHttpRequest(ParseDict("""{"event":"http_request","method":"GET","route":"/v1/models","status":200,"error":"timeout"}""")));
+
+        // Bilingual English verification for new labels & summaries.
+        using (Locale.Override(ClientLanguage.En))
+        {
+            Assert.Equal("Generation finished", GatewayFormatters.EventDisplayLabel(genOk));
+            Assert.Equal("Generation failed", GatewayFormatters.EventDisplayLabel(genFailed));
+            Assert.Equal("Generation cancelled", GatewayFormatters.EventDisplayLabel(genCancelled));
+            Assert.Equal("Generation attempt failed", GatewayFormatters.EventLabel("generation_attempt_failed"));
+            Assert.Equal("Stream generation terminal", GatewayFormatters.EventLabel("generation_stream_terminal"));
+            Assert.Equal("SpiderMonkey VM refresh timed out", GatewayFormatters.EventLabel("spidermonkey_vm_refresh_timeout"));
+            Assert.Equal("Camoufox properties dropped", GatewayFormatters.EventLabel("camoufox_properties_dropped"));
+            Assert.Equal("Event journal rotated", GatewayFormatters.EventLabel("journal_rotated"));
+            Assert.Contains("action: cool down and switch account", GatewayFormatters.SummarizeJournal(attemptFailed));
+            Assert.Contains("probe (Model quota)", GatewayFormatters.SummarizeJournal(probedAttempt));
+        }
+    }
+
+    [Fact]
+    public void LogRedactionExporter_DeterministicallyAnonymizesIdsAndScrubsSecrets()
+    {
+        var redactor = new DiagnosticsRedactor(userName: "aliceuser", machineName: "workstation-9", homeDirectory: @"C:\Users\aliceuser");
+        string[] jsonLines =
+        [
+            """{"timestamp":1764583200,"event":"generation_attempt","request_id":"req-abc-1","account_id":"acc_11223344","email":"alice@example.com","path":"C:\\Users\\aliceuser\\ais2api\\config.json"}""",
+            """{"timestamp":1764583201,"event":"generation_attempt","request_id":"req-abc-1","account_id":"acc_55667788","cookie":"SAPISID=secret123"}""",
+            """{"timestamp":1764583202,"event":"generation","request_id":"req-xyz-2","account_id":"acc_11223344","error":"failed for acc_55667788 at https://user:pass@proxy.private.net:8080/a?token=abc"}""",
+        ];
+
+        string redactedJsonl = LogRedactionExporter.RedactToString(jsonLines, isJsonLines: true, redactor);
+        string[] outLines = redactedJsonl.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, outLines.Length);
+
+        // Deterministic mapping across lines.
+        Assert.Contains("\"request_id\":\"r1\"", outLines[0]);
+        Assert.Contains("\"account_id\":\"account-1\"", outLines[0]);
+        Assert.Contains("\"email\":\"<email>\"", outLines[0]);
+        Assert.DoesNotContain("aliceuser", outLines[0]);
+        Assert.DoesNotContain("alice@example.com", outLines[0]);
+
+        Assert.Contains("\"request_id\":\"r1\"", outLines[1]);
+        Assert.Contains("\"account_id\":\"account-2\"", outLines[1]);
+        Assert.Contains("\"cookie\":\"<redacted>\"", outLines[1]);
+        Assert.DoesNotContain("secret123", outLines[1]);
+
+        Assert.Contains("\"request_id\":\"r2\"", outLines[2]);
+        Assert.Contains("\"account_id\":\"account-1\"", outLines[2]);
+        Assert.Contains("account-2", outLines[2]);
+        Assert.DoesNotContain("acc_11223344", redactedJsonl);
+        Assert.DoesNotContain("acc_55667788", redactedJsonl);
+        Assert.DoesNotContain("proxy.private.net", redactedJsonl);
+        Assert.DoesNotContain("pass@", redactedJsonl);
+
+        // Raw log scrubbing with deterministic account mapping.
+        string[] rawLines =
+        [
+            "2026-12-08 INFO acc_abcdef12 signed in as bob@example.org from /home/bob/data",
+            "2026-12-08 WARN acc_abcdef12 SAPISID=xyz999 Bearer sk-secretkey1234567890",
+        ];
+        string redactedRaw = LogRedactionExporter.RedactToString(rawLines, isJsonLines: false, redactor);
+        Assert.Contains("account-1", redactedRaw);
+        Assert.DoesNotContain("acc_abcdef12", redactedRaw);
+        Assert.DoesNotContain("bob@example.org", redactedRaw);
+        Assert.DoesNotContain("/home/bob", redactedRaw);
+        Assert.DoesNotContain("xyz999", redactedRaw);
+        Assert.DoesNotContain("sk-secretkey1234567890", redactedRaw);
     }
 
     private static Dictionary<string, JsonElement> ParseDict(string json)

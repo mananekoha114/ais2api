@@ -44,6 +44,11 @@
           <c:FluentIcon Icon="arrow_upload" />
         </MenuItem.Icon>
       </MenuItem>
+      <MenuItem Header="{x:Static l:Tr.ViewLogs}" Command="{Binding Owner.ViewAccountLogsCommand}" CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="document_text" />
+        </MenuItem.Icon>
+      </MenuItem>
       <Separator />
       <MenuItem Header="{x:Static l:Tr.ClearAllCooldowns}"
                 Command="{Binding Owner.ClearCooldownsCommand}"
@@ -517,6 +522,12 @@
                           <StackPanel Orientation="Horizontal" Spacing="8">
                             <c:FluentIcon Icon="scan" />
                             <TextBlock Text="{x:Static l:Tr.ProbeSignIn}" />
+                          </StackPanel>
+                        </Button>
+                        <Button Command="{Binding Owner.ViewAccountLogsCommand}" CommandParameter="{Binding}">
+                          <StackPanel Orientation="Horizontal" Spacing="8">
+                            <c:FluentIcon Icon="document_text" />
+                            <TextBlock Text="{x:Static l:Tr.ViewLogs}" />
                           </StackPanel>
                         </Button>
                       </WrapPanel>

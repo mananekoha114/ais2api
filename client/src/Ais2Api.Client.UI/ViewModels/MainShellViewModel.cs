@@ -176,6 +176,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         foreach (ModuleViewModelBase page in Pages)
         {
             page.NavigationRequested += module => _ = NavigateToAsync(module);
+            page.LogTraceRequested += trace => _ = NavigateToLogsWithTraceAsync(trace);
         }
 
         WorkspaceConnect.ConnectedAndReady += OnGatewayConnected;
@@ -643,6 +644,27 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             }
         });
         await next.ActivateAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Navigates to the logs page and applies a request or account trace focus (also pulling matching history).
+    /// </summary>
+    public async Task NavigateToLogsWithTraceAsync(LogTraceNavigationRequest trace)
+    {
+        if (IsPasswordChangeLocked)
+        {
+            return;
+        }
+
+        await NavigateToAsync(NavigationModule.Logs).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(trace.RequestId))
+        {
+            await Logs.FocusRequestAsync(trace.RequestId).ConfigureAwait(false);
+        }
+        else if (!string.IsNullOrEmpty(trace.AccountId))
+        {
+            await Logs.FocusAccountAsync(trace.AccountId).ConfigureAwait(false);
+        }
     }
 
     private void UpdateSelection(NavigationModule module)

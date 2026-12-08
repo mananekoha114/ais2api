@@ -71,6 +71,9 @@ public sealed class UiAppContext
     }
 }
 
+/// <summary>Request to navigate to the logs page focused on a specific request or account.</summary>
+public readonly record struct LogTraceNavigationRequest(string? RequestId = null, string? AccountId = null);
+
 /// <summary>
 /// Base class for all M3 module ViewModels with standardized busy/error handling and ACP error formatting.
 /// </summary>
@@ -104,10 +107,16 @@ public abstract partial class ModuleViewModelBase : ObservableObject
     /// <summary>Raised when the page asks the shell to show another page, for example from a "manage accounts" link.</summary>
     public event Action<NavigationModule>? NavigationRequested;
 
+    /// <summary>Raised when the page asks the shell to jump to the logs page focused on a request or account.</summary>
+    public event Action<LogTraceNavigationRequest>? LogTraceRequested;
+
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
 
     [RelayCommand]
     private void RequestNavigation(NavigationModule module) => NavigationRequested?.Invoke(module);
+
+    protected void RequestLogTrace(string? requestId = null, string? accountId = null) =>
+        LogTraceRequested?.Invoke(new LogTraceNavigationRequest(requestId, accountId));
 
     /// <summary>
     /// Whether the page shows a sub page (a drill-in such as account details) that the title bar back
