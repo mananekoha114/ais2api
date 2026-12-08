@@ -30,6 +30,10 @@ struct Error : std::runtime_error {
     std::string code;
     unsigned retry_after = 0;
     std::string quota_scope = "unknown";
+    int upstream_status = 0;
+    int rpc_code = 0;
+    bool explicit_quota_failure = false;
+    bool retry_after_from_body = false;
     Error(int s, std::string c, std::string message)
         : std::runtime_error(std::move(message)), status(s), code(std::move(c)) {}
 };

@@ -151,6 +151,7 @@ std::string account_problem(const std::string &kind) {
     if (kind == "permission_temporary") return "暂时无权限";
     if (kind == "login_expired") return "登录已过期";
     if (kind == "auth") return "身份校验失败";
+    if (kind == "terms_required") return "需确认条款";
     return kind;
 }
 std::string setup_stage(const std::string &stage) {
@@ -250,6 +251,35 @@ std::optional<Line> describe(const json::object &r) {
         line.add(account);
         line.add(account_problem(text_of(r, "kind")));
         line.add(text_of(r, "code"));
+        if (flag(r, "cooldown_disabled"))
+            line.add("冷却已关闭");
+        else if (const auto cd = integer(r, "cooldown_seconds"); cd > 0)
+            line.add("冷却 " + std::to_string(cd) + " 秒");
+    } else if (event == "upstream_congestion") {
+        line.level = Level::warning;
+        line.title = "上游模型拥塞";
+        line.add(request);
+        const auto reason = text_of(r, "reason");
+        line.add(reason == "mixed_503_429"     ? "503/429 混出"
+                 : reason == "multi_account_429" ? "多账号 429"
+                                                 : reason);
+        line.add(text_of(r, "code"));
+        if (const auto reverted = integer(r, "reverted_accounts"); reverted > 0)
+            line.add("免冷却 " + std::to_string(reverted) + " 个账号");
+    } else if (event == "upstream_retry") {
+        line.level = Level::warning;
+        line.title = "上游退避重试";
+        line.add(request);
+        line.add(account);
+        line.add(text_of(r, "code"));
+        if (const auto delay_ms = integer(r, "delay_ms"); delay_ms > 0)
+            line.add("等待 " + duration(delay_ms));
+    } else if (event == "cooldown_probe") {
+        line.level = Level::note;
+        line.title = "冷却探针放行";
+        line.add(request);
+        line.add(account);
+        line.add(account_problem(text_of(r, "kind")));
     } else if (event == "browser_failure") {
         line.level = Level::error;
         line.title = "浏览器请求失败";

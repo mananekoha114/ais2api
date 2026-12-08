@@ -12,6 +12,7 @@
 #include "../browser/firefox_http.hpp"
 #include "../browser/generation.hpp"
 #include "../browser/google_auth.hpp"
+#include "../browser/rpc_error.hpp"
 #include "ais2api/browser.hpp"
 #include "ais2api/camoufox.hpp"
 #include "ais2api/console.hpp"
@@ -104,10 +105,7 @@ std::vector<std::string> header_values(const browser_detail::HttpHeaders &header
     return values;
 }
 unsigned retry_after(const browser_detail::HttpHeaders &headers) {
-    const auto value = browser_detail::header_value(headers, "retry-after");
-    if (value.empty() || value.size() > 6 || !std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c); }))
-        return 0;
-    return static_cast<unsigned>(std::min<unsigned long>(86400, std::stoul(value)));
+    return browser_detail::parse_retry_after_header(browser_detail::header_value(headers, "retry-after"));
 }
 std::chrono::milliseconds whole_milliseconds(std::chrono::microseconds duration) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
