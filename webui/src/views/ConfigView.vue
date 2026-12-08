@@ -7,16 +7,17 @@ import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import SecretInput from '../components/SecretInput.vue'
 import { ApiError, api, describeError } from '../api/client'
-import type { Config, ConfigSaved, ConfigView, Limits } from '../api/types'
+import type { Config, ConfigSaved, ConfigView, CooldownConfig, Limits } from '../api/types'
 import type { IconName } from '../icons'
 import { session, signIn } from '../stores/session'
 import { confirm, copyText, notify, notifyError } from '../stores/ui'
 import { formatBytes } from '../utils/format'
 
 type ScalarKey = 'bind' | 'port' | 'proxy' | 'browser_proxy_relay' | 'data_dir' | 'browser_executable' | 'headless' | 'ignore_unsupported_parameters' | 'search_model_drop_functions' | 'continuation_retry_enabled' | 'browser_idle_seconds' | 'nonstream_keepalive_seconds' | 'cookie_import_max_accounts' | 'cookie_import_timeout_seconds'
+type FieldKey = ScalarKey | `limits.${keyof Limits}` | `cooldown.${keyof CooldownConfig}`
 
 interface FieldDef {
-  key: ScalarKey | `limits.${keyof Limits}`
+  key: FieldKey
   label: string
   desc: string
   type: 'text' | 'number' | 'bool'
@@ -25,7 +26,8 @@ interface FieldDef {
   max?: number
   unit?: 'bytes' | 's'
   placeholder?: string
-  enabledBy?: ScalarKey
+  enabledBy?: FieldKey
+  defaultValue?: string | number | boolean
 }
 
 const U32 = 4294967295
@@ -44,6 +46,22 @@ const groups: { title: string; icon: IconName; fields: FieldDef[] }[] = [
     fields: [
       { key: 'continuation_retry_enabled', label: '续接失败自动重试', desc: '默认开启。续接尚未收到生成数据时，遇到符合条件的 403 拒绝可自动补试；关闭不影响正常续接。保存后从下一次生成生效。', type: 'bool' },
       { key: 'limits.max_continuation_retries', label: '最大重试次数', desc: '默认 1 次，可设 1–16 次。整条回答共享额外补试次数，不含每轮首次发送；关闭自动重试时保留此值。', type: 'number', min: 1, max: 16, enabledBy: 'continuation_retry_enabled' },
+    ],
+  },
+  {
+    title: '账号冷却',
+    icon: 'timer',
+    fields: [
+      { key: 'cooldown.enabled', label: '启用账号冷却', desc: '默认开启。关闭后不再写入临时冷却且选号立即跳过现有冷却，但仍保留手动禁用、登录失效与订阅等级限制；保存后立即生效。', type: 'bool', defaultValue: true },
+      { key: 'cooldown.rate_limit_minute_seconds', label: '每分钟限流冷却', desc: '默认 60 秒，可设 0–86400 秒（0 表示该类不冷却）。上游返回明确的每分钟额度 429 时生效。', type: 'number', min: 0, max: 86400, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 60 },
+      { key: 'cooldown.rate_limit_model_seconds', label: '模型限流冷却基数', desc: '默认 20 秒，可设 0–86400 秒（0 表示该类不冷却）。单账号模型级 429 按 1×/2×/4× 递增，成功一次即清零。', type: 'number', min: 0, max: 86400, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 20 },
+      { key: 'cooldown.rate_limit_day_seconds', label: '每日限流冷却基数', desc: '默认 60 秒，可设 0–86400 秒（0 表示该类不冷却）。未触发日重置直冷时按 1×/1×/5×/5×/10× 递增。', type: 'number', min: 0, max: 86400, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 60 },
+      { key: 'cooldown.daily_reset_cooldown_enabled', label: '日额度耗尽直冷至重置', desc: '默认开启。遇到每日额度 429 且本地估算今日额度已用尽时，直接冷却至太平洋时间零点重置。', type: 'bool', enabledBy: 'cooldown.enabled', defaultValue: true },
+      { key: 'cooldown.permission_seconds', label: '临时 403 冷却', desc: '默认 300 秒，可设 0–86400 秒（0 表示该类不冷却）。上游返回临时权限拒绝时生效。', type: 'number', min: 0, max: 86400, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 300 },
+      { key: 'cooldown.auth_seconds', label: '认证异常冷却', desc: '默认 300 秒，可设 0–86400 秒（0 表示该类不冷却）。可恢复的认证错误触发临时冷却，不影响已证实登录失效。', type: 'number', min: 0, max: 86400, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 300 },
+      { key: 'cooldown.respect_retry_after', label: '尊重上游 Retry-After', desc: '默认开启。优先采纳上游返回的 Retry-After 或 RetryInfo 建议时长，可缩短或延长限流冷却（下限 5 秒）。', type: 'bool', enabledBy: 'cooldown.enabled', defaultValue: true },
+      { key: 'cooldown.probe_interval_seconds', label: '全员冷却探针间隔', desc: '默认 20 秒，可设 0–3600 秒（0 表示关闭）。全部可用账号处于临时冷却时，每隔此时间放行最早到期的账号试探恢复。', type: 'number', min: 0, max: 3600, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 20 },
+      { key: 'cooldown.congestion_window_seconds', label: '上游拥塞关联窗口', desc: '默认 30 秒，可设 0–300 秒（0 表示关闭）。窗口内出现 503/429 混出或跨账号模糊 429 时判定为上游拥塞，避免连坐误冷却。', type: 'number', min: 0, max: 300, unit: 's', enabledBy: 'cooldown.enabled', defaultValue: 30 },
     ],
   },
   {
@@ -115,14 +133,26 @@ const validation = ref<{ ok: boolean; message: string } | null>(null)
 
 function read(config: Config, key: string): unknown {
   if (key.startsWith('limits.')) return config.limits?.[key.slice(7) as keyof Limits]
+  if (key.startsWith('cooldown.')) return config.cooldown?.[key.slice(9) as keyof CooldownConfig]
   return config[key as keyof Config]
 }
+
+function fieldDefault(field: FieldDef): unknown {
+  if (field.defaultValue !== undefined) return field.defaultValue
+  return field.type === 'bool' ? false : ''
+}
+
+function baseline(config: Config, field: FieldDef): unknown {
+  return read(config, field.key) ?? fieldDefault(field)
+}
+
+const isDisabled = (field: FieldDef) => field.enabledBy !== undefined && !form[field.enabledBy]
 
 const pretty = (value: unknown) => JSON.stringify(value ?? null, null, 2)
 
 function fill(config: Config) {
   base.value = config
-  for (const group of groups) for (const field of group.fields) form[field.key] = read(config, field.key) ?? (field.type === 'bool' ? false : '')
+  for (const group of groups) for (const field of group.fields) form[field.key] = baseline(config, field)
   aliases.value = Object.entries(config.model_aliases ?? {}).map(([from, to]) => ({ from, to }))
   origins.value = [...(config.admin_origins ?? [])]
   adminHttpEnabled.value = config.admin_http_enabled ?? true
@@ -207,14 +237,17 @@ const hasErrors = computed(
 const patch = computed<Config>(() => {
   const out: Record<string, unknown> = {}
   const limits: Record<string, unknown> = {}
+  const cooldown: Record<string, unknown> = {}
   for (const group of groups)
     for (const field of group.fields) {
       const value = form[field.key]
-      if (value === read(base.value, field.key)) continue
+      if (value === baseline(base.value, field)) continue
       if (field.key.startsWith('limits.')) limits[field.key.slice(7)] = value
+      else if (field.key.startsWith('cooldown.')) cooldown[field.key.slice(9)] = value
       else out[field.key] = value
     }
   if (Object.keys(limits).length) out.limits = limits
+  if (Object.keys(cooldown).length) out.cooldown = cooldown
 
   const aliasMap = Object.fromEntries(aliases.value.filter((a) => a.from.trim()).map((a) => [a.from.trim(), a.to.trim()]))
   if (JSON.stringify(aliasMap) !== JSON.stringify(base.value.model_aliases ?? {})) out.model_aliases = aliasMap
@@ -244,7 +277,10 @@ const patch = computed<Config>(() => {
 
 const changeCount = computed(() => {
   const p = patch.value as Record<string, unknown>
-  return Object.keys(p).reduce((n, k) => n + (k === 'limits' ? Object.keys(p.limits as object).length : 1), 0)
+  return Object.keys(p).reduce(
+    (n, k) => n + (k === 'limits' || k === 'cooldown' ? Object.keys(p[k] as object).length : 1),
+    0,
+  )
 })
 
 const restartKeys = new Set(groups.flatMap((g) => g.fields.filter((f) => f.restart).map((f) => f.key)))
@@ -254,7 +290,7 @@ const pendingDiff = computed(() => {
   const diffs: string[] = []
   for (const group of groups)
     for (const field of group.fields)
-      if (JSON.stringify(read(view.value.config, field.key)) !== JSON.stringify(read(view.value.saved_config, field.key))) diffs.push(field.label)
+      if (JSON.stringify(baseline(view.value.config, field)) !== JSON.stringify(baseline(view.value.saved_config, field))) diffs.push(field.label)
   return diffs
 })
 
@@ -360,18 +396,24 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
 
         <section v-for="group in groups" :key="group.title" class="settings-group">
           <h3>{{ group.title }}</h3>
-          <div v-for="field in group.fields" :key="field.key" class="setting" :class="{ stacked: field.type === 'text' }">
+          <div v-for="field in group.fields" :key="field.key" class="setting" :class="{ stacked: field.type === 'text', dimmed: isDisabled(field) }">
             <FIcon :name="group.icon" :size="20" class="t-secondary" />
             <div class="setting-text">
               <label :for="`f-${field.key}`" class="label-row">
                 {{ field.label }}
                 <span v-if="restartKeys.has(field.key)" class="badge outline">需重启</span>
-                <span v-if="form[field.key] !== read(base, field.key)" class="badge accent">已修改</span>
+                <span v-if="form[field.key] !== baseline(base, field)" class="badge accent">已修改</span>
               </label>
               <div class="desc">{{ field.desc }}</div>
             </div>
             <div class="setting-control">
-              <FToggle v-if="field.type === 'bool'" :model-value="!!form[field.key]" :label="field.label" @update:model-value="form[field.key] = $event" />
+              <FToggle
+                v-if="field.type === 'bool'"
+                :model-value="!!form[field.key]"
+                :label="field.label"
+                :disabled="isDisabled(field)"
+                @update:model-value="form[field.key] = $event"
+              />
               <div v-else class="input-wrap">
                 <input
                   :id="`f-${field.key}`"
@@ -382,7 +424,7 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
                   :inputmode="field.type === 'number' ? 'numeric' : undefined"
                   :min="field.min"
                   :max="field.max"
-                  :disabled="field.enabledBy !== undefined && !form[field.enabledBy]"
+                  :disabled="isDisabled(field)"
                   :placeholder="field.placeholder"
                   :aria-invalid="!!fieldError(field) || undefined"
                   autocomplete="off"
@@ -572,6 +614,10 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
 }
 .setting.stacked .input-wrap .input {
   width: 100%;
+}
+.setting.dimmed .setting-text,
+.setting.dimmed > .icon {
+  opacity: 0.55;
 }
 .setting-control.column {
   flex-direction: column;

@@ -322,6 +322,19 @@ export interface Limits {
   max_continuation_retries?: number
 }
 
+export interface CooldownConfig {
+  enabled?: boolean
+  rate_limit_minute_seconds?: number
+  rate_limit_model_seconds?: number
+  rate_limit_day_seconds?: number
+  daily_reset_cooldown_enabled?: boolean
+  permission_seconds?: number
+  auth_seconds?: number
+  respect_retry_after?: boolean
+  probe_interval_seconds?: number
+  congestion_window_seconds?: number
+}
+
 export interface Config {
   version?: number
   bind?: string
@@ -347,6 +360,7 @@ export interface Config {
   /** Per-model replacements of the tier quota catalog. */
   tier_quotas?: Record<string, Partial<Record<BenefitTier, TierLimit | null>>>
   limits?: Limits
+  cooldown?: CooldownConfig
   admin_key?: string
   admin_http_enabled?: boolean
   admin_origins?: string[]
