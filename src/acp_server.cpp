@@ -114,6 +114,107 @@ std::size_t parse_limit(const json::object &params, std::size_t fallback = 100) 
     return static_cast<std::size_t>(n);
 }
 
+std::optional<std::size_t> parse_optional_positive_size(const json::object &params,
+                                                        std::string_view key,
+                                                        std::size_t max_value) {
+    const auto *val = params.if_contains(key);
+    if (!val || val->is_null()) return std::nullopt;
+    std::uint64_t n = 0;
+    if (val->is_int64()) {
+        if (val->as_int64() < 1)
+            throw Error(400, "invalid_limit",
+                        std::string(key) + " must be 1.." + std::to_string(max_value));
+        n = static_cast<std::uint64_t>(val->as_int64());
+    } else if (val->is_uint64()) {
+        n = val->as_uint64();
+    } else {
+        throw Error(400, "invalid_limit",
+                    std::string(key) + " must be an integer in 1.." + std::to_string(max_value));
+    }
+    if (n < 1 || n > max_value)
+        throw Error(400, "invalid_limit",
+                    std::string(key) + " must be 1.." + std::to_string(max_value));
+    return static_cast<std::size_t>(n);
+}
+
+struct ParsedLogQuery {
+    std::string source;
+    bool use_journal = true;
+    std::string cursor = "0";
+    std::size_t limit = 100;
+    std::optional<std::size_t> tail;
+    std::optional<std::size_t> tail_bytes;
+    logs::LogFilter filter;
+};
+
+ParsedLogQuery parse_log_query(const json::object &params) {
+    ParsedLogQuery q;
+    q.source = string_or(params, "source");
+    q.use_journal = q.source.empty() || q.source == "journal";
+    q.limit = parse_limit(params, 100);
+    bool has_explicit_cursor = false;
+    if (const auto *cur = params.if_contains("cursor"); cur && !cur->is_null()) {
+        if (!cur->is_string())
+            throw Error(400, "invalid_cursor", "cursor must be a string");
+        if (!cur->as_string().empty()) {
+            has_explicit_cursor = true;
+            q.cursor = std::string(cur->as_string());
+        }
+    }
+    q.tail = parse_optional_positive_size(params, "tail", logs::Journal::max_tail_limit);
+    if (q.tail) {
+        if (!q.use_journal)
+            throw Error(400, "invalid_filter", "tail is only supported for the structured journal");
+        if (has_explicit_cursor)
+            throw Error(400, "invalid_cursor", "tail cannot be combined with cursor");
+    }
+    q.tail_bytes = parse_optional_positive_size(params, "tail_bytes", 1048576);
+    if (q.tail_bytes) {
+        if (q.use_journal)
+            throw Error(400, "invalid_filter", "tail_bytes is only supported for raw log sources");
+        if (has_explicit_cursor)
+            throw Error(400, "invalid_cursor", "tail_bytes cannot be combined with cursor");
+    }
+    q.filter.min_level = string_or(params, "min_level");
+    if (const auto *ev = params.if_contains("events"); ev && !ev->is_null()) {
+        if (ev->is_string()) {
+            const auto text = std::string_view(ev->as_string());
+            if (!text.empty()) {
+                std::size_t pos = 0;
+                while (pos <= text.size()) {
+                    const auto comma = text.find(',', pos);
+                    const auto part = text.substr(pos, comma == std::string_view::npos
+                                                           ? text.size() - pos
+                                                           : comma - pos);
+                    if (part.empty())
+                        throw Error(400, "invalid_filter",
+                                    "events must be comma-separated non-empty names");
+                    q.filter.events.emplace_back(part);
+                    if (comma == std::string_view::npos) break;
+                    pos = comma + 1;
+                }
+            }
+        } else if (ev->is_array()) {
+            for (const auto &item : ev->as_array()) {
+                if (!item.is_string() || item.as_string().empty())
+                    throw Error(400, "invalid_filter", "events must be non-empty strings");
+                q.filter.events.emplace_back(item.as_string());
+            }
+        } else {
+            throw Error(400, "invalid_filter", "events must be a comma-separated string or array");
+        }
+    }
+    q.filter.request_id = string_or(params, "request_id");
+    q.filter.account_id = string_or(params, "account_id");
+    q.filter.query = string_or(params, "q");
+    if (!q.filter.empty()) {
+        if (!q.use_journal)
+            throw Error(400, "invalid_filter", "Journal filters are not supported for raw log sources");
+        logs::validate_filter(q.filter);
+    }
+    return q;
+}
+
 std::int64_t parse_nonneg_i64(const json::object &params, std::string_view key) {
     const auto *val = params.if_contains(key);
     if (!val || val->is_null()) return 0;
@@ -475,11 +576,26 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         struct TailStream {
             std::uint32_t stream_id = 0;
             std::string source;
+            bool use_journal = true;
             std::string cursor;
             std::size_t limit = 100;
+            logs::LogFilter filter;
             std::shared_ptr<net::steady_timer> timer;
+            logs::Journal::NotifyId notify_id = 0;
+            std::atomic<bool> dirty{false};
+            bool waiting = false;
             bool cancelled = false;
         };
+
+        void stop_tail_stream(Impl *server, const std::shared_ptr<TailStream> &tail) {
+            tail->cancelled = true;
+            tail->waiting = false;
+            if (tail->timer) tail->timer->cancel();
+            if (tail->notify_id && server) {
+                server->host_.journal().unsubscribe_notify(tail->notify_id);
+                tail->notify_id = 0;
+            }
+        }
 
         virtual void do_write() = 0;
 
@@ -517,9 +633,9 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         }
 
         void cancel_all_streams() {
+            auto server = owner_.lock();
             for (auto &[id, tail] : tail_streams_) {
-                tail->cancelled = true;
-                if (tail->timer) tail->timer->cancel();
+                stop_tail_stream(server.get(), tail);
             }
             tail_streams_.clear();
         }
@@ -592,8 +708,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 auto it = tail_streams_.find(header.stream_id);
                 if (it != tail_streams_.end()) {
                     auto tail = it->second;
-                    tail->cancelled = true;
-                    if (tail->timer) tail->timer->cancel();
+                    stop_tail_stream(server.get(), tail);
                     tail_streams_.erase(it);
                     send_frame(encode_json_frame(FrameType::rpc_response, header.stream_id,
                                                  ok_payload(json::object{{"cancelled", true}})));
@@ -1021,12 +1136,11 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             if (method == "domain.quotas.refresh") return server.host_.quotas_refresh();
             if (method == "domain.logs.sources") return log_sources(cfg.data_dir);
             if (method == "domain.logs.read") {
-                const auto source = string_or(params, "source");
-                const auto cursor = string_or(params, "cursor", "0");
-                const auto limit = parse_limit(params, 100);
-                const bool use_journal = source.empty() || source == "journal";
-                return use_journal ? server.host_.journal().read(cursor, limit)
-                                   : read_log_source(cfg.data_dir, source, cursor);
+                const auto q = parse_log_query(params);
+                if (q.use_journal)
+                    return q.tail ? server.host_.journal().read_tail(*q.tail, q.filter)
+                                  : server.host_.journal().read(q.cursor, q.limit, q.filter);
+                return read_log_source(cfg.data_dir, q.source, q.cursor, 49152, q.tail_bytes);
             }
             if (method == "domain.config.get")
                 return server.host_.control({{"command", "config.show"}});
@@ -1118,39 +1232,67 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         void start_logs_tail(Impl &server, std::uint32_t sid, const json::object &params) {
             if (tail_streams_.contains(sid))
                 throw Error(409, "acp_stream_exists", "Stream ID already in use");
+            const auto q = parse_log_query(params);
             auto tail = std::make_shared<TailStream>();
             tail->stream_id = sid;
-            tail->source = string_or(params, "source");
-            tail->cursor = string_or(params, "cursor", "0");
-            tail->limit = parse_limit(params, 100);
+            tail->source = q.source;
+            tail->use_journal = q.use_journal;
+            tail->cursor = q.cursor;
+            tail->limit = q.limit;
+            tail->filter = q.filter;
             tail->timer = std::make_shared<net::steady_timer>(server.io_);
 
             const auto cfg = server.host_.config();
-            const bool use_journal = tail->source.empty() || tail->source == "journal";
-            auto initial = use_journal
-                               ? server.host_.journal().read(tail->cursor, tail->limit)
-                               : read_log_source(cfg.data_dir, tail->source, tail->cursor);
+            auto initial = tail->use_journal
+                               ? (q.tail ? server.host_.journal().read_tail(*q.tail, tail->filter)
+                                         : server.host_.journal().read(tail->cursor, tail->limit, tail->filter))
+                               : read_log_source(cfg.data_dir, tail->source, tail->cursor, 49152, q.tail_bytes);
+            if (tail->use_journal) {
+                auto exec = server.io_.get_executor();
+                std::weak_ptr<TailStream> weak_tail = tail;
+                tail->notify_id = server.host_.journal().subscribe_notify([exec, weak_tail] {
+                    if (auto t = weak_tail.lock()) {
+                        t->dirty.store(true, std::memory_order_release);
+                        net::post(exec, [weak_tail] {
+                            if (auto active = weak_tail.lock()) {
+                                if (!active->cancelled && active->waiting && active->timer)
+                                    active->timer->cancel();
+                            }
+                        });
+                    }
+                });
+            }
             tail_streams_[sid] = tail;
 
             const auto next = string_or(initial, "next_cursor");
-            if (next != tail->cursor) {
+            const bool has_data = tail->use_journal
+                ? (initial.if_contains("entries") && initial.at("entries").is_array() &&
+                   !initial.at("entries").as_array().empty())
+                : !string_or(initial, "data").empty();
+            if (has_data) {
                 send_frame(encode_json_frame(FrameType::stream_chunk, sid, initial));
-                tail->cursor = next;
             }
+            if (!next.empty()) tail->cursor = next;
             schedule_logs_tail(tail, bool_or(initial, "has_more", false));
         }
 
         void schedule_logs_tail(std::shared_ptr<TailStream> tail, bool immediate) {
             auto server = owner_.lock();
             if (!server || closed_ || tail->cancelled) return;
-            tail->timer->expires_after(immediate ? 1ms : 200ms);
+            const bool wake_now =
+                immediate || (tail->use_journal && tail->dirty.exchange(false, std::memory_order_acquire));
+            tail->timer->expires_after(wake_now ? 1ms : (tail->use_journal ? 5s : 200ms));
+            tail->waiting = true;
             std::weak_ptr<Session> weak_self = shared_from_this();
             tail->timer->async_wait([weak_self, tail](const boost::system::error_code &ec) {
-                if (ec || tail->cancelled) return;
+                tail->waiting = false;
+                if (tail->cancelled) return;
+                if (ec && ec != net::error::operation_aborted) return;
                 auto self = weak_self.lock();
                 if (!self || self->closed_) return;
                 auto srv = self->owner_.lock();
                 if (!srv || srv->stopped_ || srv->host_.stopping()) {
+                    self->stop_tail_stream(srv.get(), tail);
                     self->tail_streams_.erase(tail->stream_id);
                     self->send_frame(encode_json_frame(
                         FrameType::rpc_response, tail->stream_id,
@@ -1161,6 +1303,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 if (!self->local_ipc_ &&
                     (!cfg.admin_http_enabled || cfg.admin_key.empty() ||
                      sha256(cfg.admin_key) != self->session_admin_key_hash_)) {
+                    self->stop_tail_stream(srv.get(), tail);
                     self->tail_streams_.erase(tail->stream_id);
                     self->send_frame(encode_json_frame(
                         FrameType::rpc_response, tail->stream_id,
@@ -1169,22 +1312,29 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     return;
                 }
                 try {
-                    const bool use_journal = tail->source.empty() || tail->source == "journal";
-                    auto batch = use_journal
-                                     ? srv->host_.journal().read(tail->cursor, tail->limit)
+                    if (tail->use_journal)
+                        tail->dirty.store(false, std::memory_order_release);
+                    auto batch = tail->use_journal
+                                     ? srv->host_.journal().read(tail->cursor, tail->limit, tail->filter)
                                      : read_log_source(cfg.data_dir, tail->source, tail->cursor);
                     const auto next = string_or(batch, "next_cursor");
-                    if (next != tail->cursor) {
+                    const bool has_data = tail->use_journal
+                        ? (batch.if_contains("entries") && batch.at("entries").is_array() &&
+                           !batch.at("entries").as_array().empty())
+                        : !string_or(batch, "data").empty();
+                    if (has_data) {
                         self->send_frame(
                             encode_json_frame(FrameType::stream_chunk, tail->stream_id, batch));
-                        tail->cursor = next;
                     }
+                    if (!next.empty()) tail->cursor = next;
                     self->schedule_logs_tail(tail, bool_or(batch, "has_more", false));
                 } catch (const Error &err) {
+                    self->stop_tail_stream(srv.get(), tail);
                     self->tail_streams_.erase(tail->stream_id);
                     self->send_frame(encode_json_frame(FrameType::rpc_response, tail->stream_id,
                                                        error_payload(err)));
                 } catch (...) {
+                    self->stop_tail_stream(srv.get(), tail);
                     self->tail_streams_.erase(tail->stream_id);
                     self->send_frame(encode_json_frame(
                         FrameType::rpc_response, tail->stream_id,

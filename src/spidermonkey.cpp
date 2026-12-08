@@ -177,13 +177,27 @@ class DeadlineToken {
     std::stop_callback<ForwardStop> callback_;
     std::jthread watcher_;
 };
+std::string safe_redirect_target(std::string_view url) {
+    auto trimmed = url.substr(0, url.find_first_of("?#"));
+    if (const auto scheme = trimmed.find("://"); scheme != std::string_view::npos)
+        trimmed.remove_prefix(scheme + 3);
+    if (const auto slash = trimmed.find('/'); slash != std::string_view::npos) {
+        const auto authority = trimmed.substr(0, slash);
+        if (const auto at = authority.rfind('@'); at != std::string_view::npos)
+            return std::string(authority.substr(at + 1)) + std::string(trimmed.substr(slash));
+    } else if (const auto at = trimmed.rfind('@'); at != std::string_view::npos) {
+        trimmed.remove_prefix(at + 1);
+    }
+    return std::string(trimmed);
+}
 } // namespace
 
 namespace spidermonkey_detail {
 std::string run_vm_refresh_snapshot(std::stop_token parent, std::chrono::milliseconds timeout,
                                     std::string_view account_id,
                                     const std::function<std::string(std::stop_token)> &fetch,
-                                    const std::function<void()> &reset_vm) {
+                                    const std::function<void()> &reset_vm,
+                                    const std::function<void(json::object)> &emit_log) {
     DeadlineToken deadline(parent, timeout);
     try {
         return fetch(deadline.token());
@@ -192,8 +206,10 @@ std::string run_vm_refresh_snapshot(std::stop_token parent, std::chrono::millise
             reset_vm();
             check_cancel(parent);
             if (deadline.timed_out()) {
-                console::emit_record({{"event", "spidermonkey_vm_refresh_timeout"},
-                                      {"account_id", std::string(account_id)}});
+                json::object record{{"event", "spidermonkey_vm_refresh_timeout"},
+                                    {"account_id", std::string(account_id)}};
+                if (emit_log) emit_log(std::move(record));
+                else console::emit_record(record);
                 return "E:UCE";
             }
             throw;
@@ -201,12 +217,29 @@ std::string run_vm_refresh_snapshot(std::stop_token parent, std::chrono::millise
         return "E:UCE";
     }
 }
+std::string run_vm_refresh_snapshot(std::stop_token parent, std::chrono::milliseconds timeout,
+                                    std::string_view account_id,
+                                    const std::function<std::string(std::stop_token)> &fetch,
+                                    const std::function<void()> &reset_vm) {
+    return run_vm_refresh_snapshot(std::move(parent), timeout, account_id, fetch, reset_vm, {});
+}
 } // namespace spidermonkey_detail
 
 struct SpiderMonkeyGateway::Impl {
     Config config;
     Store &store;
     std::mutex mutex;
+    std::mutex log_sink_mutex;
+    GenerationBackend::LogSink log_sink;
+    void emit_log(json::object record) {
+        GenerationBackend::LogSink sink;
+        {
+            std::lock_guard lock(log_sink_mutex);
+            sink = log_sink;
+        }
+        if (sink) sink(std::move(record));
+        else console::emit_record(record);
+    }
     std::string phase = "idle", last_status = "idle", cookie_refresh = "not_attempted";
 
     // The resident account: its cookies and connections, and the identity the
@@ -362,11 +395,11 @@ struct SpiderMonkeyGateway::Impl {
             saved = firefox_identity::to_json(generated);
             (*saved)["seed"] = fingerprint.seed;
             if (stored) store.save_firefox_identity(account.id, *saved);
-            console::emit_record({{"event", "spidermonkey_identity"},
-                                  {"account_id", account.id},
-                                  {"stored", stored},
-                                  {"claims_host_gpu", generated.claims_host_gpu},
-                                  {"canvas_covered", generated.canvas_covered}});
+            emit_log({{"event", "spidermonkey_identity"},
+                      {"account_id", account.id},
+                      {"stored", stored},
+                      {"claims_host_gpu", generated.claims_host_gpu},
+                      {"canvas_covered", generated.canvas_covered}});
         }
         auto identity = std::make_shared<const firefox_identity::Identity>(firefox_identity::from_json(*saved));
         result.identity = identity;
@@ -515,9 +548,9 @@ struct SpiderMonkeyGateway::Impl {
             if (response.status < 300 || response.status >= 400) break;
             const auto next = sm::resolve_location(target, browser_detail::header_value(response.headers, "location"));
             if (next.empty()) incompatible("AI Studio redirected the page nowhere");
-            // Where to, without the query, which may carry account data.
-            console::emit_record({{"event", "spidermonkey_redirect"}, {"status", response.status},
-                                  {"to", next.substr(0, next.find_first_of("?#"))}});
+            // Host and path only: never log query strings or credentials.
+            emit_log({{"event", "spidermonkey_redirect"}, {"status", response.status},
+                      {"to", safe_redirect_target(next)}});
             target = next;
         }
         if (host_of(target) == "accounts.google.com") throw Error(401, "session_expired", "Google redirected the account to sign-in");
@@ -720,16 +753,20 @@ struct SpiderMonkeyGateway::Impl {
         } catch (const Error &error) {
             if (error.code == "cancelled") {
                 check_cancel(token);
-                if (deadline.timed_out()) throw Error(504, "waa_timeout", "WAA runtime startup timed out");
+                if (deadline.timed_out()) {
+                    Error err(504, "waa_timeout", "WAA runtime startup timed out");
+                    err.phase = phase;
+                    throw err;
+                }
             }
             throw;
         }
         ++vms_started;
         if (interpreter_hash != challenge.interpreter_hash)
-            console::emit_record({{"event", "spidermonkey_interpreter"}, {"hash", challenge.interpreter_hash.substr(0, 12)}});
+            emit_log({{"event", "spidermonkey_interpreter"}, {"hash", challenge.interpreter_hash.substr(0, 12)}});
         interpreter_hash = challenge.interpreter_hash;
-        console::emit_record({{"event", "spidermonkey_vm"}, {"account_id", account_id},
-                              {"elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count()}});
+        emit_log({{"event", "spidermonkey_vm"}, {"account_id", account_id},
+                  {"elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count()}});
         return runtime;
     }
 
@@ -744,7 +781,8 @@ struct SpiderMonkeyGateway::Impl {
             const auto snapshot = sm::run_vm_refresh_snapshot(
                 token, 15s, account_id,
                 [&](std::stop_token call_token) { return vm->refresh_snapshot(call_token); },
-                [&] { vm.reset(); });
+                [&] { vm.reset(); },
+                [this](json::object record) { emit_log(std::move(record)); });
             refresh = {interpreter_hash, snapshot};
         }
         phase = "waa_create";
@@ -916,7 +954,11 @@ std::string SpiderMonkeyGateway::Impl::prove(const Content &content, std::stop_t
         vm.reset();
         if (error.code == "cancelled") {
             check_cancel(token);
-            if (deadline.timed_out()) throw Error(504, "waa_timeout", "WAA proof timed out");
+            if (deadline.timed_out()) {
+                Error err(504, "waa_timeout", "WAA proof timed out");
+                err.phase = "waa_proof";
+                throw err;
+            }
         }
         throw;
     } catch (...) {
@@ -1138,6 +1180,11 @@ void SpiderMonkeyGateway::reconfigure(const Config &config) {
     impl_->config.continuation_retry_enabled = config.continuation_retry_enabled;
     impl_->config.limits.response_header_seconds = config.limits.response_header_seconds;
     impl_->config.limits.max_continuation_retries = config.limits.max_continuation_retries;
+}
+
+void SpiderMonkeyGateway::set_log_sink(LogSink sink) {
+    std::lock_guard lock(impl_->log_sink_mutex);
+    impl_->log_sink = std::move(sink);
 }
 
 void SpiderMonkeyGateway::close() {

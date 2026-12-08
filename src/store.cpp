@@ -537,7 +537,7 @@ struct Store::Impl : Database {
     // Request history, price caches and discovered model catalogs. Kept apart
     // from accounts and credentials; see init_usage().
     std::unique_ptr<Database> usage;
-    explicit Impl(const fs::path &directory)
+    explicit Impl(const fs::path &directory, std::function<void(json::object)> log_sink = {})
         : Database(secured(directory) / "state.sqlite3", "state", init_state),
           directory(directory),
           usage(std::make_unique<Database>(directory / "usage.sqlite3", "usage", init_usage)) {
@@ -546,11 +546,14 @@ struct Store::Impl : Database {
             migrate.row();
             return static_cast<std::size_t>(sqlite3_changes(db));
         });
-        if (migrated_cloakbrowser > 0)
-            console::emit_record({{"event", "backend_migrated"},
-                                  {"from", "cloakbrowser"},
-                                  {"to", "auto"},
-                                  {"count", migrated_cloakbrowser}});
+        if (migrated_cloakbrowser > 0) {
+            json::object record{{"event", "backend_migrated"},
+                                {"from", "cloakbrowser"},
+                                {"to", "auto"},
+                                {"count", migrated_cloakbrowser}};
+            if (log_sink) log_sink(std::move(record));
+            else console::emit_record(record);
+        }
         if (run([&] { return has_table(db, "request_history"); })) {
             // Each step commits on its own and is safe to repeat after a crash;
             // the state tables are dropped only after the copy is complete.
@@ -585,7 +588,8 @@ struct Store::Impl : Database {
         fingerprint.row();
     }
 };
-Store::Store(const fs::path &d) : impl_(std::make_unique<Impl>(d)) {}
+Store::Store(const fs::path &d, std::function<void(json::object)> log_sink)
+    : impl_(std::make_unique<Impl>(d, std::move(log_sink))) {}
 Store::~Store() = default;
 std::vector<Account> Store::accounts() {
     return impl_->run([&] {

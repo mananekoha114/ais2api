@@ -45,6 +45,13 @@ std::string proxy_scheme(std::string_view proxy) {
         if (scheme == known) return scheme;
     return "other";
 }
+std::string safe_route(std::string_view route) {
+    if (route.empty() || route.size() > 96 || route.front() != '/') return {};
+    const bool ok = std::all_of(route.begin(), route.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '/' || c == ':' || c == '-' || c == '_' || c == '*' || c == '.';
+    });
+    return ok ? std::string(route) : std::string{};
+}
 // The timeline's fields per journal event, beside "timestamp", "event" and
 // the account and request labels. Each is a code, flag, count or duration;
 // free text (model_discovery_not_scheduled's "reason" is an exception
@@ -52,9 +59,14 @@ std::string proxy_scheme(std::string_view proxy) {
 // missing here keeps its name and time only.
 const std::map<std::string, std::vector<std::string_view>, std::less<>> &timeline_fields() {
     static const std::map<std::string, std::vector<std::string_view>, std::less<>> fields{
-        {"generation", {"stream", "queue_ms", "normalize_ms", "generation_ms", "input_bytes", "event_bytes",
-                        "attempts", "error"}},
-        {"generation_attempt", {"attempt"}},
+        {"generation", {"stream", "backend", "endpoint", "queue_ms", "normalize_ms", "generation_ms",
+                        "ttft_ms", "input_bytes", "event_bytes", "input_tokens", "output_tokens",
+                        "thought_tokens", "finish_reason", "attempts", "rounds", "error",
+                        "http_status", "upstream_status", "rpc_code", "phase", "network_detail"}},
+        {"generation_attempt", {"attempt", "backend", "probed"}},
+        {"generation_attempt_failed", {"backend", "attempt", "round", "elapsed_ms", "status", "code",
+                                       "upstream_status", "rpc_code", "quota_scope", "phase",
+                                       "network_detail", "action", "delivered"}},
         {"generation_continuation", {"attempt", "round"}},
         {"generation_continuation_retry", {"attempt", "round"}},
         {"generation_stream_terminal",
@@ -71,8 +83,9 @@ const std::map<std::string, std::vector<std::string_view>, std::less<>> &timelin
                             "retry_after", "delay_ms", "congestion"}},
         {"upstream_congestion", {"reason", "code", "reverted_accounts", "window_seconds"}},
         {"cooldown_probe", {"kind"}},
-        {"browser_failure", {"code", "phase", "status", "templateCaptured", "bridgeSource", "bridgeSha256"}},
-        {"http_request", {"category", "status", "error"}},
+        {"browser_failure", {"backend", "code", "phase", "network_detail", "status",
+                             "templateCaptured", "bridgeSource", "bridgeSha256"}},
+        {"http_request", {"category", "method", "status", "elapsed_ms", "error"}},
         {"cookie_import", {"imported_count", "elapsed_ms"}},
         {"cookie_import_failed", {"reason", "status", "elapsed_ms"}},
         {"maintenance_started", {"action"}},
@@ -82,6 +95,14 @@ const std::map<std::string, std::vector<std::string_view>, std::less<>> &timelin
         {"browser_idle_released", {"idle_seconds"}},
         {"runtime_leftovers_removed", {"count"}},
         {"request_history_error", {"code"}},
+        {"spidermonkey_vm", {"elapsed_ms"}},
+        {"spidermonkey_vm_refresh_timeout", {}},
+        {"spidermonkey_redirect", {"status"}},
+        {"spidermonkey_interpreter", {"hash"}},
+        {"spidermonkey_identity", {"stored", "claims_host_gpu", "canvas_covered"}},
+        {"camoufox_identity", {"stored", "claims_host_gpu", "canvas_covered"}},
+        {"camoufox_properties_dropped", {}},
+        {"backend_migrated", {"from", "to", "count"}},
         {"generation_parameters_ignored", {}},
         {"upstream_fields_ignored", {}},
         {"anthropic_parts_dropped", {}},
@@ -97,7 +118,7 @@ const std::map<std::string, std::vector<std::string_view>, std::less<>> &timelin
 }
 // Lists whose entries name client parameters or wire locations: only how
 // many there were.
-constexpr std::string_view counted_timeline_fields[] = {"parameters", "locations", "parts"};
+constexpr std::string_view counted_timeline_fields[] = {"parameters", "locations", "parts", "properties"};
 std::string event_name(std::string_view event) {
     const bool plain = !event.empty() && event.size() <= 48 &&
                        std::all_of(event.begin(), event.end(), [](unsigned char c) { return std::islower(c) || c == '_'; });
@@ -106,8 +127,9 @@ std::string event_name(std::string_view event) {
 bool failure_record(const json::object &record) {
     const auto event = string_or(record, "event");
     if (event == "generation") return !string_or(record, "error").empty();
-    for (auto name : {"account_failure", "upstream_congestion", "backend_switch", "session_recovery",
-                      "template_refresh", "browser_failure", "cookie_import_failed", "maintenance_failed"})
+    for (auto name : {"generation_attempt_failed", "account_failure", "upstream_congestion", "backend_switch",
+                      "session_recovery", "template_refresh", "browser_failure", "cookie_import_failed",
+                      "maintenance_failed", "spidermonkey_vm_refresh_timeout"})
         if (event == name) return true;
     return false;
 }
@@ -279,8 +301,17 @@ json::object safe_report(const DiagnosticsSources &sources) {
         copy(out, record, {"timestamp"});
         const auto &known = timeline_fields();
         if (auto fields = known.find(event); fields != known.end()) {
+            if (auto lvl = record.if_contains("level");
+                lvl && lvl->is_string() && logs::valid_log_level(std::string_view(lvl->as_string())))
+                out["level"] = *lvl;
             for (auto key : fields->second)
                 if (auto field = record.if_contains(key); field && safe_scalar(*field)) out[key] = *field;
+            if (event == "http_request") {
+                if (auto r = record.if_contains("route"); r && r->is_string()) {
+                    if (auto clean = safe_route(std::string_view(r->as_string())); !clean.empty())
+                        out["route"] = std::move(clean);
+                }
+            }
             for (auto key : counted_timeline_fields)
                 if (auto field = record.if_contains(key)) {
                     if (field->is_array()) out[key] = field->as_array().size();
@@ -297,8 +328,9 @@ json::object safe_report(const DiagnosticsSources &sources) {
         if (!value.is_object() || !failure_record(value.as_object())) continue;
         const auto &record = value.as_object();
         json::object out;
-        copy(out, record, {"timestamp", "event", "code", "kind", "action", "attempt", "attempts", "error",
-                           "reason", "status", "phase", "from_backend", "to_backend"});
+        copy(out, record, {"timestamp", "event", "code", "kind", "action", "attempt", "attempts", "round",
+                           "error", "reason", "status", "http_status", "upstream_status", "rpc_code",
+                           "phase", "network_detail", "backend", "from_backend", "to_backend"});
         if (auto model = record.if_contains("model"); model && model->is_string())
             out["model"] = model_name(model->as_string());
         label_ids(out, record);
@@ -309,7 +341,7 @@ json::object safe_report(const DiagnosticsSources &sources) {
         for (const auto &item : list->as_array())
             if (item.is_object()) {
                 json::object out;
-                copy(out, item.as_object(), {"id", "bytes", "modified"});
+                copy(out, item.as_object(), {"id", "kind", "bytes", "modified"});
                 logs.push_back(std::move(out));
             }
     json::object build;
@@ -332,29 +364,57 @@ json::object safe_report(const DiagnosticsSources &sources) {
 
 JournalExcerpt recent_journal_records(const logs::Journal &journal, std::size_t failure_limit,
                                       std::size_t timeline_limit) {
-    std::deque<json::object> failures, timeline;
-    std::string cursor = "0";
-    for (;;) {
-        const auto page = journal.read(cursor, 500);
+    json::array failures, timeline;
+    if (timeline_limit > 0 && timeline_limit <= logs::Journal::max_tail_limit) {
+        const auto page = journal.read_tail(timeline_limit);
         if (auto entries = page.if_contains("entries"); entries && entries->is_array())
-            for (const auto &entry : entries->as_array()) {
-                auto record = entry.as_object().if_contains("record");
-                if (!record || !record->is_object()) continue;
-                if (timeline_limit) {
-                    timeline.push_back(record->as_object());
-                    if (timeline.size() > timeline_limit) timeline.pop_front();
-                }
-                if (failure_limit && failure_record(record->as_object())) {
-                    failures.push_back(record->as_object());
-                    if (failures.size() > failure_limit) failures.pop_front();
-                }
-            }
-        if (!bool_or(page, "has_more")) break;
-        const auto next = string_or(page, "next_cursor");
-        if (next.empty() || next == cursor) break;
-        cursor = next;
+            for (const auto &entry : entries->as_array())
+                if (auto record = entry.as_object().if_contains("record"); record && record->is_object())
+                    timeline.push_back(*record);
     }
-    return {json::array(failures.begin(), failures.end()), json::array(timeline.begin(), timeline.end())};
+    if (failure_limit > 0 && failure_limit <= logs::Journal::max_tail_limit) {
+        logs::LogFilter filter;
+        filter.min_level = "warn";
+        filter.events = {"generation", "generation_attempt_failed", "account_failure",
+                         "upstream_congestion", "backend_switch", "session_recovery",
+                         "template_refresh", "browser_failure", "cookie_import_failed",
+                         "maintenance_failed", "spidermonkey_vm_refresh_timeout"};
+        const auto page = journal.read_tail(failure_limit, filter);
+        if (auto entries = page.if_contains("entries"); entries && entries->is_array())
+            for (const auto &entry : entries->as_array())
+                if (auto record = entry.as_object().if_contains("record");
+                    record && record->is_object() && failure_record(record->as_object()))
+                    failures.push_back(*record);
+    }
+    if (timeline_limit > logs::Journal::max_tail_limit || failure_limit > logs::Journal::max_tail_limit) {
+        std::deque<json::object> f_dq, t_dq;
+        std::string cursor = "0";
+        for (;;) {
+            const auto page = journal.read(cursor, 500);
+            if (auto entries = page.if_contains("entries"); entries && entries->is_array())
+                for (const auto &entry : entries->as_array()) {
+                    auto record = entry.as_object().if_contains("record");
+                    if (!record || !record->is_object()) continue;
+                    if (timeline_limit > logs::Journal::max_tail_limit) {
+                        t_dq.push_back(record->as_object());
+                        if (t_dq.size() > timeline_limit) t_dq.pop_front();
+                    }
+                    if (failure_limit > logs::Journal::max_tail_limit && failure_record(record->as_object())) {
+                        f_dq.push_back(record->as_object());
+                        if (f_dq.size() > failure_limit) f_dq.pop_front();
+                    }
+                }
+            if (!bool_or(page, "has_more")) break;
+            const auto next = string_or(page, "next_cursor");
+            if (next.empty() || next == cursor) break;
+            cursor = next;
+        }
+        if (timeline_limit > logs::Journal::max_tail_limit)
+            timeline = json::array(t_dq.begin(), t_dq.end());
+        if (failure_limit > logs::Journal::max_tail_limit)
+            failures = json::array(f_dq.begin(), f_dq.end());
+    }
+    return {std::move(failures), std::move(timeline)};
 }
 
 json::array recent_failure_records(const logs::Journal &journal, std::size_t limit) {

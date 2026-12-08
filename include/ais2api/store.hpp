@@ -62,7 +62,7 @@ struct RequestQuery {
 };
 class Store {
 public:
-    explicit Store(const fs::path& directory);
+    explicit Store(const fs::path& directory, std::function<void(json::object)> log_sink = {});
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;

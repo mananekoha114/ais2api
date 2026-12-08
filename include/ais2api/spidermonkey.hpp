@@ -174,6 +174,7 @@ class SpiderMonkeyGateway final : public GenerationBackend {
     std::string_view backend_for(const Account &) override { return "spidermonkey"; }
     std::string benefit_tier(const Account &account) override;
     void reconfigure(const Config &config) override;
+    void set_log_sink(LogSink sink) override;
     void close() override;
     void reset_session() override;
     // There is no captured template to discard.

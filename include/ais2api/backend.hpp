@@ -13,7 +13,9 @@ namespace ais2api {
 // cancellation without Google.
 class GenerationBackend {
   public:
+    using LogSink = std::function<void(json::object)>;
     virtual ~GenerationBackend() = default;
+    virtual void set_log_sink(LogSink) {}
     virtual void generate(const Request &, const Account &, const EventSink &, std::stop_token) = 0;
     // A fresh discovery for this exact account. Errors propagate; configured
     // or previously saved lists are not discovery results.

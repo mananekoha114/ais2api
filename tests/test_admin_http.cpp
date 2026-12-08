@@ -249,7 +249,10 @@ TEST_CASE("management HTTP accounts expose summaries and queued probes", "[http]
 }
 TEST_CASE("management HTTP log pages SSE resumption raw sources and rotation", "[http][admin]") {
     AdminServer server;
-    server.get("/status"); server.get("/status");
+    // Read-only GET <400 polls and health/ready stay out of management.log; mutations and >=400 are audited.
+    CHECK(server.get("/status").result_int() == 200);
+    CHECK(server.call(http::verb::get, "/health", {}, "").result_int() == 200);
+    CHECK(server.send(http::verb::post, "/keys", {{"name", "log-page-key"}}).result_int() == 201);
     REQUIRE(server.drain_logs());
     auto page = object(server.get("/logs?limit=1"));
     REQUIRE(page.at("entries").as_array().size() == 1); CHECK(bool_or(page, "has_more"));
@@ -618,4 +621,80 @@ TEST_CASE("management origin allows same-origin deployments and blocks cross-ori
                                     {}, {}, {{"X-Forwarded-For", "127.0.0.1"}});
     CHECK(forwarded_pw.result_int() == 403);
     CHECK(forwarded_pw.body().find("admin_default_password_remote") != std::string::npos);
+}
+
+TEST_CASE("management HTTP logs support tail, filters, tail_bytes, push SSE, capabilities, and http_request noise reduction",
+          "[http][admin][logs]") {
+    AdminServer server;
+    // Capabilities advertise tail_mode, server_filter, and push.
+    const auto caps = object(server.get("/capabilities"));
+    const auto &logs_cap = caps.at("logs").as_object();
+    CHECK(bool_or(logs_cap, "tail_mode"));
+    CHECK(bool_or(logs_cap, "server_filter"));
+    CHECK(bool_or(logs_cap, "push"));
+
+    // Read-only GET polls and /health /ready do not emit http_request; mutations and >=400 do.
+    CHECK(server.get("/status").result_int() == 200);
+    CHECK(server.get("/accounts").result_int() == 200);
+    CHECK(server.call(http::verb::get, "/health", {}, "").result_int() == 200);
+    CHECK(server.call(http::verb::get, "/ready", {}, "").result_int() == 503);
+    CHECK(server.get("/operations/op-secret-12345").result_int() == 404);
+    CHECK(server.send(http::verb::post, "/keys", {{"name", "audit-key"}}).result_int() == 201);
+    REQUIRE(server.drain_logs());
+
+    const auto all_http = object(server.get("/logs?events=http_request&limit=50")).at("entries").as_array();
+    REQUIRE(all_http.size() == 2);
+    const auto &first_http = all_http[0].as_object().at("record").as_object();
+    CHECK(string_or(first_http, "method") == "GET");
+    CHECK(string_or(first_http, "route") == "/api/admin/v1/operations/:id");
+    CHECK(first_http.at("status") == 404);
+    CHECK(string_or(first_http, "level") == "warn");
+    CHECK(first_http.contains("elapsed_ms"));
+    const auto &second_http = all_http[1].as_object().at("record").as_object();
+    CHECK(string_or(second_http, "method") == "POST");
+    CHECK(string_or(second_http, "route") == "/api/admin/v1/keys");
+    CHECK(second_http.at("status") == 201);
+    CHECK(string_or(second_http, "level") == "info");
+
+    // Tail + server-side filters.
+    const auto warn_tail = object(server.get("/logs?tail=10&min_level=warn"));
+    CHECK_FALSE(bool_or(warn_tail, "has_more"));
+    CHECK(warn_tail.contains("oldest_cursor"));
+    const auto &warn_entries = warn_tail.at("entries").as_array();
+    REQUIRE(warn_entries.size() == 1);
+    CHECK(warn_entries[0].as_object().at("record").as_object().at("status") == 404);
+
+    // Search filter q (case-insensitive).
+    const auto q_page = object(server.get("/logs?q=OPERATIONS/:ID&limit=50"));
+    CHECK(q_page.at("entries").as_array().size() == 1);
+
+    // Mutual exclusion and validation errors.
+    CHECK(server.get("/logs?tail=10&cursor=0").result_int() == 400);
+    CHECK(server.get("/logs?tail=0").result_int() == 400);
+    CHECK(server.get("/logs?tail=2001").result_int() == 400);
+    CHECK(server.get("/logs?min_level=fatal").result_int() == 400);
+    CHECK(server.get("/logs?tail_bytes=1024").result_int() == 400);
+
+    // Raw source kind + tail_bytes.
+    atomic_write(server.config.data_dir / "service.log", "alpha\nbeta\ngamma\n", true);
+    const auto sources = object(server.get("/logs/sources")).at("sources").as_array();
+    bool saw_service_kind = false;
+    for (const auto &s : sources)
+        if (string_or(s.as_object(), "id") == "service")
+            saw_service_kind = string_or(s.as_object(), "kind") == "service";
+    CHECK(saw_service_kind);
+    const auto raw_tail = object(server.get("/logs?source=service&tail_bytes=8"));
+    CHECK(bool_or(raw_tail, "truncated_head"));
+    CHECK(string_or(raw_tail, "data") == "Z2FtbWEK"); // "gamma\n"
+    CHECK(server.get("/logs?source=service&tail=5").result_int() == 400);
+    CHECK(server.get("/logs?source=service&tail_bytes=8&cursor=0").result_int() == 400);
+
+    // SSE with tail + filter + immediate push wakeup on new write.
+    AdminStream stream(server, "?tail=5&events=config_saved");
+    REQUIRE(stream.until("text/event-stream"));
+    const auto before = Clock::now();
+    REQUIRE(server.send(http::verb::patch, "/config", {{"limits", json::object{{"queue_size", 12}}}}).result_int() == 200);
+    REQUIRE(stream.until("config_saved", 2s));
+    const auto latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - before).count();
+    CHECK(latency_ms < 1500);
 }

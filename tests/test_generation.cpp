@@ -7,6 +7,7 @@
 #include "ais2api/backend.hpp"
 #include "ais2api/continuation.hpp"
 #include "ais2api/diagnostics.hpp"
+#include "ais2api/logs.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/pricing.hpp"
 #include "browser_generation_fixture.hpp"
@@ -2150,6 +2151,45 @@ TEST_CASE("A browser failure restarts the browser once and keeps the account", "
         CHECK(attempts[0] == attempts[1]);
         CHECK(server.state->browser_closes == 1);
         REQUIRE_FALSE(server.failed);
+        // Verify P1 enriched journal records on retry + success (no http_request 200 noise).
+        const auto read_journal_lines = [&](const fs::path &dir) {
+            std::vector<json::object> out;
+            std::ifstream in(dir / "management.log", std::ios::binary);
+            std::string line;
+            while (std::getline(in, line)) {
+                boost::system::error_code ec;
+                auto val = json::parse(line, ec);
+                if (!ec && val.is_object()) out.push_back(std::move(val.as_object()));
+            }
+            return out;
+        };
+        bool saw_attempt = false, saw_attempt_failed = false, saw_generation = false, saw_http_200 = false;
+        for (int wait = 0; wait < 40 && !saw_generation; ++wait) {
+            for (const auto &rec : read_journal_lines(server.config.data_dir)) {
+                const auto ev = string_or(rec, "event");
+                if (ev == "generation_attempt" && rec.contains("model") && rec.contains("backend"))
+                    saw_attempt = true;
+                if (ev == "generation_attempt_failed" && string_or(rec, "code") == "browser_incompatible" &&
+                    string_or(rec, "action") == "restart_browser" && rec.contains("elapsed_ms"))
+                    saw_attempt_failed = true;
+                if (ev == "generation" && string_or(rec, "error").empty()) {
+                    saw_generation = true;
+                    CHECK(string_or(rec, "level") == "info");
+                    CHECK_FALSE(string_or(rec, "account_id").empty());
+                    CHECK_FALSE(string_or(rec, "backend").empty());
+                    CHECK_FALSE(string_or(rec, "endpoint").empty());
+                    CHECK(rec.contains("rounds"));
+                    CHECK(rec.contains("ttft_ms"));
+                }
+                if (ev == "http_request" && rec.at("status").as_int64() < 400)
+                    saw_http_200 = true;
+            }
+            if (!saw_generation) std::this_thread::sleep_for(25ms);
+        }
+        CHECK(saw_attempt);
+        CHECK(saw_attempt_failed);
+        CHECK(saw_generation);
+        CHECK_FALSE(saw_http_200);
     }
     GenerationServer server;
     auto response = generate_once(server, "synthetic-incompatible-always");
@@ -2159,6 +2199,45 @@ TEST_CASE("A browser failure restarts the browser once and keeps the account", "
     Store store(server.config.data_dir);
     CHECK_FALSE(has_cooldown(account_entry(store, server.state->attempted_accounts.front()), "synthetic-incompatible-always"));
     REQUIRE_FALSE(server.failed);
+    // Terminal browser failure emits browser_failure with account_id/backend and error-level generation + http_request 502.
+    const auto read_journal_lines = [&](const fs::path &dir) {
+        std::vector<json::object> out;
+        std::ifstream in(dir / "management.log", std::ios::binary);
+        std::string line;
+        while (std::getline(in, line)) {
+            boost::system::error_code ec;
+            auto val = json::parse(line, ec);
+            if (!ec && val.is_object()) out.push_back(std::move(val.as_object()));
+        }
+        return out;
+    };
+    bool saw_browser_failure = false, saw_failed_gen = false, saw_http_502 = false;
+    for (int wait = 0; wait < 40 && !(saw_browser_failure && saw_failed_gen && saw_http_502); ++wait) {
+        for (const auto &rec : read_journal_lines(server.config.data_dir)) {
+            const auto ev = string_or(rec, "event");
+            if (ev == "browser_failure" && string_or(rec, "code") == "browser_incompatible") {
+                saw_browser_failure = true;
+                CHECK(string_or(rec, "level") == "error");
+                CHECK_FALSE(string_or(rec, "account_id").empty());
+                CHECK_FALSE(string_or(rec, "backend").empty());
+            }
+            if (ev == "generation" && string_or(rec, "error") == "browser_incompatible") {
+                saw_failed_gen = true;
+                CHECK(string_or(rec, "level") == "error");
+                CHECK(rec.at("http_status") == 502);
+            }
+            if (ev == "http_request" && rec.at("status") == 502) {
+                saw_http_502 = true;
+                CHECK(string_or(rec, "level") == "error");
+                CHECK(string_or(rec, "method") == "POST");
+                CHECK(rec.contains("request_id"));
+            }
+        }
+        if (!(saw_browser_failure && saw_failed_gen && saw_http_502)) std::this_thread::sleep_for(25ms);
+    }
+    CHECK(saw_browser_failure);
+    CHECK(saw_failed_gen);
+    CHECK(saw_http_502);
 }
 
 TEST_CASE("Quota failover switches accounts without restarting the browser", "[generation][http][recovery]") {

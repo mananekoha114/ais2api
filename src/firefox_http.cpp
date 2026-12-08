@@ -103,16 +103,72 @@ bool pre_tunnel_error(CURLcode code) {
     return code == CURLE_COULDNT_CONNECT || code == CURLE_RECV_ERROR || code == CURLE_SEND_ERROR || code == CURLE_GOT_NOTHING;
 }
 
-Error transport_error(CURLcode code, std::string_view detail, bool proxied, bool before_upstream) {
+bool detail_has_proxy_auth(std::string_view detail) {
+    if (detail.find("407") != std::string_view::npos) return true;
+    std::string low(detail);
+    std::transform(low.begin(), low.end(), low.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return low.find("proxy auth") != std::string::npos ||
+           low.find("authentication required") != std::string::npos;
+}
+
+Error transport_error(CURLcode code, std::string_view detail, bool proxied, bool before_upstream,
+                      long connect_code = 0) {
     std::string message = curl_easy_strerror(code);
     if (!detail.empty()) message += ": " + std::string(detail);
+    const CURLcode raw_code = code;
     // With a proxy, failures before a tunnel response or upstream status/TLS handshake belong to the proxy.
     if (proxied && (code == CURLE_COULDNT_CONNECT || (before_upstream && pre_tunnel_error(code)))) code = CURLE_PROXY;
+    auto make_err = [&](int status, std::string err_code, std::string msg,
+                        std::string phase, std::string net_detail) {
+        Error err(status, std::move(err_code), std::move(msg));
+        err.phase = std::move(phase);
+        err.network_detail = std::move(net_detail);
+        return err;
+    };
     switch (code) {
     case CURLE_COULDNT_RESOLVE_PROXY:
-    case CURLE_PROXY: return Error(502, "proxy_failed", "Could not reach Google through the configured proxy (" + message + ")");
-    case CURLE_OPERATION_TIMEDOUT: return Error(504, "upstream_timeout", "Google did not answer in time (" + message + ")");
-    default: return Error(502, "network_failed", "Could not reach Google (" + message + ")");
+        return make_err(502, "proxy_failed",
+                        "Could not reach Google through the configured proxy (" + message + ")",
+                        "proxy_connect", "proxy_dns_resolve");
+    case CURLE_PROXY: {
+        const bool auth = connect_code == 407 || detail_has_proxy_auth(detail);
+        return make_err(502, "proxy_failed",
+                        "Could not reach Google through the configured proxy (" + message + ")",
+                        "proxy_connect", auth ? "proxy_auth" : "proxy_connect");
+    }
+    case CURLE_OPERATION_TIMEDOUT:
+        return make_err(504, "upstream_timeout", "Google did not answer in time (" + message + ")",
+                        before_upstream ? (proxied ? "proxy_connect" : "connect") : "stream_read",
+                        before_upstream ? (proxied ? "proxy_timeout" : "connect_timeout") : "read_timeout");
+    case CURLE_COULDNT_RESOLVE_HOST:
+        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+                        "connect", "dns_resolve");
+    case CURLE_COULDNT_CONNECT:
+        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+                        "connect", "connect_refused");
+    case CURLE_SSL_CONNECT_ERROR:
+    case CURLE_PEER_FAILED_VERIFICATION:
+    case CURLE_SSL_CERTPROBLEM:
+    case CURLE_SSL_CIPHER:
+    case CURLE_SSL_CACERT_BADFILE:
+    case CURLE_SSL_SHUTDOWN_FAILED:
+        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+                        "tls_handshake", "tls_handshake");
+    case CURLE_RECV_ERROR:
+    case CURLE_SEND_ERROR:
+    case CURLE_GOT_NOTHING:
+    case CURLE_PARTIAL_FILE:
+        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+                        before_upstream ? "connect" : "stream_read", "connection_reset");
+    case CURLE_HTTP2:
+    case CURLE_HTTP2_STREAM:
+        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+                        "stream_read", "http2_error");
+    default:
+        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+                        before_upstream ? "connect" : "stream_read",
+                        raw_code == CURLE_WRITE_ERROR ? "write_error" : "transport_error");
     }
 }
 
@@ -310,7 +366,9 @@ struct Transfer {
     std::function<void(std::string_view)> set_cookie;
 
     // What ended the transfer early; call with the mutex held.
-    Error failure() const { return transport_error(result, error, proxied, connect_code == 0 && appconnect == 0 && status == 0); }
+    Error failure() const {
+        return transport_error(result, error, proxied, connect_code == 0 && appconnect == 0 && status == 0, connect_code);
+    }
 
     std::mutex mutex;
     std::condition_variable_any changed;
@@ -648,7 +706,12 @@ class Exchange final : public HttpExchange {
     // Waits for the response's headers.
     void await_headers(std::stop_token cancel, std::chrono::milliseconds timeout) {
         if (timeout.count() > 0) {
-            if (!poll_headers(timeout, cancel)) throw Error(504, "upstream_timeout", "Google did not answer in time");
+            if (!poll_headers(timeout, cancel)) {
+                Error err(504, "upstream_timeout", "Google did not answer in time");
+                err.phase = "response_headers";
+                err.network_detail = "read_timeout";
+                throw err;
+            }
             return;
         }
         auto &transfer = *transfer_;
@@ -754,7 +817,12 @@ HttpResponse HttpSession::send(HttpRequest request, std::stop_token cancel, std:
             exchange.describe(response);
             return response;
         }
-        if (response.body.size() + bytes->size() > limit) throw Error(502, "network_failed", "Google sent a response larger than expected");
+        if (response.body.size() + bytes->size() > limit) {
+            Error err(502, "network_failed", "Google sent a response larger than expected");
+            err.phase = "response_body";
+            err.network_detail = "response_too_large";
+            throw err;
+        }
         response.body += *bytes;
     }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mana Nekoha (mananekoha114)
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/console.hpp"
+#include "ais2api/logs.hpp"
 #include <cstdio>
 #include <ctime>
 #include <iostream>
@@ -192,17 +193,31 @@ std::optional<Line> describe(const json::object &r) {
         line.title = "HTTP " + std::to_string(status);
         const auto category = text_of(r, "category");
         line.add(category == "management" ? "管理接口" : category == "http" ? "数据接口" : category);
+        const auto method = text_of(r, "method");
+        const auto route = text_of(r, "route");
+        if (!method.empty() && !route.empty()) line.add(method + " " + route);
+        else if (!route.empty()) line.add(route);
         line.add(text_of(r, "error"));
+        if (const auto ms = integer(r, "elapsed_ms"); ms > 0) line.add("耗时 " + duration(ms));
     } else if (event == "generation") {
         const auto error = text_of(r, "error");
         const auto attempts = integer(r, "attempts");
         line.add(request);
         line.add(text_of(r, "model"));
+        line.add(text_of(r, "backend"));
         if (error.empty()) {
             line.title = "生成完成";
             if (flag(r, "stream")) line.add("流式");
+            if (r.contains("ttft_ms")) line.add("首字 " + duration(integer(r, "ttft_ms")));
             line.add("耗时 " + duration(integer(r, "generation_ms") + integer(r, "normalize_ms")));
             if (integer(r, "queue_ms") >= 100) line.add("排队 " + duration(integer(r, "queue_ms")));
+            if (r.contains("input_tokens") || r.contains("output_tokens")) {
+                std::string tok = "token " + std::to_string(integer(r, "input_tokens")) + "→" +
+                                  std::to_string(integer(r, "output_tokens"));
+                if (const auto thought = integer(r, "thought_tokens"); thought > 0)
+                    tok += "(思考 " + std::to_string(thought) + ")";
+                line.add(std::move(tok));
+            }
             line.add("输出 " + size(integer(r, "event_bytes")));
             if (attempts > 1) line.add(std::to_string(attempts) + " 次尝试");
         } else if (error == "cancelled") {
@@ -213,6 +228,10 @@ std::optional<Line> describe(const json::object &r) {
             line.level = Level::error;
             line.title = "生成失败";
             line.add(error);
+            if (const auto us = integer(r, "upstream_status"); us > 0)
+                line.add("上游 HTTP " + std::to_string(us));
+            if (!text_of(r, "phase").empty()) line.add("阶段 " + text_of(r, "phase"));
+            line.add(text_of(r, "network_detail"));
             if (attempts > 1) line.add(std::to_string(attempts) + " 次尝试");
         }
     } else if (event == "generation_attempt") {
@@ -221,7 +240,29 @@ std::optional<Line> describe(const json::object &r) {
         line.title = attempt > 1 ? "重试生成" : "生成开始";
         line.add(request);
         line.add(account);
+        line.add(text_of(r, "model"));
+        line.add(text_of(r, "backend"));
+        if (!text_of(r, "probed").empty()) line.add("探针 " + account_problem(text_of(r, "probed")));
         if (attempt > 1) line.add("第 " + std::to_string(attempt) + " 次");
+    } else if (event == "generation_attempt_failed") {
+        const auto action = text_of(r, "action");
+        const auto code = text_of(r, "code");
+        line.level = (action == "fail" && code != "cancelled") ? Level::error : Level::warning;
+        line.title = "尝试失败";
+        line.add(request);
+        line.add(account);
+        line.add(text_of(r, "model"));
+        line.add(text_of(r, "backend"));
+        if (const auto attempt = integer(r, "attempt"); attempt > 0)
+            line.add("第 " + std::to_string(attempt) + " 次");
+        line.add(code);
+        if (const auto us = integer(r, "upstream_status"); us > 0)
+            line.add("上游 HTTP " + std::to_string(us));
+        if (const auto rpc = integer(r, "rpc_code"); rpc != 0)
+            line.add("RPC " + std::to_string(rpc));
+        if (!text_of(r, "phase").empty()) line.add("阶段 " + text_of(r, "phase"));
+        line.add(text_of(r, "network_detail"));
+        line.add(action);
     } else if (event == "generation_parameters_ignored") {
         line.level = Level::note;
         line.title = "已忽略参数";
@@ -284,9 +325,74 @@ std::optional<Line> describe(const json::object &r) {
         line.level = Level::error;
         line.title = "浏览器请求失败";
         line.add(request);
+        line.add(account);
+        line.add(text_of(r, "backend"));
         line.add(text_of(r, "code"));
         if (!text_of(r, "phase").empty()) line.add("阶段 " + text_of(r, "phase"));
+        line.add(text_of(r, "network_detail"));
         if (integer(r, "status")) line.add("HTTP " + text_of(r, "status"));
+    } else if (event == "tier_skip") {
+        line.level = Level::warning;
+        line.title = "跳过订阅层级";
+        line.add(request);
+        line.add(account);
+        line.add(text_of(r, "tier"));
+        line.add(text_of(r, "code"));
+    } else if (event == "backend_switch") {
+        line.level = Level::warning;
+        line.title = "切换浏览器后端";
+        line.add(request);
+        line.add(account);
+        line.add(text_of(r, "from_backend") + " → " + text_of(r, "to_backend"));
+        line.add(text_of(r, "code"));
+    } else if (event == "anthropic_parts_dropped") {
+        line.level = Level::note;
+        line.title = "已丢弃部分内容";
+        line.add(request);
+        if (const auto n = integer(r, "parts"); n > 0) line.add(std::to_string(n) + " 段");
+    } else if (event == "browser_recycled") {
+        line.title = "浏览器已回收";
+        if (flag(r, "force")) line.add("强制");
+    } else if (event == "runtime_leftovers_removed") {
+        line.title = "已清理残留配置";
+        line.add(text_of(r, "count") + " 个");
+    } else if (event == "request_history_error") {
+        line.level = Level::error;
+        line.title = "请求记录写入失败";
+        line.add(request);
+        line.add(text_of(r, "code"));
+    } else if (event == "spidermonkey_vm") {
+        line.title = "WAA 虚拟机就绪";
+        line.add(account);
+        if (const auto ms = integer(r, "elapsed_ms"); ms > 0) line.add("耗时 " + duration(ms));
+    } else if (event == "spidermonkey_vm_refresh_timeout") {
+        line.level = Level::warning;
+        line.title = "WAA 刷新超时";
+        line.add(account);
+    } else if (event == "spidermonkey_redirect") {
+        line.level = Level::note;
+        line.title = "页面重定向";
+        if (integer(r, "status")) line.add("HTTP " + text_of(r, "status"));
+        line.add(text_of(r, "to"));
+    } else if (event == "spidermonkey_interpreter") {
+        line.title = "更新 WAA 解释器";
+        line.add(text_of(r, "hash"));
+    } else if (event == "spidermonkey_identity") {
+        line.title = "生成虚拟浏览器身份";
+        line.add(account);
+        line.add(flag(r, "stored") ? "已保存" : "临时");
+    } else if (event == "camoufox_identity") {
+        line.title = "生成 Camoufox 身份";
+        line.add(account);
+        line.add(flag(r, "stored") ? "已保存" : "临时");
+    } else if (event == "camoufox_properties_dropped") {
+        line.level = Level::warning;
+        line.title = "已丢弃不兼容属性";
+        line.add(joined(r, "properties"));
+    } else if (event == "backend_migrated") {
+        line.title = "后端配置已迁移";
+        line.add(text_of(r, "from") + " → " + text_of(r, "to"));
+        line.add(text_of(r, "count") + " 个账号");
     } else if (event == "cookie_import") {
         line.title = "Cookie 导入完成";
         line.add(text_of(r, "imported_count") + " 个账号");
@@ -373,7 +479,7 @@ std::optional<Line> describe(const json::object &r) {
     } else {
         line.title = event.empty() ? "日志" : event;
         for (const auto &kv : r)
-            if (kv.key() != "event" && kv.key() != "timestamp" && kv.key() != "id")
+            if (kv.key() != "event" && kv.key() != "timestamp" && kv.key() != "id" && kv.key() != "level")
                 line.add(std::string(kv.key()) + "=" + text_of(r, kv.key()));
     }
     return line;
@@ -473,7 +579,12 @@ void emit_records(const std::vector<json::object> &records, std::string_view jso
     write(Stream::err, text);
 }
 void emit_record(const json::object &record) {
-    emit_records({record}, json::serialize(record) + '\n');
+    json::object enriched = record;
+    if (!enriched.contains("timestamp")) enriched["timestamp"] = unix_seconds();
+    if (const auto *lvl = enriched.if_contains("level");
+        !lvl || !lvl->is_string() || !logs::valid_log_level(std::string_view(lvl->as_string())))
+        enriched["level"] = logs::infer_log_level(enriched);
+    emit_records({enriched}, json::serialize(enriched) + '\n');
 }
 void emit_result(const json::value &result) {
     write(Stream::out, (format(Stream::out) == Format::text ? pretty(result) : json::serialize(result)) + '\n');
