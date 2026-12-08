@@ -1483,6 +1483,13 @@ void CamoufoxGateway::Impl::send(const Request& request, const Account& account,
             note_tier(state);
             return state;
         };
+        io.abort = [&] {
+            try {
+                call_bridge("function(bridge) { return bridge.abort(); }", {}, {}, 3s);
+            } catch (...) {
+                close();
+            }
+        };
         io.completed = [&] {
             phase = "generation_complete";
             if (Clock::now() - cookies_saved_at >= 300s)

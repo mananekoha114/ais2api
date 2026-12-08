@@ -131,7 +131,8 @@ fetch 与 XHR 两种捕获方式都支持。页面内部结构变化时报告 `b
 - C++ 解码数据块并增量解析深度为 3 的线路记录。下游消费完成后事件接收端才返回，此时 C++ 才确认该序号并允许浏览器继续读取。整个过程从不构建或保存完整的原始响应。
 - 不支持 BYOB 的实现会明确失败。
 - 取消、响应头等待时限、生成总时限和流式空闲时限都会中止进行中的上游请求（页面 fetch 或 SpiderMonkey HTTP 传输）；BiDi 操作也有超时和取消检查。SpiderMonkey 与 Camoufox 共用三阶段时限：每轮等待上游 `GenerateContent` 响应头受 `limits.response_header_seconds`（默认 120 秒，热更新）约束，超时返回 `504 upstream_timeout`；收到响应头后，流式请求仅受 `limits.stream_idle_seconds` 空闲时限约束（超时返回 `504 stream_idle_timeout`），只要数据持续到达就可以超过 `response_header_seconds` 与 `generation_seconds`；非流式请求受 `limits.generation_seconds` 总时限约束（从首轮收到响应头开始计时并覆盖后续续接轮次，不受 `stream_idle_seconds` 截断，超时返回 `504 generation_timeout`）。
-- 状态码为 200 但内容为 `google.rpc.Status` 错误信封的响应会在解码数据块前分类：`RESOURCE_EXHAUSTED`、`PERMISSION_DENIED`、`UNAUTHENTICATED` 分别映射为 429、403、401。
+- 正常快速收到 EOF 时保留自然关流，不主动中止连接；若外层 JSON 数组已闭合（`]]`）但上游挂起不发 EOF，最多再等待 1 秒后主动中止上游流并正常结束；若已收到不可续接的内容拦截终态（如 `PROHIBITED_CONTENT`、`SAFETY`、`promptFeedback.blockReason`）但尚未闭合外层数组或未收到 EOF，则在立即透传该终态后最多再等待 2 秒吸纳紧随其后的用量与结束帧，超时仍挂起时主动中止上游流并以该拦截终态收尾（不覆盖为 `truncated_upstream` 或 `stream_idle_timeout`），同时记录不含正文隐私的 `generation_stream_terminal` 阶段耗时日志。
+- 状态码为 200 但内容为 `google.rpc.Status` 错误信封的响应会在解码数据块前分类：`RESOURCE_EXHAUSTED`、`PERMISSION_DENIED`、`UNAUTHENTICATED` 分别映射为 429、403、401。流中途出现深度为 2 的 RPC 状态尾帧（`[code, "message", details?]`）同样会在收到时立即分类抛出，不等待 HTTP EOF。
 - 内联媒体和非流式响应有独立的对象上限，但这并不意味着 C++ 能精确限制整个 Camoufox 进程的内存占用。
 
 ## 失败重试与冷却

@@ -30,7 +30,7 @@ struct Request {
 };
 struct GenerationEvent {
     enum class Kind { chunk, round_finished, continuation_started, continuation_failed,
-                      continuation_retry_started };
+                      continuation_retry_started, stream_diagnostic };
     Kind kind = Kind::chunk;
     json::object data;
     GenerationEvent(json::object value) : data(std::move(value)) {}
@@ -109,13 +109,16 @@ json::object openai_delta(const json::object& gemini_delta, std::string_view mod
 class WireStreamParser {
 public:
     explicit WireStreamParser(std::size_t max_object_bytes = 64 * 1024 * 1024);
-    void feed(std::string_view bytes, const std::function<void(json::value)>& emit);
+    void feed(std::string_view bytes, const std::function<void(json::value)>& emit,
+              const std::function<void(json::value)>& emit_status = {});
+    bool complete() const;
     void finish();
     std::size_t buffered_bytes() const;
 private:
     std::size_t limit_, depth_ = 0;
     std::string buffer_, preamble_;
-    bool quoted_ = false, escaped_ = false, started_ = false, prefix_done_ = false;
+    bool quoted_ = false, escaped_ = false, started_ = false, prefix_done_ = false,
+         collecting_status_ = false;
     std::size_t collecting_depth_ = 0;
 };
 }

@@ -23,6 +23,8 @@ class NativeContinuation {
             deadline_ = deadline;
     }
     const std::string &token() const { return token_; }
+    bool content_blocked() const { return content_blocked_; }
+    const std::string &block_reason() const { return block_reason_; }
     void check() const;
     void push(json::object event, const EventSink &sink);
     // Call only after a complete, successful transport/parser round. Returns
@@ -35,8 +37,8 @@ class NativeContinuation {
     std::optional<Clock::time_point> deadline_;
     const std::stop_token cancel_;
     unsigned rounds_ = 0;
-    bool saw_candidates_ = false;
-    std::string token_, checkpoint_, response_id_;
+    bool saw_candidates_ = false, content_blocked_ = false, terminal_emitted_ = false;
+    std::string token_, checkpoint_, response_id_, block_reason_;
     std::set<std::string> checkpoints_;
     json::object terminal_, usage_, prompt_feedback_;
 };

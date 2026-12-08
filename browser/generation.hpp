@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #pragma once
 #include "ais2api/protocol.hpp"
+#include <chrono>
 
 namespace ais2api::browser_detail {
 // The account, page and snapshot belong to the caller for this entire call.
@@ -15,10 +16,19 @@ struct GenerationIO {
     std::function<std::string(std::string_view checkpoint)> encode;
     std::function<void(std::string_view body, const std::function<void()> &check)> start;
     std::function<json::value(std::uint64_t acknowledgment)> next;
+    std::function<void()> abort;
     std::function<void()> completed;
+};
+// Bounds how long run_generation waits for an upstream HTTP EOF after the outer
+// JSON stream has already closed or a non-continuable content-filter terminal
+// has arrived. Normal fast-EOF streams finish before either grace expires.
+struct StreamDrainPolicy {
+    std::chrono::milliseconds complete_eof_grace{1000};
+    std::chrono::milliseconds blocked_eof_grace{2000};
 };
 // Production and controlled transports share parsing, backpressure, continuation
 // and bounded empty-403 retries. Only completed rounds advance the checkpoint.
 void run_generation(const Request &request, const Limits &limits, bool retry_enabled,
-                    const GenerationIO &io, const EventSink &sink, std::stop_token cancel);
+                    const GenerationIO &io, const EventSink &sink, std::stop_token cancel,
+                    StreamDrainPolicy drain = {});
 } // namespace ais2api::browser_detail

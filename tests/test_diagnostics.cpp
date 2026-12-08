@@ -280,3 +280,45 @@ TEST_CASE("backend events count per day and reset with the statistics", "[diagno
     store.reset_stats();
     CHECK(store.backend_events().at("backends").as_object().empty());
 }
+
+TEST_CASE("generation_stream_terminal keeps only allowlisted timing fields in timeline", "[diagnostics]") {
+    auto sources = planted();
+    sources.timeline = {
+        json::object{{"event", "generation_stream_terminal"},
+                     {"timestamp", 20},
+                     {"request_id", "req-planted-stream"},
+                     {"account_id", "acc_secretid0001"},
+                     {"backend", "camoufox"},
+                     {"round", 1},
+                     {"reason", "PROHIBITED_CONTENT"},
+                     {"parser_complete", false},
+                     {"early_closed", true},
+                     {"idle_before_terminal_ms", 420},
+                     {"terminal_to_done_ms", 105},
+                     {"text", "planted private content"},
+                     {"detail", "C:/Users/PlantedUser/secret"}}};
+    const auto report = safe_report(sources);
+    const auto text = json::serialize(report);
+    for (auto secret : {"Planted", "planted", "acc_secretid", "req-planted", "Users"}) {
+        INFO(secret);
+        CHECK(text.find(secret) == std::string::npos);
+    }
+    const auto &timeline = report.at("timeline").as_array();
+    REQUIRE(timeline.size() == 1);
+    const auto &entry = timeline[0].as_object();
+    CHECK(entry.at("event") == "generation_stream_terminal");
+    CHECK(entry.at("timestamp") == 20);
+    CHECK(entry.at("account") == "account-1");
+    CHECK(entry.at("request") == "r1");
+    CHECK(entry.at("backend") == "camoufox");
+    CHECK(entry.at("round") == 1);
+    CHECK(entry.at("reason") == "PROHIBITED_CONTENT");
+    CHECK(entry.at("parser_complete") == false);
+    CHECK(entry.at("early_closed") == true);
+    CHECK(entry.at("idle_before_terminal_ms") == 420);
+    CHECK(entry.at("terminal_to_done_ms") == 105);
+    CHECK_FALSE(entry.contains("text"));
+    CHECK_FALSE(entry.contains("detail"));
+    CHECK_FALSE(entry.contains("account_id"));
+    CHECK_FALSE(entry.contains("request_id"));
+}

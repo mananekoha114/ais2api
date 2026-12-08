@@ -297,6 +297,14 @@ std::optional<Line> describe(const json::object &r) {
         line.title = "续接重试";
         line.add("第 " + text_of(r, "round") + " 轮");
         line.add(short_id(text_of(r, "request_id")));
+    } else if (event == "generation_stream_terminal") {
+        const bool early = flag(r, "early_closed");
+        line.level = early ? Level::warning : Level::note;
+        line.title = early ? "流式终态提前收尾" : "内容拦截终态";
+        line.add(text_of(r, "reason"));
+        line.add("前等待 " + duration(integer(r, "idle_before_terminal_ms")));
+        line.add("收尾 " + duration(integer(r, "terminal_to_done_ms")));
+        line.add(request);
     } else if (event == "output_budget_exceeded") {
         line.level = Level::warning;
         line.title = "输出超过总预算";

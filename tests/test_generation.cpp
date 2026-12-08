@@ -6,6 +6,7 @@
 
 #include "ais2api/backend.hpp"
 #include "ais2api/continuation.hpp"
+#include "ais2api/diagnostics.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/pricing.hpp"
 #include "browser_generation_fixture.hpp"
@@ -71,6 +72,7 @@ struct BackendState {
     std::atomic<unsigned> idle_checks{0};
     std::atomic<unsigned> idle_releases{0};
     std::atomic<unsigned> template_clears{0};
+    std::atomic<unsigned> stream_aborts{0};
     // synthetic-agent: the file its Read call names, and where to dump the
     // lowered requests (both empty unless the [.agent-server] case sets them).
     std::string agent_file;
@@ -303,6 +305,44 @@ public:
             script.attempts = {gf::response(gf::reply("hello", 1001, 1))};
             return browser_detail::run_generation(request, config_.limits, true,
                                                   script.io(request), emit, cancel);
+        }
+        if (request.model == "gemini-4-hang-blocked-complete" ||
+            request.model == "gemini-4-hang-blocked-open") {
+            namespace gf = generation_fixture;
+            const bool close_outer = request.model == "gemini-4-hang-blocked-complete";
+            const auto first_chunk = ")]}'\n[[" + json::serialize(gf::reply("partial ", 2, 0));
+            const auto second_chunk =
+                "," + json::serialize(gf::reply("", 4, 8)) + (close_outer ? "]]" : "");
+            std::size_t step = 0;
+            browser_detail::GenerationIO io;
+            io.encode = [&request](std::string_view checkpoint) {
+                return json::serialize(
+                    encode_request(request, {}, "!synthetic-snapshot", "UTC", checkpoint));
+            };
+            io.start = [&step](std::string_view, const std::function<void()> &check) {
+                step = 0;
+                check();
+            };
+            io.next = [&step, &first_chunk, &second_chunk](std::uint64_t) -> json::value {
+                if (step == 0) {
+                    ++step;
+                    return gf::pending(first_chunk, 1);
+                }
+                if (step == 1) {
+                    ++step;
+                    return gf::pending(second_chunk, 2);
+                }
+                std::this_thread::sleep_for(10ms);
+                return json::object{{"pending", nullptr},
+                                    {"done", false},
+                                    {"status", 200},
+                                    {"benefitTier", "pro"}};
+            };
+            io.abort = [state = state_] { ++state->stream_aborts; };
+            io.completed = [] {};
+            return browser_detail::run_generation(
+                request, config_.limits, true, io, emit, cancel,
+                browser_detail::StreamDrainPolicy{60ms, 100ms});
         }
         if (request.model.starts_with("gemini-4-synthetic-limit")) {
             // AI Studio's failure once output passes its per-request limit.
@@ -2537,6 +2577,145 @@ TEST_CASE("PromptFeedback blocks return structured HTTP 200 filter states withou
         REQUIRE(response.result_int() == 502);
         CHECK(response.body().find("incomplete_upstream") != std::string::npos);
     }
+    REQUIRE_FALSE(server.failed);
+}
+
+TEST_CASE("Gemini 4 content-filter streams close promptly across all four protocols when upstream hangs without EOF",
+          "[generation][http][continuation][diagnostics]") {
+    GenerationServer server;
+    auto send_stream = [&](std::string_view protocol, const std::string &model) {
+        std::string target, body, auth = "Authorization";
+        if (protocol == "gemini") {
+            target = "/v1beta/models/" + model + ":streamGenerateContent?alt=sse";
+            body = json::serialize(json::object{
+                {"contents", json::array{json::object{{"parts", json::array{json::object{{"text", "synthetic"}}}}}}}});
+        } else if (protocol == "chat") {
+            target = "/v1/chat/completions";
+            body = json::serialize(json::object{
+                {"model", model},
+                {"stream", true},
+                {"messages", json::array{json::object{{"role", "user"}, {"content", "synthetic"}}}}});
+        } else if (protocol == "responses") {
+            target = "/v1/responses";
+            body = json::serialize(json::object{{"model", model}, {"stream", true}, {"input", "synthetic"}});
+        } else {
+            target = "/v1/messages";
+            auth = "x-api-key";
+            body = json::serialize(json::object{
+                {"model", model},
+                {"max_tokens", 64},
+                {"stream", true},
+                {"messages", json::array{json::object{{"role", "user"}, {"content", "synthetic"}}}}});
+        }
+        return server.call(target, body, http::verb::post, auth);
+    };
+
+    auto expected_calls = server.state->calls.load();
+    auto expected_aborts = server.state->stream_aborts.load();
+    for (auto [model, expect_complete] :
+         {std::pair{"gemini-4-hang-blocked-complete", true},
+          {"gemini-4-hang-blocked-open", false}}) {
+        for (std::string_view protocol : {"gemini", "chat", "responses", "anthropic"}) {
+            INFO(model << " " << protocol << " parser_complete=" << expect_complete);
+            const auto started = Clock::now();
+            auto response = send_stream(protocol, model);
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
+            ++expected_calls;
+            ++expected_aborts;
+            REQUIRE(response.result_int() == 200);
+            CHECK(elapsed < 2000ms);
+            CHECK(server.state->calls == expected_calls);
+            CHECK(server.state->stream_aborts == expected_aborts);
+            CHECK(response.body().find("partial ") != std::string::npos);
+
+            if (protocol == "gemini") {
+                CHECK(response.body().find("PROHIBITED_CONTENT") != std::string::npos);
+            } else if (protocol == "chat") {
+                CHECK(response.body().find("content_filter") != std::string::npos);
+                CHECK(response.body().find("data: [DONE]") != std::string::npos);
+            } else if (protocol == "responses") {
+                auto records = named_sse(response.body());
+                REQUIRE_FALSE(records.empty());
+                CHECK(records.back().first == "response.incomplete");
+                const auto &resp = records.back().second.at("response").as_object();
+                CHECK(resp.at("status") == "incomplete");
+                CHECK(resp.at("incomplete_details").as_object().at("reason") == "content_filter");
+            } else {
+                auto records = named_sse(response.body());
+                REQUIRE(records.size() >= 3);
+                CHECK(records.front().first == "message_start");
+                CHECK(records[records.size() - 2].first == "message_delta");
+                CHECK(records[records.size() - 2].second.at("delta").as_object().at("stop_reason") == "refusal");
+                CHECK(records.back().first == "message_stop");
+            }
+
+            auto rows = finished_history(server);
+            REQUIRE_FALSE(rows.empty());
+            CHECK(rows[0].at("status") == "failed");
+            CHECK(rows[0].at("error") == "content_filter");
+            CHECK(rows[0].at("finish_reason") == "PROHIBITED_CONTENT");
+            CHECK(rows[0].at("http_status") == 200);
+            CHECK(rows[0].at("attempt_count") == 1);
+        }
+    }
+
+    // Service logs are written asynchronously; wait until all 8 terminal records flush.
+    logs::Journal journal(server.config.data_dir);
+    JournalExcerpt excerpt;
+    std::vector<json::object> terminal_records;
+    for (const auto until = Clock::now() + 5s; Clock::now() < until; std::this_thread::sleep_for(20ms)) {
+        excerpt = recent_journal_records(journal, 50, 300);
+        terminal_records.clear();
+        for (const auto &item : excerpt.timeline)
+            if (item.is_object() && string_or(item.as_object(), "event") == "generation_stream_terminal")
+                terminal_records.push_back(item.as_object());
+        if (terminal_records.size() == 8)
+            break;
+    }
+    REQUIRE(terminal_records.size() == 8);
+    std::size_t complete_count = 0, open_count = 0;
+    for (const auto &record : terminal_records) {
+        CHECK(string_or(record, "reason") == "PROHIBITED_CONTENT");
+        CHECK(bool_or(record, "early_closed"));
+        CHECK(record.at("round").to_number<std::int64_t>() == 1);
+        CHECK(record.at("idle_before_terminal_ms").to_number<std::int64_t>() >= 0);
+        CHECK(record.at("terminal_to_done_ms").to_number<std::int64_t>() >= 50);
+        if (bool_or(record, "parser_complete")) ++complete_count;
+        else ++open_count;
+    }
+    CHECK(complete_count == 4);
+    CHECK(open_count == 4);
+
+    DiagnosticsSources sources;
+    sources.platform = "windows-x64";
+    sources.accounts = Store(server.config.data_dir).account_status();
+    sources.journal = excerpt.failures;
+    sources.timeline = excerpt.timeline;
+    const auto report = safe_report(sources);
+    const auto serialized = json::serialize(report);
+    for (auto private_text : {"partial ", "acc_", "synthetic-wire-response", "chatcmpl-", "resp_", "msg_"}) {
+        INFO(private_text);
+        CHECK(serialized.find(private_text) == std::string::npos);
+    }
+    std::size_t safe_terminal_count = 0;
+    for (const auto &item : report.at("timeline").as_array()) {
+        const auto &entry = item.as_object();
+        if (string_or(entry, "event") != "generation_stream_terminal")
+            continue;
+        ++safe_terminal_count;
+        CHECK(string_or(entry, "reason") == "PROHIBITED_CONTENT");
+        CHECK(bool_or(entry, "early_closed"));
+        CHECK(entry.contains("backend"));
+        CHECK(entry.at("round").to_number<std::int64_t>() == 1);
+        CHECK(entry.contains("parser_complete"));
+        CHECK(entry.contains("idle_before_terminal_ms"));
+        CHECK(entry.contains("terminal_to_done_ms"));
+        CHECK(entry.contains("account"));
+        CHECK(entry.contains("request"));
+        CHECK_FALSE(entry.contains("account_id"));
+        CHECK_FALSE(entry.contains("request_id"));
+    }
+    CHECK(safe_terminal_count == 8);
     REQUIRE_FALSE(server.failed);
 }
 

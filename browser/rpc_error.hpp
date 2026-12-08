@@ -43,6 +43,18 @@ inline std::optional<Error> rpc_status_error(std::int64_t code, unsigned retry_a
     }
     return error;
 }
+inline std::optional<Error> direct_status_tuple(const json::array& array, unsigned retry_after = 0) {
+    // google.rpc.Status in JSON+protobuf: [code, message, details?].
+    if (array.size() >= 2 && array.size() <= 3 && array[0].is_int64() &&
+        array[1].is_string() && !array[1].as_string().empty()) {
+        if (auto error = rpc_status_error(array[0].as_int64(), retry_after, array[1].as_string())) {
+            if (error->status == 429 && error->quota_scope == "unknown" && array.size() == 3)
+                error->quota_scope = rpc_status_error(429, retry_after, json::serialize(array[2]))->quota_scope;
+            return error;
+        }
+    }
+    return {};
+}
 inline std::optional<Error> rpc_error(const json::value& value, unsigned retry_after = 0, unsigned depth = 0) {
     if (depth > 16) return {};
     if (value.is_object()) {
@@ -80,16 +92,21 @@ inline std::optional<Error> rpc_error(const json::value& value, unsigned retry_a
     if (!array.empty() && array[0].is_array() && !array[0].as_array().empty() &&
         std::all_of(array[0].as_array().begin(), array[0].as_array().end(), [&](const json::value& candidate) {
             return candidate.is_array() && !candidate.as_array().empty() && content_tuple(candidate.as_array()[0]);
-        }))
-        return {};
-    // google.rpc.Status in JSON+protobuf: [code, message, details?].
-    if (array.size() >= 2 && array.size() <= 3 && array[0].is_int64() && array[1].is_string() && !array[1].as_string().empty()) {
-        if (auto error = rpc_status_error(array[0].as_int64(), retry_after, array[1].as_string())) {
-            if (error->status == 429 && error->quota_scope == "unknown" && array.size() == 3)
-                error->quota_scope = rpc_status_error(429, retry_after, json::serialize(array[2]))->quota_scope;
-            return error;
+        })) {
+        // Outer envelopes [[[chunk]], [code, "message", details?]] carry a
+        // direct sibling status tuple after the candidate array; never inspect
+        // array[0] or recurse into nested payloads.
+        if (depth == 0) {
+            for (std::size_t i = 1; i < array.size(); ++i) {
+                if (array[i].is_array())
+                    if (auto error = direct_status_tuple(array[i].as_array(), retry_after))
+                        return error;
+            }
         }
+        return {};
     }
+    if (auto error = direct_status_tuple(array, retry_after))
+        return error;
     for (const auto& child : array) if (auto error = rpc_error(child, retry_after, depth + 1)) return error;
     return {};
 }

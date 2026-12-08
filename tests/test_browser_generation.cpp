@@ -24,7 +24,7 @@ Request request(bool streaming = false) {
 }
 std::string run(gf::Script &script, const Request &r, std::vector<GenerationEvent> &events,
                 Limits limits = {}, std::stop_token cancel = {}, EventSink observe = {},
-                bool retry_enabled = true) {
+                bool retry_enabled = true, browser_detail::StreamDrainPolicy drain = {}) {
     try {
         browser_detail::run_generation(
             r, limits, retry_enabled, script.io(r),
@@ -33,7 +33,7 @@ std::string run(gf::Script &script, const Request &r, std::vector<GenerationEven
                     observe(event);
                 events.push_back(std::move(event));
             },
-            cancel);
+            cancel, drain);
     } catch (const Error &error) {
         return error.code;
     }
@@ -625,5 +625,298 @@ TEST_CASE("Response header timeout bounds header wait independently of body dead
         }
         CHECK(status == 504);
         CHECK(code == "generation_timeout");
+    }
+}
+
+TEST_CASE("Mid-stream RPC status trailer fails immediately without waiting for EOF",
+          "[browser][protocol]") {
+    SECTION("internal error trailer after >16 KiB chunk throws upstream_internal before EOF") {
+        const auto r = request(true);
+        const std::string large_text(20000, 'a');
+        const auto chunk = gf::reply(large_text, 100, 0);
+        const std::string part1 = ")]}'\n[[" + json::serialize(chunk) + "]";
+        const std::string part2 = R"(,[13,"Internal error encountered."])";
+
+        std::size_t next_calls = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [&](std::string_view checkpoint) {
+            return json::serialize(
+                encode_request(r, {}, "!synthetic-snapshot", "UTC", checkpoint));
+        };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next = [&](std::uint64_t) -> json::value {
+            ++next_calls;
+            if (next_calls == 1)
+                return gf::pending(part1, 1);
+            if (next_calls == 2)
+                return gf::pending(part2, 2);
+            FAIL("run_generation waited for EOF after receiving mid-stream RPC status trailer");
+            return gf::done();
+        };
+
+        std::vector<GenerationEvent> events;
+        int status = 0;
+        std::string code;
+        try {
+            browser_detail::run_generation(
+                r, Limits{}, true, io,
+                [&](GenerationEvent event) { events.push_back(std::move(event)); }, {});
+        } catch (const Error &error) {
+            status = error.status;
+            code = error.code;
+        }
+        CHECK(status == 500);
+        CHECK(code == "upstream_internal");
+        CHECK(next_calls == 2);
+        CHECK(events.size() == 1);
+    }
+
+    SECTION("gRPC code 0 trailer is ignored while unrecognized non-zero trailer fails immediately") {
+        const auto r = request(true);
+        const auto chunk = gf::reply("hello", 5, 1);
+        const std::string ok_stream =
+            ")]}'\n[[" + json::serialize(chunk) + R"(],[0,"OK"]])";
+        gf::Script ok_script;
+        ok_script.attempts.push_back({gf::pending(ok_stream, 1), gf::done()});
+        std::vector<GenerationEvent> ok_events;
+        CHECK(run(ok_script, r, ok_events).empty());
+        CHECK(ok_events.size() >= 1);
+
+        const std::string unknown_part1 = ")]}'\n[[" + json::serialize(chunk) + "]";
+        const std::string unknown_part2 = R"(,[99,"Unknown status"])";
+        std::size_t next_calls = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [&](std::string_view checkpoint) {
+            return json::serialize(
+                encode_request(r, {}, "!synthetic-snapshot", "UTC", checkpoint));
+        };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next = [&](std::uint64_t) -> json::value {
+            ++next_calls;
+            if (next_calls == 1)
+                return gf::pending(unknown_part1, 1);
+            if (next_calls == 2)
+                return gf::pending(unknown_part2, 2);
+            FAIL("run_generation waited for EOF after unrecognized mid-stream RPC status trailer");
+            return gf::done();
+        };
+        int status = 0;
+        std::string code;
+        try {
+            browser_detail::run_generation(r, Limits{}, true, io, [](GenerationEvent) {}, {});
+        } catch (const Error &error) {
+            status = error.status;
+            code = error.code;
+        }
+        CHECK(status == 502);
+        CHECK(code == "invalid_upstream");
+        CHECK(next_calls == 2);
+    }
+
+    SECTION("malformed stream bytes after a parsed chunk throw invalid_upstream before EOF") {
+        const auto r = request(true);
+        const auto chunk = gf::reply("hello", 5, 0);
+        const std::string part1 = ")]}'\n[[" + json::serialize(chunk) + "]";
+        const std::string part2 = ",[1,2]";
+        std::size_t next_calls = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [&](std::string_view checkpoint) {
+            return json::serialize(
+                encode_request(r, {}, "!synthetic-snapshot", "UTC", checkpoint));
+        };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next = [&](std::uint64_t) -> json::value {
+            ++next_calls;
+            if (next_calls == 1)
+                return gf::pending(part1, 1);
+            if (next_calls == 2)
+                return gf::pending(part2, 2);
+            FAIL("run_generation deferred mid-stream parse_failure until EOF");
+            return gf::done();
+        };
+        int status = 0;
+        std::string code;
+        try {
+            browser_detail::run_generation(r, Limits{}, true, io, [](GenerationEvent) {}, {});
+        } catch (const Error &error) {
+            status = error.status;
+            code = error.code;
+        }
+        CHECK(status == 502);
+        CHECK(code == "invalid_upstream");
+        CHECK(next_calls == 2);
+    }
+}
+
+TEST_CASE("Post-terminal EOF drain bounds hung streams while preserving fast-EOF behavior",
+          "[browser][continuation][content-filter]") {
+    const auto make_partial = [] {
+        json::array parts;
+        parts.push_back(json::array{nullptr, "partial "});
+        json::array candidate(9);
+        candidate[0] = json::array{std::move(parts), "model"};
+        json::array candidates;
+        candidates.push_back(std::move(candidate));
+        return json::array{std::move(candidates), nullptr, nullptr, nullptr,
+                           nullptr, nullptr, nullptr, "wire-filter-id"};
+    };
+    const auto make_blocked = [] { return gf::reply("", 5, 8); };
+    const auto find_diagnostic = [](const std::vector<GenerationEvent> &events) {
+        return std::find_if(events.begin(), events.end(), [](const auto &e) {
+            return e.kind == GenerationEvent::Kind::stream_diagnostic;
+        });
+    };
+
+    SECTION("Case A: PROHIBITED_CONTENT with closing ]] aborts hung EOF within complete grace") {
+        const auto r = request(true);
+        const std::string wire = ")]}'\n[[" + json::serialize(make_partial()) + "," +
+                                 json::serialize(make_blocked()) + "]]";
+        gf::Script script;
+        std::vector<json::value> attempt;
+        attempt.push_back(gf::pending(wire, 1));
+        for (int i = 0; i < 40; ++i)
+            attempt.push_back(gf::idle());
+        script.attempts.push_back(std::move(attempt));
+        script.before_next = [](std::size_t, std::size_t pos) {
+            if (pos > 0)
+                std::this_thread::sleep_for(15ms);
+        };
+
+        std::optional<Clock::time_point> blocked_delivered_at;
+        std::size_t blocked_at_pos = 0;
+        std::vector<GenerationEvent> events;
+        const auto started = Clock::now();
+        const browser_detail::StreamDrainPolicy drain{60ms, 200ms};
+        const auto err = run(
+            script, r, events, Limits{}, {},
+            [&](const GenerationEvent &event) {
+                if (event.kind != GenerationEvent::Kind::chunk)
+                    return;
+                if (auto cands = event.data.if_contains("candidates"))
+                    for (const auto &c : cands->as_array())
+                        if (string_or(c.as_object(), "finishReason") == "PROHIBITED_CONTENT") {
+                            blocked_delivered_at = Clock::now();
+                            blocked_at_pos = script.position;
+                        }
+            },
+            true, drain);
+        const auto finished = Clock::now();
+
+        REQUIRE(err.empty());
+        REQUIRE(blocked_delivered_at.has_value());
+        CHECK(blocked_at_pos == 1);
+        CHECK(script.position > 1);
+        CHECK(finished - *blocked_delivered_at >= 50ms);
+        CHECK(finished - started < 2s);
+        CHECK(script.aborts == 1);
+        CHECK(script.completions == 1);
+
+        const auto diag = find_diagnostic(events);
+        REQUIRE(diag != events.end());
+        CHECK(diag->data.at("reason") == "PROHIBITED_CONTENT");
+        CHECK(diag->data.at("parser_complete") == true);
+        CHECK(diag->data.at("early_closed") == true);
+        CHECK(diag->data.at("idle_before_terminal_ms").as_int64() >= 0);
+        CHECK(diag->data.at("terminal_to_done_ms").as_int64() >= 50);
+    }
+
+    SECTION("Case B: PROHIBITED_CONTENT without ]] aborts hung EOF without truncated or idle error") {
+        const auto r = request(true);
+        const std::string wire = ")]}'\n[[" + json::serialize(make_partial()) + "," +
+                                 json::serialize(make_blocked());
+        gf::Script script;
+        std::vector<json::value> attempt;
+        attempt.push_back(gf::pending(wire, 1));
+        for (int i = 0; i < 40; ++i)
+            attempt.push_back(gf::idle());
+        script.attempts.push_back(std::move(attempt));
+        script.before_next = [](std::size_t, std::size_t pos) {
+            if (pos > 0)
+                std::this_thread::sleep_for(15ms);
+        };
+
+        Limits limits;
+        limits.stream_idle_seconds = 1;
+        std::vector<GenerationEvent> events;
+        const auto started = Clock::now();
+        const browser_detail::StreamDrainPolicy drain{50ms, 100ms};
+        const auto err = run(script, r, events, limits, {}, {}, true, drain);
+        const auto finished = Clock::now();
+
+        REQUIRE(err.empty());
+        CHECK(finished - started >= 90ms);
+        CHECK(finished - started < 1s);
+        CHECK(script.aborts == 1);
+        CHECK(script.completions == 1);
+
+        const auto diag = find_diagnostic(events);
+        REQUIRE(diag != events.end());
+        CHECK(diag->data.at("reason") == "PROHIBITED_CONTENT");
+        CHECK(diag->data.at("parser_complete") == false);
+        CHECK(diag->data.at("early_closed") == true);
+        CHECK(diag->data.at("terminal_to_done_ms").as_int64() >= 90);
+    }
+
+    SECTION("Case B2: abrupt EOF after PROHIBITED_CONTENT without ]] preserves content filter") {
+        const auto r = request(true);
+        const std::string wire = ")]}'\n[[" + json::serialize(make_blocked());
+        gf::Script script;
+        script.attempts.push_back({gf::pending(wire, 1), gf::done()});
+
+        std::vector<GenerationEvent> events;
+        REQUIRE(run(script, r, events).empty());
+        CHECK(script.aborts == 0);
+        const auto diag = find_diagnostic(events);
+        REQUIRE(diag != events.end());
+        CHECK(diag->data.at("reason") == "PROHIBITED_CONTENT");
+        CHECK(diag->data.at("parser_complete") == false);
+        CHECK(diag->data.at("early_closed") == false);
+    }
+
+    SECTION("Case C: PROHIBITED_CONTENT followed by usageMetadata + ]] + done never aborts") {
+        const auto r = request(true);
+        const json::array usage_chunk{nullptr, nullptr, json::array{120, 15, 135}};
+        const std::string part1 = ")]}'\n[[" + json::serialize(make_blocked());
+        const std::string part2 = "," + json::serialize(usage_chunk) + "]]";
+        gf::Script script;
+        script.attempts.push_back({gf::pending(part1, 1), gf::pending(part2, 2), gf::done()});
+
+        std::vector<GenerationEvent> events;
+        const browser_detail::StreamDrainPolicy drain{60ms, 100ms};
+        REQUIRE(run(script, r, events, Limits{}, {}, {}, true, drain).empty());
+        CHECK(script.aborts == 0);
+        CHECK(script.completions == 1);
+
+        bool saw_blocked = false, saw_usage = false;
+        for (const auto &event : events) {
+            if (event.kind != GenerationEvent::Kind::chunk)
+                continue;
+            if (auto cands = event.data.if_contains("candidates"))
+                for (const auto &c : cands->as_array())
+                    if (string_or(c.as_object(), "finishReason") == "PROHIBITED_CONTENT")
+                        saw_blocked = true;
+            if (auto usage = event.data.if_contains("usageMetadata"))
+                if (usage->as_object().at("promptTokenCount") == 120 &&
+                    usage->as_object().at("candidatesTokenCount") == 15)
+                    saw_usage = true;
+        }
+        CHECK(saw_blocked);
+        CHECK(saw_usage);
+
+        const auto diag = find_diagnostic(events);
+        REQUIRE(diag != events.end());
+        CHECK(diag->data.at("reason") == "PROHIBITED_CONTENT");
+        CHECK(diag->data.at("parser_complete") == true);
+        CHECK(diag->data.at("early_closed") == false);
+    }
+
+    SECTION("Normal fast STOP emits no stream_diagnostic and never aborts") {
+        const auto r = request(true);
+        gf::Script script;
+        script.attempts.push_back(gf::response(gf::reply("normal reply", 10, 1)));
+        std::vector<GenerationEvent> events;
+        REQUIRE(run(script, r, events).empty());
+        CHECK(script.aborts == 0);
+        CHECK(find_diagnostic(events) == events.end());
     }
 }

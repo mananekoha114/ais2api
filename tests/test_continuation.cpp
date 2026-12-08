@@ -385,3 +385,84 @@ TEST_CASE("PromptFeedback blocks terminate continuation without retrying or inve
         }
     }
 }
+
+TEST_CASE("Content-filter terminals flush immediately in budgeted Gemini 4 mode without duplicates",
+          "[continuation][content-filter]") {
+    for (const std::int64_t limit : {std::int64_t{32768}, std::int64_t{65536}}) {
+        INFO("budget=" << limit);
+        SECTION("candidate PROHIBITED_CONTENT flushes on push and forwards trailing usage") {
+            NativeContinuation state(budget(limit));
+            std::vector<GenerationEvent> events;
+            EventSink sink = [&](GenerationEvent e) { events.push_back(std::move(e)); };
+
+            auto blocked = checkpoint(5, "token-ignored", "PROHIBITED_CONTENT");
+            blocked.at("candidates").at(0).as_object()["finishMessage"] = "Blocked output";
+            state.push(std::move(blocked), sink);
+
+            REQUIRE(events.size() == 1);
+            CHECK(state.content_blocked());
+            CHECK(state.block_reason() == "PROHIBITED_CONTENT");
+            const auto &cand = events[0].data.at("candidates").at(0).as_object();
+            CHECK(cand.at("finishReason") == "PROHIBITED_CONTENT");
+            CHECK(cand.at("finishMessage") == "Blocked output");
+            CHECK(json::serialize(events[0].data).find("token-ignored") == std::string::npos);
+
+            const auto trailing_usage = checkpoint(12, "", "STOP").at("usageMetadata").as_object();
+            state.push(json::object{{"usageMetadata", trailing_usage}}, sink);
+            REQUIRE(events.size() == 2);
+            CHECK(events[1].data.at("usageMetadata") == trailing_usage);
+
+            REQUIRE_FALSE(state.finish(sink));
+            CHECK(events.size() == 2);
+        }
+
+        SECTION("pure PromptFeedback block flushes immediately on push without duplicate on finish") {
+            NativeContinuation state(budget(limit));
+            std::vector<GenerationEvent> events;
+            EventSink sink = [&](GenerationEvent e) { events.push_back(std::move(e)); };
+
+            auto blocked = decode_chunk(
+                json::array{nullptr, json::array{4, nullptr, "Prompt blocked"},
+                            json::array{15, 0, 15}, nullptr, nullptr, nullptr, nullptr, "resp-pf"});
+            state.push(std::move(blocked), sink);
+
+            REQUIRE(events.size() == 1);
+            CHECK(state.content_blocked());
+            CHECK(state.block_reason() == "PROHIBITED_CONTENT");
+            CHECK_FALSE(events[0].data.contains("candidates"));
+            CHECK(prompt_block_reason(events[0].data) == "PROHIBITED_CONTENT");
+            CHECK(events[0].data.at("promptFeedback").as_object().at("blockReasonMessage") ==
+                  "Prompt blocked");
+
+            REQUIRE_FALSE(state.finish(sink));
+            CHECK(events.size() == 1);
+        }
+
+        SECTION("MAX_TOKENS followed by mid-stream PromptFeedback block terminates immediately") {
+            NativeContinuation state(budget(limit));
+            std::vector<GenerationEvent> events;
+            EventSink sink = [&](GenerationEvent e) { events.push_back(std::move(e)); };
+
+            state.push(checkpoint(32768), sink);
+            REQUIRE(events.size() == 1);
+            CHECK_FALSE(state.content_blocked());
+            CHECK_FALSE(events[0].data.at("candidates").at(0).as_object().contains("finishReason"));
+
+            state.push(
+                decode_chunk(json::array{nullptr, json::array{4, nullptr, "Filtered mid-stream"}}),
+                sink);
+            REQUIRE(events.size() == 2);
+            CHECK(state.content_blocked());
+            CHECK(state.block_reason() == "PROHIBITED_CONTENT");
+            REQUIRE(events[1].data.contains("candidates"));
+            const auto &cand = events[1].data.at("candidates").at(0).as_object();
+            CHECK(cand.at("index") == 0);
+            CHECK(cand.at("finishReason") == "PROHIBITED_CONTENT");
+            CHECK(cand.at("finishMessage") == "Filtered mid-stream");
+            CHECK(prompt_block_reason(events[1].data) == "PROHIBITED_CONTENT");
+
+            REQUIRE_FALSE(state.finish(sink));
+            CHECK(events.size() == 2);
+        }
+    }
+}

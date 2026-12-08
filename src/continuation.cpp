@@ -27,30 +27,44 @@ void NativeContinuation::push(json::object event, const EventSink &sink) {
                 checkpoint_ = std::string(checkpoint->as_string());
                 candidate.erase(continuation_token_key);
             }
+            const auto reason = string_or(candidate, "finishReason");
+            const bool filtered = !reason.empty() && content_filtered(reason);
+            if (filtered) {
+                content_blocked_ = true;
+                block_reason_ = reason;
+            }
             if (budget_) {
-                auto reason = string_or(candidate, "finishReason");
                 if (!reason.empty() && reason != "FINISH_REASON_UNSPECIFIED") {
                     terminal_ = {{"index", 0}, {"finishReason", reason}};
                 }
                 if (auto message = candidate.if_contains("finishMessage");
                     message && !terminal_.empty())
                     terminal_["finishMessage"] = *message;
-                candidate.erase("finishReason");
-                candidate.erase("finishMessage");
+                if (filtered) {
+                    terminal_emitted_ = true;
+                } else {
+                    candidate.erase("finishReason");
+                    candidate.erase("finishMessage");
+                }
             }
         }
     }
     if (const auto block = prompt_block_reason(event); !block.empty()) {
+        content_blocked_ = true;
+        block_reason_ = block;
         if (budget_) {
             for (auto &kv : event.at("promptFeedback").as_object())
                 prompt_feedback_[kv.key()] = kv.value();
-            event.erase("promptFeedback");
-        } else if (saw_candidates_ && !event_has_candidates) {
+            terminal_emitted_ = true;
+        }
+        if (saw_candidates_ && !event_has_candidates) {
             json::object candidate{{"index", 0}, {"finishReason", block}};
             if (auto message =
                     event.at("promptFeedback").as_object().if_contains("blockReasonMessage");
                 message && message->is_string() && !message->as_string().empty())
                 candidate["finishMessage"] = *message;
+            if (budget_)
+                terminal_ = candidate;
             event["candidates"] = json::array{std::move(candidate)};
         }
     }
@@ -72,6 +86,10 @@ bool NativeContinuation::finish(const EventSink &sink) {
     check();
     if (!budget_)
         return false;
+    if (terminal_emitted_) {
+        ++rounds_;
+        return false;
+    }
     const auto block = string_or(prompt_feedback_, "blockReason");
     const bool prompt_blocked = !block.empty() && block != "BLOCK_REASON_UNSPECIFIED";
     if (terminal_.empty() && !prompt_blocked)
