@@ -74,9 +74,13 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
         const auto check = [&] {
             continuation.check();
             if (request.stream && activity && !complete_at && !blocked_at &&
-                Clock::now() - *activity > idle)
-                throw Error(504, "stream_idle_timeout",
-                            "No upstream stream bytes before idle deadline");
+                Clock::now() - *activity > idle) {
+                Error err(504, "stream_idle_timeout",
+                          "No upstream stream bytes before idle deadline");
+                err.phase = "stream_read";
+                err.network_detail = "stream_idle";
+                throw err;
+            }
         };
         for (;;) {
             check();
@@ -100,8 +104,12 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                         check();
                     } else {
                         continuation.check();
-                        if (Clock::now() > header_deadline)
-                            throw Error(504, "upstream_timeout", "Google did not answer in time");
+                        if (Clock::now() > header_deadline) {
+                            Error err(504, "upstream_timeout", "Google did not answer in time");
+                            err.phase = "response_headers";
+                            err.network_detail = "read_timeout";
+                            throw err;
+                        }
                     }
                     auto value = io.next(unacknowledged);
                     unacknowledged = 0;

@@ -379,20 +379,32 @@ export interface ConfigSaved {
   restart_required: boolean
 }
 
+export type LogSourceKind = 'service' | 'browser' | 'raw_journal'
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
+
 export interface LogSource {
   id: string
   bytes: number
+  modified?: number
+  kind?: LogSourceKind
 }
 
 export interface JournalEntry {
   cursor: string
-  record: Record<string, unknown> & { timestamp?: number; event?: string; id?: string }
+  record: Record<string, unknown> & {
+    timestamp?: number
+    event?: string
+    id?: string
+    level?: LogLevel | string
+  }
 }
 
 export interface LogPage {
   entries: JournalEntry[]
   next_cursor: string
   has_more: boolean
+  oldest_cursor?: string
 }
 
 export interface RawLogPage {
@@ -400,12 +412,19 @@ export interface RawLogPage {
   cursor?: string
   next_cursor: string
   has_more: boolean
+  truncated_head?: boolean
   encoding: 'base64'
   data: string
 }
 
 export interface Capabilities {
   api_version?: string
+  logs?: {
+    tail_mode?: boolean
+    server_filter?: boolean
+    push?: boolean
+    [key: string]: unknown
+  }
   [key: string]: unknown
 }
 

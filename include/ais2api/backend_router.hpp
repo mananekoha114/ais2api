@@ -71,6 +71,7 @@ class BackendRouter final : public GenerationBackend {
     // ("camoufox" <-> "spidermonkey") when compiled in and ready on this host.
     std::optional<std::string_view> alternate_firefox_backend(const Account &account);
     void reconfigure(const Config &) override;
+    void set_log_sink(LogSink sink) override;
     void close() override;
     void reset_session() override;
     void clear_template() override;
@@ -86,6 +87,7 @@ class BackendRouter final : public GenerationBackend {
     std::string platform_;
     std::mutex mutex_;
     Config config_;
+    LogSink log_sink_;
     std::map<std::string, std::unique_ptr<GenerationBackend>, std::less<>> gateways_;
     std::string current_;
 };

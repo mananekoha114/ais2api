@@ -295,6 +295,88 @@ public sealed class AcpSerializationAndAuthTests
     }
 
     [Fact]
+    public void LogDtos_SerializeSnakeCaseKeysAndOmitNullOptionalFields()
+    {
+        var source = new LogSourceDto
+        {
+            Id = "service",
+            Bytes = 4096,
+            Modified = 1764583200,
+            Kind = "service",
+        };
+        string sourceJson = JsonSerializer.Serialize(source, AcpJsonContext.Default.LogSourceDto);
+        Assert.Contains("\"id\":\"service\"", sourceJson);
+        Assert.Contains("\"kind\":\"service\"", sourceJson);
+        LogSourceDto? decodedSource = JsonSerializer.Deserialize(sourceJson, AcpJsonContext.Default.LogSourceDto);
+        Assert.Equal("service", decodedSource!.Kind);
+
+        var sparseRead = new LogsReadRequest { Source = string.Empty, Tail = 500 };
+        string sparseReadJson = JsonSerializer.Serialize(sparseRead, AcpJsonContext.Default.LogsReadRequest);
+        Assert.Contains("\"tail\":500", sparseReadJson);
+        Assert.DoesNotContain("\"cursor\"", sparseReadJson);
+        Assert.DoesNotContain("\"tail_bytes\"", sparseReadJson);
+        Assert.DoesNotContain("\"min_level\"", sparseReadJson);
+        Assert.DoesNotContain("\"events\"", sparseReadJson);
+        Assert.DoesNotContain("\"request_id\"", sparseReadJson);
+        Assert.DoesNotContain("\"account_id\"", sparseReadJson);
+        Assert.DoesNotContain("\"q\"", sparseReadJson);
+
+        var fullRead = new LogsReadRequest
+        {
+            Source = string.Empty,
+            Limit = 500,
+            Tail = 200,
+            TailBytes = 262_144,
+            MinLevel = "warn",
+            Events = "generation,browser_failure",
+            RequestId = "req-demo-1",
+            AccountId = "acc-demo-1",
+            Q = "timeout",
+        };
+        string fullReadJson = JsonSerializer.Serialize(fullRead, AcpJsonContext.Default.LogsReadRequest);
+        Assert.Contains("\"tail\":200", fullReadJson);
+        Assert.Contains("\"tail_bytes\":262144", fullReadJson);
+        Assert.Contains("\"min_level\":\"warn\"", fullReadJson);
+        Assert.Contains("\"events\":\"generation,browser_failure\"", fullReadJson);
+        Assert.Contains("\"request_id\":\"req-demo-1\"", fullReadJson);
+        Assert.Contains("\"account_id\":\"acc-demo-1\"", fullReadJson);
+        Assert.Contains("\"q\":\"timeout\"", fullReadJson);
+
+        var fullTail = new LogsTailRequest
+        {
+            Source = "service",
+            Tail = 500,
+            TailBytes = 262_144,
+            MinLevel = "error",
+            Events = "generation_attempt_failed",
+            RequestId = "req-demo-2",
+            AccountId = "acc-demo-2",
+            Q = "code7",
+        };
+        string fullTailJson = JsonSerializer.Serialize(fullTail, AcpJsonContext.Default.LogsTailRequest);
+        Assert.Contains("\"tail\":500", fullTailJson);
+        Assert.Contains("\"tail_bytes\":262144", fullTailJson);
+        Assert.Contains("\"min_level\":\"error\"", fullTailJson);
+        Assert.Contains("\"events\":\"generation_attempt_failed\"", fullTailJson);
+        Assert.Contains("\"request_id\":\"req-demo-2\"", fullTailJson);
+        Assert.Contains("\"account_id\":\"acc-demo-2\"", fullTailJson);
+        Assert.Contains("\"q\":\"code7\"", fullTailJson);
+
+        var page = JsonSerializer.Deserialize(
+            """{"entries":[],"next_cursor":"50","has_more":true,"oldest_cursor":"10"}""",
+            AcpJsonContext.Default.LogPageDto);
+        Assert.Equal("50", page!.NextCursor);
+        Assert.Equal("10", page.OldestCursor);
+        Assert.True(page.HasMore);
+
+        var rawPage = JsonSerializer.Deserialize(
+            """{"source":"service","cursor":"1024","next_cursor":"2048","has_more":false,"encoding":"base64","data":"","truncated_head":true}""",
+            AcpJsonContext.Default.RawLogPageDto);
+        Assert.True(rawPage!.TruncatedHead);
+        Assert.Equal("2048", rawPage.NextCursor);
+    }
+
+    [Fact]
     public void WebSocketUriNormalization_ConvertsHttpAndAppendsDefaultPath()
     {
         Assert.Equal(

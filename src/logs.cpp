@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/logs.hpp"
 #include "ais2api/console.hpp"
+#include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -186,7 +188,7 @@ std::string first_line(std::istream &in) {
     return line;
 }
 std::string rotation_record(std::uint64_t base) {
-    return json::serialize(json::object{{"event", "journal_rotated"}, {"base", base},
+    return json::serialize(json::object{{"event", "journal_rotated"}, {"level", "info"}, {"base", base},
                                         {"timestamp", unix_seconds()}, {"id", random_hex(12)}}) + '\n';
 }
 fs::path previous(const fs::path &file) {
@@ -195,10 +197,48 @@ fs::path previous(const fs::path &file) {
     name += file.extension();
     return file.parent_path() / name;
 }
-// Appends complete records from `local` (a line boundary) of a file starting at `base`.
+std::int64_t integer_field(const json::object &record, std::string_view key) {
+    const auto *value = record.if_contains(key);
+    if (!value) return 0;
+    if (value->is_int64()) return value->as_int64();
+    if (value->is_uint64()) return static_cast<std::int64_t>(value->as_uint64());
+    if (value->is_double()) return static_cast<std::int64_t>(value->as_double());
+    return 0;
+}
+bool icontains(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) return true;
+    if (needle.size() > haystack.size()) return false;
+    auto eq = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+    return std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), eq) != haystack.end();
+}
+bool matches_filter(const json::object &record, std::string_view raw_line, const LogFilter &filter) {
+    if (filter.empty()) return true;
+    if (!filter.min_level.empty()) {
+        const auto rec_level = infer_log_level(record);
+        if (log_level_rank(rec_level) < log_level_rank(filter.min_level)) return false;
+    }
+    if (!filter.events.empty()) {
+        const auto ev = string_or(record, "event");
+        if (std::find(filter.events.begin(), filter.events.end(), ev) == filter.events.end())
+            return false;
+    }
+    if (!filter.request_id.empty()) {
+        if (string_or(record, "request_id") != filter.request_id) return false;
+    }
+    if (!filter.account_id.empty()) {
+        if (string_or(record, "account_id") != filter.account_id) return false;
+    }
+    if (!filter.query.empty()) {
+        if (!icontains(raw_line, filter.query)) return false;
+    }
+    return true;
+}
+// Appends complete matching records from `local` (a line boundary) of a file starting at `base`.
 struct Page { std::uint64_t next; bool more; };
 Page page(std::istream &in, std::uint64_t base, std::uint64_t local, std::size_t limit,
-          json::array &entries) {
+          const LogFilter &filter, json::array &entries) {
     in.seekg(static_cast<std::streamoff>(local));
     auto next = base + local;
     std::size_t batch_bytes = 0;
@@ -213,19 +253,95 @@ Page page(std::istream &in, std::uint64_t base, std::uint64_t local, std::size_t
             line += c;
         }
         if (!complete) break;
-        if (entries.size() == limit ||
-            (!entries.empty() && batch_bytes + line.size() + 1 > 256 * 1024))
-            return {next, true};
         boost::system::error_code error;
         auto record = json::parse(line, error);
         if (error || !record.is_object())
             throw Error(500, "log_record", "Journal contains an invalid entry");
+        if (!matches_filter(record.as_object(), line, filter)) {
+            next += line.size() + 1;
+            continue;
+        }
+        if (entries.size() == limit ||
+            (!entries.empty() && batch_bytes + line.size() + 1 > 256 * 1024))
+            return {next, true};
         entries.emplace_back(json::object{{"cursor", std::to_string(next)}, {"record", std::move(record)}});
         next += line.size() + 1;
         batch_bytes += line.size() + 1;
     }
     if (in.bad()) throw Error(500, "log_read", "Cannot read journal");
     return {next, false};
+}
+std::uint64_t find_complete_end(std::istream &in, std::uint64_t size) {
+    std::uint64_t pos = size;
+    while (pos > 0) {
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(pos, 65536));
+        pos -= chunk;
+        std::string buf(chunk, '\0');
+        in.seekg(static_cast<std::streamoff>(pos));
+        in.read(buf.data(), static_cast<std::streamsize>(chunk));
+        const auto got = static_cast<std::size_t>(in.gcount());
+        if (in.bad() || got != chunk) throw Error(500, "log_read", "Cannot read journal");
+        const auto nl = buf.rfind('\n');
+        if (nl != std::string::npos) return pos + nl + 1;
+    }
+    return 0;
+}
+// Scans [0, seg_end) backwards in 64 KiB chunks, collecting matching entries
+// newest-first into `reversed`. `seg_end` must be 0 or right after '\n'.
+void scan_tail_segment(std::istream &in, std::uint64_t seg_base, std::uint64_t seg_end,
+                       std::size_t limit, std::size_t max_bytes, const LogFilter &filter,
+                       std::vector<json::object> &reversed, std::size_t &batch_bytes) {
+    if (seg_end == 0 || reversed.size() >= limit) return;
+    std::uint64_t pos = seg_end;
+    std::string carry;
+    while (pos > 0 && reversed.size() < limit) {
+        const auto chunk_len = static_cast<std::size_t>(std::min<std::uint64_t>(pos, 65536));
+        const auto chunk_start = pos - chunk_len;
+        std::string buf(chunk_len + carry.size(), '\0');
+        in.seekg(static_cast<std::streamoff>(chunk_start));
+        in.read(buf.data(), static_cast<std::streamsize>(chunk_len));
+        const auto got = static_cast<std::size_t>(in.gcount());
+        if (in.bad() || got != chunk_len) throw Error(500, "log_read", "Cannot read journal");
+        if (!carry.empty()) {
+            std::copy(carry.begin(), carry.end(), buf.begin() + static_cast<std::ptrdiff_t>(chunk_len));
+            carry.clear();
+        }
+        std::size_t line_end = buf.size();
+        while (line_end > 0) {
+            const auto prev_nl = line_end >= 2 ? buf.rfind('\n', line_end - 2) : std::string::npos;
+            std::size_t line_start = 0;
+            if (prev_nl == std::string::npos) {
+                if (chunk_start > 0) {
+                    if (line_end > Journal::max_record_bytes)
+                        throw Error(500, "log_record", "Journal entry exceeds size limit");
+                    carry.assign(buf.data(), line_end);
+                    break;
+                }
+                line_start = 0;
+            } else {
+                line_start = prev_nl + 1;
+            }
+            const auto line_len = line_end - 1 - line_start;
+            if (line_len >= Journal::max_record_bytes)
+                throw Error(500, "log_record", "Journal entry exceeds size limit");
+            const std::string_view line(buf.data() + line_start, line_len);
+            boost::system::error_code error;
+            auto record = json::parse(line, error);
+            if (error || !record.is_object())
+                throw Error(500, "log_record", "Journal contains an invalid entry");
+            if (matches_filter(record.as_object(), line, filter)) {
+                if (!reversed.empty() && batch_bytes + line.size() + 1 > max_bytes)
+                    return;
+                const auto global_offset = seg_base + chunk_start + line_start;
+                reversed.emplace_back(json::object{{"cursor", std::to_string(global_offset)},
+                                                   {"record", std::move(record)}});
+                batch_bytes += line.size() + 1;
+                if (reversed.size() >= limit) return;
+            }
+            line_end = prev_nl == std::string::npos ? 0 : prev_nl + 1;
+        }
+        pos = chunk_start;
+    }
 }
 std::uint64_t file_size(std::istream &in) {
     in.seekg(0, std::ios::end);
@@ -280,6 +396,72 @@ bool truncate_file(const fs::path &file) {
 #endif
 }
 }
+bool valid_log_level(std::string_view level) {
+    return level == "debug" || level == "info" || level == "warn" || level == "error";
+}
+int log_level_rank(std::string_view level) {
+    if (level == "debug") return 0;
+    if (level == "info") return 1;
+    if (level == "warn") return 2;
+    if (level == "error") return 3;
+    return -1;
+}
+std::string_view infer_log_level(const json::object &record) {
+    if (const auto *lvl = record.if_contains("level"); lvl && lvl->is_string()) {
+        const auto s = std::string_view(lvl->as_string());
+        if (s == "debug") return "debug";
+        if (s == "info") return "info";
+        if (s == "warn") return "warn";
+        if (s == "error") return "error";
+    }
+    const auto event = string_or(record, "event");
+    if (event == "generation") {
+        const auto err = string_or(record, "error");
+        if (err.empty()) return "info";
+        return err == "cancelled" ? "warn" : "error";
+    }
+    if (event == "http_request") {
+        const auto status = integer_field(record, "status");
+        if (status >= 500) return "error";
+        if (status >= 400) return "warn";
+        return "info";
+    }
+    if (event == "generation_attempt")
+        return integer_field(record, "attempt") > 1 ? "warn" : "info";
+    if (event == "generation_attempt_failed") {
+        if (string_or(record, "code") == "cancelled") return "warn";
+        if (string_or(record, "action") == "fail" || integer_field(record, "status") >= 500)
+            return "error";
+        return "warn";
+    }
+    if (event == "generation_stream_terminal")
+        return bool_or(record, "early_closed") ? "warn" : "info";
+    if (event == "browser_failure" || event == "cookie_import_failed" ||
+        event == "maintenance_failed" || event == "request_history_error")
+        return "error";
+    if (event == "account_failure" || event == "upstream_congestion" ||
+        event == "upstream_retry" || event == "template_refresh" ||
+        event == "session_recovery" || event == "backend_switch" ||
+        event == "tier_skip" || event == "generation_continuation_retry" ||
+        event == "output_budget_exceeded" || event == "model_discovery_not_scheduled" ||
+        event == "spidermonkey_vm_refresh_timeout" || event == "camoufox_properties_dropped" ||
+        event == "setup_download_interrupted")
+        return "warn";
+    if (event == "spidermonkey_redirect")
+        return "debug";
+    return "info";
+}
+void validate_filter(const LogFilter &filter) {
+    if (!filter.min_level.empty() && !valid_log_level(filter.min_level))
+        throw Error(400, "invalid_filter", "min_level must be debug, info, warn, or error");
+    if (filter.events.size() > 64)
+        throw Error(400, "invalid_filter", "Too many event names in filter");
+    for (const auto &ev : filter.events)
+        if (ev.empty() || ev.size() > 64)
+            throw Error(400, "invalid_filter", "Invalid event name in filter");
+    if (filter.request_id.size() > 128 || filter.account_id.size() > 128 || filter.query.size() > 256)
+        throw Error(400, "invalid_filter", "Filter parameter exceeds length limit");
+}
 Journal::Journal(fs::path data_dir, std::uint64_t rotate_bytes)
     : file_(fs::absolute(data_dir) / "management.log"), rotate_bytes_(rotate_bytes) {
     inspect(file_);
@@ -301,6 +483,9 @@ void Journal::append(std::vector<json::object> records) {
     for (auto &record : records) {
         if (!record.contains("timestamp")) record["timestamp"] = unix_seconds();
         if (!record.contains("id")) record["id"] = random_hex(12);
+        if (const auto *lvl = record.if_contains("level");
+            !lvl || !lvl->is_string() || !valid_log_level(std::string_view(lvl->as_string())))
+            record["level"] = infer_log_level(record);
         auto line = json::serialize(record) + '\n';
         if (line.size() > max_record_bytes) oversized = true;
         else {
@@ -309,57 +494,86 @@ void Journal::append(std::vector<json::object> records) {
         }
     }
     if (!data.empty()) {
-        std::lock_guard lock(mutex_);
-        // Emit once even when persistence fails; the caller still receives the error.
-        console::emit_records(written, data);
-        std::optional<Writer> writer(std::in_place, file_);
-        writer->repair_incomplete();
-        const auto size = writer->size();
-        if (rotate_bytes_ && size && size + data.size() > rotate_bytes_ && size >= rotate_retry_) {
-            auto head = writer->read(0, max_record_bytes);
-            const auto base = base_of(std::string_view(head).substr(0, head.find('\n'))) + size;
-            const auto rotation = rotation_record(base);
-            fs::path staged = file_;
-            staged += ".rot-" + random_hex(8);
-            struct RemoveStaged {
-                fs::path path;
-                ~RemoveStaged() {
-                    if (!path.empty()) {
-                        std::error_code ignored;
-                        fs::remove(path, ignored);
+        {
+            std::lock_guard lock(mutex_);
+            // Avoid duplicating structured JSON lines into service.log when stderr
+            // is redirected there; interactive consoles, pipes and Docker keep output.
+            if (mirror_.empty())
+                console::emit_records(written, data);
+            std::optional<Writer> writer(std::in_place, file_);
+            writer->repair_incomplete();
+            const auto size = writer->size();
+            if (rotate_bytes_ && size && size + data.size() > rotate_bytes_ && size >= rotate_retry_) {
+                auto head = writer->read(0, max_record_bytes);
+                const auto base = base_of(std::string_view(head).substr(0, head.find('\n'))) + size;
+                const auto rotation = rotation_record(base);
+                fs::path staged = file_;
+                staged += ".rot-" + random_hex(8);
+                struct RemoveStaged {
+                    fs::path path;
+                    ~RemoveStaged() {
+                        if (!path.empty()) {
+                            std::error_code ignored;
+                            fs::remove(path, ignored);
+                        }
                     }
-                }
-            } staged_cleanup{staged};
-            atomic_write(staged, rotation, true);
-            writer.reset();
-            std::error_code error;
-            fs::rename(file_, previous(file_), error);
-            // Retry later, e.g. after a Windows reader that held the file closes it.
-            if (error) {
-                rotate_retry_ = size + rotate_bytes_ / 8;
-                writer.emplace(file_);
-            } else {
-                rotate_retry_ = 0;
-                std::error_code stage_error;
-                fs::rename(staged, file_, stage_error);
-                if (!stage_error) {
-                    staged_cleanup.path.clear();
+                } staged_cleanup{staged};
+                atomic_write(staged, rotation, true);
+                writer.reset();
+                std::error_code error;
+                fs::rename(file_, previous(file_), error);
+                // Retry later, e.g. after a Windows reader that held the file closes it.
+                if (error) {
+                    rotate_retry_ = size + rotate_bytes_ / 8;
                     writer.emplace(file_);
                 } else {
-                    writer.emplace(file_);
-                    writer->write(rotation);
+                    rotate_retry_ = 0;
+                    std::error_code stage_error;
+                    fs::rename(staged, file_, stage_error);
+                    if (!stage_error) {
+                        staged_cleanup.path.clear();
+                        writer.emplace(file_);
+                    } else {
+                        writer.emplace(file_);
+                        writer->write(rotation);
+                    }
                 }
             }
+            writer->write(data);
+            writer->flush();
+            writer.reset();
+            trim_mirror();
         }
-        writer->write(data);
-        writer->flush();
-        writer.reset();
-        trim_mirror();
+        notify_waiters();
     }
     if (oversized) throw Error(413, "log_limit", "Journal entry exceeds size limit");
 }
+Journal::NotifyId Journal::subscribe_notify(std::function<void()> callback) const {
+    if (!callback) return 0;
+    std::lock_guard lock(notify_mutex_);
+    const auto id = next_notify_id_++;
+    subscribers_.emplace(id, std::move(callback));
+    return id;
+}
+void Journal::unsubscribe_notify(NotifyId id) const {
+    if (!id) return;
+    std::lock_guard lock(notify_mutex_);
+    subscribers_.erase(id);
+}
+void Journal::notify_waiters() const {
+    std::vector<std::function<void()>> callbacks;
+    {
+        std::lock_guard lock(notify_mutex_);
+        if (subscribers_.empty()) return;
+        callbacks.reserve(subscribers_.size());
+        for (const auto &[id, cb] : subscribers_) callbacks.push_back(cb);
+    }
+    for (const auto &cb : callbacks) {
+        try { cb(); } catch (...) {}
+    }
+}
 void Journal::trim_mirror() {
-    // service.log repeats every journal line; keep one previous generation.
+    // Keep one previous generation if unstructured stderr grows service.log.
     if (mirror_.empty() || !rotate_bytes_) return;
     std::error_code error;
     const auto size = fs::file_size(mirror_, error);
@@ -375,13 +589,15 @@ void Journal::trim_mirror() {
     catch (...) { return; }
     if (truncate_file(mirror_)) mirror_retry_ = 0;
 }
-json::object Journal::read(std::string_view cursor, std::size_t limit) const {
+json::object Journal::read(std::string_view cursor, std::size_t limit,
+                           const LogFilter &filter) const {
     std::uint64_t offset = 0;
     const auto parsed = std::from_chars(cursor.data(), cursor.data() + cursor.size(), offset);
     if (cursor.empty() || parsed.ec != std::errc{} || parsed.ptr != cursor.data() + cursor.size() ||
         offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
         limit == 0 || limit > 500)
         throw Error(400, "invalid_cursor", "Invalid journal cursor or limit");
+    validate_filter(filter);
     // Readers observe complete lines only and may retry an unfinished tail.
     // Do not wait on a writer doing fsync or a backpressured stderr write.
     std::ifstream in;
@@ -414,7 +630,7 @@ json::object Journal::read(std::string_view cursor, std::size_t limit) const {
             if (old_base + old_size == base) {
                 if (offset < old_base) offset = old_base;
                 else check_boundary(old, offset - old_base);
-                auto result = page(old, old_base, offset - old_base, limit, entries);
+                auto result = page(old, old_base, offset - old_base, limit, filter, entries);
                 if (result.more)
                     return {{"entries", std::move(entries)}, {"next_cursor", std::to_string(result.next)}, {"has_more", true}};
             }
@@ -427,7 +643,65 @@ json::object Journal::read(std::string_view cursor, std::size_t limit) const {
     if (local > size)
         throw Error(400, "invalid_cursor", "Journal cursor is beyond end of file");
     check_boundary(in, local);
-    auto result = page(in, base, local, limit, entries);
+    auto result = page(in, base, local, limit, filter, entries);
     return {{"entries", std::move(entries)}, {"next_cursor", std::to_string(result.next)}, {"has_more", result.more}};
+}
+json::object Journal::read_tail(std::size_t limit, const LogFilter &filter) const {
+    if (limit == 0 || limit > max_tail_limit)
+        throw Error(400, "invalid_limit", "tail must be 1..2000");
+    validate_filter(filter);
+    std::ifstream in;
+    std::uint64_t size = 0;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        inspect(file_);
+        in = std::ifstream(file_, std::ios::binary);
+        if (in) {
+            size = file_size(in);
+            std::error_code prev_ec;
+            if (size > 0 || !fs::exists(previous(file_), prev_ec)) break;
+        }
+        if (attempt + 1 < 10)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!in) throw Error(500, "log_read", "Cannot read journal");
+    const auto cur_base = base_of(first_line(in));
+    const auto cur_end = find_complete_end(in, size);
+    const auto next_cursor = cur_base + cur_end;
+
+    std::ifstream old;
+    std::uint64_t old_base = 0, old_size = 0;
+    bool has_old = false;
+    {
+        const auto old_file = previous(file_);
+        std::error_code old_ec;
+        if (fs::is_regular_file(fs::symlink_status(old_file, old_ec)) && !old_ec) {
+            old.open(old_file, std::ios::binary);
+            if (old) {
+                old_size = file_size(old);
+                old_base = base_of(first_line(old));
+                has_old = (old_base + old_size == cur_base);
+            }
+        }
+    }
+    const auto oldest_available = has_old ? old_base : cur_base;
+    constexpr std::size_t max_tail_bytes = 2 * 1024 * 1024;
+    std::vector<json::object> reversed;
+    std::size_t batch_bytes = 0;
+    scan_tail_segment(in, cur_base, cur_end, limit, max_tail_bytes, filter, reversed, batch_bytes);
+    if (has_old && reversed.size() < limit && batch_bytes < max_tail_bytes) {
+        const auto old_end = find_complete_end(old, old_size);
+        scan_tail_segment(old, old_base, old_end, limit, max_tail_bytes, filter, reversed, batch_bytes);
+    }
+    json::array entries;
+    entries.reserve(reversed.size());
+    for (auto it = reversed.rbegin(); it != reversed.rend(); ++it)
+        entries.emplace_back(std::move(*it));
+    const std::string oldest_cursor =
+        entries.empty() ? std::to_string(oldest_available)
+                        : string_or(entries[0].as_object(), "cursor");
+    return {{"entries", std::move(entries)},
+            {"next_cursor", std::to_string(next_cursor)},
+            {"has_more", false},
+            {"oldest_cursor", oldest_cursor}};
 }
 } // namespace ais2api::logs

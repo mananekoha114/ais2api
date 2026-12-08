@@ -196,6 +196,10 @@ async function resetStats() {
   try { await api.delete('/stats'); notify('success', '统计已重置'); refresh() }
   catch (error) { notifyError('重置失败', error) }
 }
+function openLogs(id: string) {
+  detailOpen.value = false
+  void router.push({ path: '/logs', query: { request_id: id } })
+}
 function exportCsv() {
   const header = ['account_id', 'account', 'model', 'success', 'failure', 'prompt_tokens', 'output_tokens', 'total_tokens', 'estimated_usd', 'unpriced_requests', 'known_estimated_usd', 'partially_priced_requests']
   const quote = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`
@@ -388,6 +392,7 @@ function exportCsv() {
                 <th class="desktop num">耗时</th>
                 <th class="num">Tokens</th>
                 <th class="num">估算费用</th>
+                <th class="num">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -401,6 +406,9 @@ function exportCsv() {
                 <td class="desktop num">{{ record.duration_ms == null ? '—' : `${(record.duration_ms / 1000).toFixed(1)}s` }}</td>
                 <td class="num">{{ formatCompact(usageTotals(record.usage).total) }}</td>
                 <td class="num">{{ activeRequest(record.status) ? '—' : estimateDollars(record.cost) }}</td>
+                <td class="num">
+                  <button type="button" class="btn subtle" @click.stop="openLogs(record.id)">查看日志</button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -412,7 +420,7 @@ function exportCsv() {
         </div>
       </section>
     </div>
-    <RequestDetails v-model:open="detailOpen" :record="detail" :error="detailError" :loading="detailLoading" :account-name="accountName" @refresh="loadDetail" />
+    <RequestDetails v-model:open="detailOpen" :record="detail" :error="detailError" :loading="detailLoading" :account-name="accountName" @refresh="loadDetail" @view-logs="openLogs" />
   </div>
 </template>
 

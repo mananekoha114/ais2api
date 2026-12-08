@@ -298,3 +298,191 @@ TEST_CASE("Journal concurrent reader survives rapid rotations and log_sources ha
         CHECK(error.code == "log_truncated");
     }
 }
+
+TEST_CASE("Journal assigns explicit level and suppresses duplicate writes to service.log mirror", "[logs]") {
+    LogDirectory dir;
+    fs::create_directories(dir.path);
+    const auto service = dir.path / "service.log";
+#ifdef _WIN32
+    HANDLE file = CreateFileW(service.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(file != INVALID_HANDLE_VALUE);
+    HANDLE saved = GetStdHandle(STD_ERROR_HANDLE);
+    SetStdHandle(STD_ERROR_HANDLE, file);
+    logs::Journal journal(dir.path, 65536);
+    journal.append({{"event", "listening"}});
+    journal.append({{"event", "generation"}, {"error", ""}});
+    journal.append({{"event", "generation"}, {"error", "cancelled"}});
+    journal.append({{"event", "generation"}, {"error", "upstream_error"}});
+    journal.append({{"event", "http_request"}, {"status", 401}});
+    journal.append({{"event", "http_request"}, {"status", 502}});
+    journal.append({{"event", "generation_attempt"}, {"attempt", 2}});
+    journal.append({{"event", "generation_attempt_failed"}, {"action", "retry_same"}, {"status", 429}});
+    journal.append({{"event", "generation_attempt_failed"}, {"action", "fail"}, {"status", 502}});
+    journal.append({{"event", "spidermonkey_redirect"}, {"status", 302}, {"to", "accounts.google.com/v3"}});
+    journal.append({{"event", "custom"}, {"level", "warn"}});
+    SetStdHandle(STD_ERROR_HANDLE, saved);
+    CloseHandle(file);
+#else
+    const int file = ::open(service.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0600);
+    REQUIRE(file >= 0);
+    const int saved = ::dup(STDERR_FILENO);
+    ::dup2(file, STDERR_FILENO);
+    logs::Journal journal(dir.path, 65536);
+    journal.append({{"event", "listening"}});
+    journal.append({{"event", "generation"}, {"error", ""}});
+    journal.append({{"event", "generation"}, {"error", "cancelled"}});
+    journal.append({{"event", "generation"}, {"error", "upstream_error"}});
+    journal.append({{"event", "http_request"}, {"status", 401}});
+    journal.append({{"event", "http_request"}, {"status", 502}});
+    journal.append({{"event", "generation_attempt"}, {"attempt", 2}});
+    journal.append({{"event", "generation_attempt_failed"}, {"action", "retry_same"}, {"status", 429}});
+    journal.append({{"event", "generation_attempt_failed"}, {"action", "fail"}, {"status", 502}});
+    journal.append({{"event", "spidermonkey_redirect"}, {"status", 302}, {"to", "accounts.google.com/v3"}});
+    journal.append({{"event", "custom"}, {"level", "warn"}});
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    ::close(file);
+#endif
+    // Structured JSON lines are persisted in management.log without duplicating into service.log.
+    CHECK(fs::file_size(service) == 0);
+    const auto entries = journal.read("0", 50).at("entries").as_array();
+    REQUIRE(entries.size() == 11);
+    auto level_at = [&](std::size_t idx) {
+        return string_or(entries[idx].as_object().at("record").as_object(), "level");
+    };
+    CHECK(level_at(0) == "info");
+    CHECK(level_at(1) == "info");
+    CHECK(level_at(2) == "warn");
+    CHECK(level_at(3) == "error");
+    CHECK(level_at(4) == "warn");
+    CHECK(level_at(5) == "error");
+    CHECK(level_at(6) == "warn");
+    CHECK(level_at(7) == "warn");
+    CHECK(level_at(8) == "error");
+    CHECK(level_at(9) == "debug");
+    CHECK(level_at(10) == "warn");
+}
+
+TEST_CASE("Journal read_tail spans rotations, supports filters, and notifies subscribers", "[logs]") {
+    LogDirectory dir;
+    logs::Journal journal(dir.path, 6144);
+
+    std::atomic<int> notifications{0};
+    const auto sub = journal.subscribe_notify([&] { notifications.fetch_add(1); });
+    REQUIRE(sub != 0);
+
+    for (int i = 0; i < 45; ++i) {
+        const std::string req = (i % 5 == 0) ? "req-target" : ("req-" + std::to_string(i));
+        const std::string acc = (i % 7 == 0) ? "acc-target" : "acc-other";
+        if (i % 10 == 0) {
+            journal.append({{"event", "generation"}, {"request_id", req}, {"account_id", acc},
+                            {"error", "upstream_error"}, {"seq", i}, {"pad", std::string(32, 'a')}});
+        } else if (i % 3 == 0) {
+            journal.append({{"event", "account_failure"}, {"request_id", req}, {"account_id", acc},
+                            {"code", "rate_limit"}, {"seq", i}, {"pad", std::string(32, 'b')}});
+        } else {
+            journal.append({{"event", "generation"}, {"request_id", req}, {"account_id", acc},
+                            {"error", ""}, {"seq", i}, {"pad", std::string(32, 'c')}});
+        }
+    }
+    CHECK(notifications.load() == 45);
+    journal.unsubscribe_notify(sub);
+    journal.append({{"event", "listening"}, {"seq", 45}});
+    CHECK(notifications.load() == 45);
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+
+    // Unfiltered tail spanning management.1.log + management.log in chronological order.
+    const auto tail = journal.read_tail(30);
+    const auto &entries = tail.at("entries").as_array();
+    REQUIRE(entries.size() == 30);
+    CHECK_FALSE(bool_or(tail, "has_more"));
+    CHECK(string_or(tail, "oldest_cursor") == string_or(entries[0].as_object(), "cursor"));
+    CHECK(entries.back().as_object().at("record").as_object().at("seq") == 45);
+    std::uint64_t prev_cur = 0;
+    for (const auto &entry : entries) {
+        const auto cur = std::stoull(string_or(entry.as_object(), "cursor"));
+        CHECK(cur >= prev_cur);
+        prev_cur = cur;
+    }
+    // Tail next_cursor resumes seamlessly at EOF.
+    const auto next_cursor = string_or(tail, "next_cursor");
+    CHECK(journal.read(next_cursor, 10).at("entries").as_array().empty());
+    journal.append({{"event", "stopped"}, {"seq", 46}});
+    const auto after = journal.read(next_cursor, 10);
+    REQUIRE(after.at("entries").as_array().size() == 1);
+    CHECK(after.at("entries").as_array()[0].as_object().at("record").as_object().at("seq") == 46);
+
+    // Filtered read_tail by min_level, events, request_id, account_id, and case-insensitive q.
+    logs::LogFilter err_filter;
+    err_filter.min_level = "error";
+    const auto errs = journal.read_tail(50, err_filter).at("entries").as_array();
+    REQUIRE_FALSE(errs.empty());
+    for (const auto &e : errs)
+        CHECK(string_or(e.as_object().at("record").as_object(), "level") == "error");
+
+    logs::LogFilter combo;
+    combo.min_level = "warn";
+    combo.events = {"account_failure", "generation"};
+    combo.request_id = "req-target";
+    combo.query = "RATE_LIMIT";
+    const auto combo_entries = journal.read("0", 100, combo).at("entries").as_array();
+    REQUIRE_FALSE(combo_entries.empty());
+    for (const auto &e : combo_entries) {
+        const auto &rec = e.as_object().at("record").as_object();
+        CHECK(string_or(rec, "event") == "account_failure");
+        CHECK(string_or(rec, "request_id") == "req-target");
+    }
+
+    // Invalid tail / filter validation.
+    CHECK_THROWS_AS(journal.read_tail(0), Error);
+    CHECK_THROWS_AS(journal.read_tail(2001), Error);
+    logs::LogFilter bad_level;
+    bad_level.min_level = "critical";
+    CHECK_THROWS_AS(journal.read_tail(10, bad_level), Error);
+}
+
+TEST_CASE("log_sources reports kind and modified-descending browser sort; tail_bytes aligns lines", "[logs]") {
+    LogDirectory dir;
+    fs::create_directories(dir.path / "logs");
+    atomic_write(dir.path / "service.log", "line-one\nline-two\nline-three\nline-four\n", true);
+    atomic_write(dir.path / "management.log", "{\"event\":\"listening\"}\n", true);
+    const auto older = dir.path / "logs" / "camoufox-older.log";
+    const auto newer = dir.path / "logs" / "camoufox-newer.log";
+    atomic_write(older, "old\n", true);
+    atomic_write(newer, "new\n", true);
+    const auto now = fs::file_time_type::clock::now();
+    fs::last_write_time(older, now - std::chrono::seconds(120));
+    fs::last_write_time(newer, now - std::chrono::seconds(5));
+
+    const auto listed = log_sources(dir.path).at("sources").as_array();
+    REQUIRE(listed.size() == 4);
+    CHECK(string_or(listed[0].as_object(), "id") == "service");
+    CHECK(string_or(listed[0].as_object(), "kind") == "service");
+    CHECK(string_or(listed[1].as_object(), "id") == "management");
+    CHECK(string_or(listed[1].as_object(), "kind") == "raw_journal");
+    CHECK(string_or(listed[2].as_object(), "id") == "camoufox-newer.log");
+    CHECK(string_or(listed[2].as_object(), "kind") == "browser");
+    CHECK(string_or(listed[3].as_object(), "id") == "camoufox-older.log");
+    CHECK(string_or(listed[3].as_object(), "kind") == "browser");
+
+    // tail_bytes larger than file reads from 0 with truncated_head=false.
+    const auto whole = read_log_source(dir.path, "service", "0", 49152, 1024);
+    CHECK(string_or(whole, "cursor") == "0");
+    CHECK_FALSE(bool_or(whole, "truncated_head"));
+    CHECK_FALSE(bool_or(whole, "has_more"));
+
+    // tail_bytes mid-line aligns to the next newline and sets truncated_head=true.
+    // "line-one\nline-two\nline-three\nline-four\n" = 39 bytes; last 15 bytes starts mid "line-three\n".
+    const auto aligned = read_log_source(dir.path, "service", "0", 49152, 15);
+    CHECK(bool_or(aligned, "truncated_head"));
+    CHECK(string_or(aligned, "cursor") == "29");
+    CHECK(string_or(aligned, "next_cursor") == "39");
+    CHECK_FALSE(bool_or(aligned, "has_more"));
+    // "line-four\n" in base64 is "bGluZS1mb3VyCg==".
+    CHECK(string_or(aligned, "data") == "bGluZS1mb3VyCg==");
+
+    // Invalid tail_bytes bounds throw 400.
+    CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 0), Error);
+    CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 1048577), Error);
+}

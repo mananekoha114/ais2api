@@ -903,4 +903,67 @@ TEST_CASE("ACP v2 queue cancel isolation, events, logs.tail, vault streaming, an
     CHECK(sm.at("available").is_bool());
     CHECK(sm.at("state").is_string());
     CHECK(sm.at("setup_needed").is_bool());
+
+    // P2 ACP logs: kind on sources, tail/filter/tail_bytes on domain.logs.read, and filtered logs.tail push.
+    atomic_write(server.config.data_dir / "service.log", "first\nsecond\nthird\n", true);
+    auto src_resp = ipc.rpc(525, "domain.logs.sources");
+    REQUIRE(src_resp.at("ok") == true);
+    bool found_service_kind = false;
+    for (const auto &s : src_resp.at("data").as_object().at("sources").as_array())
+        if (string_or(s.as_object(), "id") == "service")
+            found_service_kind = string_or(s.as_object(), "kind") == "service";
+    CHECK(found_service_kind);
+
+    auto raw_tail_resp = ipc.rpc(527, "domain.logs.read",
+                                 json::object{{"source", "service"}, {"tail_bytes", 8}});
+    REQUIRE(raw_tail_resp.at("ok") == true);
+    CHECK(bool_or(raw_tail_resp.at("data").as_object(), "truncated_head"));
+    CHECK(string_or(raw_tail_resp.at("data").as_object(), "data") == "dGhpcmQK"); // "third\n"
+
+    auto bad_combo = ipc.rpc(529, "domain.logs.read",
+                             json::object{{"tail", 10}, {"cursor", "0"}});
+    CHECK(bad_combo.at("ok") == false);
+    CHECK(bad_combo.at("error").as_object().at("code") == "invalid_cursor");
+
+    auto tail_read = ipc.rpc(531, "domain.logs.read",
+                             json::object{{"tail", 20}, {"min_level", "info"}});
+    REQUIRE(tail_read.at("ok") == true);
+    CHECK(tail_read.at("data").as_object().contains("oldest_cursor"));
+    CHECK_FALSE(bool_or(tail_read.at("data").as_object(), "has_more"));
+
+    // Filtered logs.tail with tail + events woken immediately by journal push.
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 533,
+        json::object{{"method", "logs.tail"},
+                     {"params", json::object{{"tail", 10}, {"events", "config_saved"}}}}));
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 535,
+        json::object{{"method", "domain.config.patch"},
+                     {"params", json::object{{"patch", json::object{{"limits", json::object{{"queue_size", 9}}}}}}}}));
+    bool got_patch_ok = false;
+    bool got_filtered_push = false;
+    for (int i = 0; i < 60 && !(got_patch_ok && got_filtered_push); ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 535) {
+            auto resp = json::parse(f.payload).as_object();
+            got_patch_ok = resp.at("ok") == true;
+        } else if (f.header.type == acp::FrameType::stream_chunk && f.header.stream_id == 533) {
+            auto chunk = json::parse(f.payload).as_object();
+            for (const auto &entry : chunk.at("entries").as_array())
+                if (string_or(entry.as_object().at("record").as_object(), "event") == "config_saved")
+                    got_filtered_push = true;
+        }
+    }
+    CHECK(got_patch_ok);
+    CHECK(got_filtered_push);
+    ipc.write_raw(acp::encode_frame(acp::FrameType::cancel_stream, 533, "{}"));
+    bool filtered_cancelled = false;
+    for (int i = 0; i < 40; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 533) {
+            filtered_cancelled = true;
+            break;
+        }
+    }
+    CHECK(filtered_cancelled);
 }

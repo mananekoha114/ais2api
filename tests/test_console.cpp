@@ -122,3 +122,31 @@ TEST_CASE("Console log lines format cooldown, congestion, retry, and probe event
         R"({"event":"upstream_retry","request_id":"chatcmpl-1","account_id":"acc_1","code":"upstream_capacity","delay_ms":1200})";
     CHECK(body(retry) == "警告 上游退避重试    chatcmpl-1  账号 acc_1  upstream_capacity  等待 1.2s");
 }
+
+TEST_CASE("Console log lines format enriched generation, attempt failure, and backend events", "[console]") {
+    const std::string_view gen_rich =
+        R"({"event":"generation","request_id":"chatcmpl-1","model":"gemini-3.1-flash-lite","backend":"spidermonkey","stream":true,"ttft_ms":420,"queue_ms":0,"normalize_ms":5,"generation_ms":1500,"input_tokens":120,"output_tokens":45,"thought_tokens":10,"event_bytes":1024,"attempts":1,"error":""})";
+    const auto gen_line = body(gen_rich);
+    CHECK(gen_line.find("生成完成") != std::string::npos);
+    CHECK(gen_line.find("spidermonkey") != std::string::npos);
+    CHECK(gen_line.find("首字 420ms") != std::string::npos);
+    CHECK(gen_line.find("token 120→45(思考 10)") != std::string::npos);
+
+    const std::string_view attempt_failed =
+        R"({"event":"generation_attempt_failed","request_id":"chatcmpl-1","account_id":"acc_1","model":"m","backend":"camoufox","attempt":2,"code":"proxy_failed","upstream_status":0,"rpc_code":0,"phase":"proxy_connect","network_detail":"proxy_auth","action":"fail"})";
+    const auto af_line = body(attempt_failed);
+    CHECK(af_line.find("错误 尝试失败") == 0);
+    CHECK(af_line.find("proxy_auth") != std::string::npos);
+
+    const std::string_view sm_vm =
+        R"({"event":"spidermonkey_vm","account_id":"acc_1","elapsed_ms":350})";
+    CHECK(body(sm_vm).find("WAA 虚拟机就绪") != std::string::npos);
+
+    const std::string_view sm_redir =
+        R"({"event":"spidermonkey_redirect","status":302,"to":"accounts.google.com/v3"})";
+    CHECK(body(sm_redir).find("页面重定向") != std::string::npos);
+
+    const std::string_view migrated =
+        R"({"event":"backend_migrated","from":"cloakbrowser","to":"auto","count":2})";
+    CHECK(body(migrated).find("后端配置已迁移") != std::string::npos);
+}

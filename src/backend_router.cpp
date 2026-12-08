@@ -121,7 +121,10 @@ BackendRouter::~BackendRouter() { erase_transition_mutex(this); }
 
 GenerationBackend &BackendRouter::gateway(std::string_view backend) {
     auto it = gateways_.find(backend);
-    if (it == gateways_.end()) it = gateways_.emplace(std::string(backend), factory_(backend, config_, store_)).first;
+    if (it == gateways_.end()) {
+        it = gateways_.emplace(std::string(backend), factory_(backend, config_, store_)).first;
+        if (log_sink_) it->second->set_log_sink(log_sink_);
+    }
     return *it->second;
 }
 GenerationBackend *BackendRouter::current() {
@@ -224,6 +227,15 @@ void BackendRouter::reconfigure(const Config &config) {
         for (auto &[name, backend] : gateways_) all.push_back(backend.get());
     }
     for (auto *backend : all) backend->reconfigure(config);
+}
+void BackendRouter::set_log_sink(LogSink sink) {
+    std::vector<GenerationBackend *> all;
+    {
+        std::lock_guard lock(mutex_);
+        log_sink_ = sink;
+        for (auto &[name, backend] : gateways_) all.push_back(backend.get());
+    }
+    for (auto *backend : all) backend->set_log_sink(sink);
 }
 void BackendRouter::close() {
     const auto transition_lock = transition_mutex_for(this);

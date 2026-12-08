@@ -278,6 +278,9 @@ public sealed record LogSourceDto
 
     /// <summary>Unix seconds of the last write; missing from gateways older than the field.</summary>
     public long? Modified { get; init; }
+
+    /// <summary>Source category (<c>service</c>, <c>browser</c>, or <c>raw_journal</c>); omitted by older gateways.</summary>
+    public string? Kind { get; init; }
 }
 
 public sealed record LogSourcesResponse
@@ -290,6 +293,13 @@ public sealed record LogsReadRequest
     public string? Source { get; init; }
     public string? Cursor { get; init; }
     public int? Limit { get; init; }
+    public int? Tail { get; init; }
+    public int? TailBytes { get; init; }
+    public string? MinLevel { get; init; }
+    public string? Events { get; init; }
+    public string? RequestId { get; init; }
+    public string? AccountId { get; init; }
+    public string? Q { get; init; }
 }
 
 public sealed record LogsTailRequest
@@ -297,6 +307,13 @@ public sealed record LogsTailRequest
     public string? Source { get; init; }
     public string? Cursor { get; init; }
     public int? Limit { get; init; }
+    public int? Tail { get; init; }
+    public int? TailBytes { get; init; }
+    public string? MinLevel { get; init; }
+    public string? Events { get; init; }
+    public string? RequestId { get; init; }
+    public string? AccountId { get; init; }
+    public string? Q { get; init; }
 }
 
 public sealed record JournalEntryDto
@@ -310,6 +327,7 @@ public sealed record LogPageDto
     public List<JournalEntryDto> Entries { get; init; } = [];
     public string NextCursor { get; init; } = "0";
     public bool HasMore { get; init; }
+    public string? OldestCursor { get; init; }
 }
 
 public sealed record RawLogPageDto
@@ -320,6 +338,7 @@ public sealed record RawLogPageDto
     public bool HasMore { get; init; }
     public string Encoding { get; init; } = "base64";
     public string Data { get; init; } = string.Empty;
+    public bool TruncatedHead { get; init; }
 }
 
 public sealed record LimitsDto

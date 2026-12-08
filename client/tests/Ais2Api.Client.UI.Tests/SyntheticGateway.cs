@@ -39,7 +39,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         ClientTransport = client;
         _nowS = now.ToUnixTimeSeconds();
         _nowMs = now.ToUnixTimeMilliseconds();
-        _server = new MockAcpServer(server, (method, parameters, _, _) => Task.FromResult<AcpRpcResponseEnvelope?>(Handle(method, parameters)));
+        _server = new MockAcpServer(server, HandleAsync);
     }
 
     public DuplexPipeAcpTransport ClientTransport { get; }
@@ -72,37 +72,56 @@ internal sealed class SyntheticGateway : IAsyncDisposable
     public ValueTask DisposeAsync() => _server.DisposeAsync();
 
     /// <summary>A journal page in the same shape as a <c>logs.tail</c> stream chunk.</summary>
-    public byte[] BuildJournalChunk()
-    {
-        string[] records =
-        [
-            $$"""{"timestamp":{{_nowS - 7380}},"event":"listening","bind":"127.0.0.1","port":18451,"version":"0.2.0"}""",
-            $$"""{"timestamp":{{_nowS - 7320}},"event":"maintenance_started","task":"model_discovery"}""",
-            $$"""{"timestamp":{{_nowS - 7290}},"event":"maintenance_done","task":"model_discovery","models":6}""",
-            $$"""{"timestamp":{{_nowS - 3605}},"event":"account_failure","account":"demo-03","model":"gemini-3.1-pro-preview","status":429,"cooldown_seconds":6000}""",
-            $$"""{"timestamp":{{_nowS - 3020}},"event":"http_request","method":"POST","path":"/v1/responses","status":200,"duration_ms":980}""",
-            $$"""{"timestamp":{{_nowS - 2400}},"event":"generation","account":"demo-01","model":"gemini-3.8-flash","backend":"spidermonkey","output_tokens":1480,"duration_ms":6480}""",
-            $$"""{"timestamp":{{_nowS - 2390}},"event":"generation_parameters_ignored","parameters":"logit_bias"}""",
-            $$"""{"timestamp":{{_nowS - 1795}},"event":"generation_attempt","account":"demo-02","model":"gemini-3.1-pro-preview","attempt":2}""",
-            $$"""{"timestamp":{{_nowS - 1790}},"event":"generation","account":"demo-02","model":"gemini-3.1-pro-preview","backend":"camoufox","output_tokens":1290,"duration_ms":11840}""",
-            $$"""{"timestamp":{{_nowS - 960}},"event":"session_recovery","account":"demo-04","backend":"camoufox","reason":"permission_denied"}""",
-            $$"""{"timestamp":{{_nowS - 950}},"event":"browser_failure","account":"demo-04","error":"page crashed while waiting for the response"}""",
-            $$"""{"timestamp":{{_nowS - 600}},"event":"cookie_import","account":"demo-06","accounts":1}""",
-            $$"""{"timestamp":{{_nowS - 120}},"event":"http_request","method":"POST","path":"/v1/messages","status":200,"duration_ms":1840}""",
-            $$"""{"timestamp":{{_nowS - 30}},"event":"http_request","method":"GET","path":"/v1/models","status":200,"duration_ms":4}""",
-        ];
+    public byte[] BuildJournalChunk() =>
+        JsonSerializer.SerializeToUtf8Bytes(ReadJournalLog(null), Json.LogPageDto);
 
-        var page = new LogPageDto
+    private string[] BuildJournalRecordJsonLines() =>
+    [
+        $$"""{"timestamp":{{_nowS - 7380}},"level":"info","event":"listening","bind":"127.0.0.1","port":18451,"version":"0.3.0"}""",
+        $$"""{"timestamp":{{_nowS - 7320}},"level":"info","event":"maintenance_started","task":"model_discovery"}""",
+        $$"""{"timestamp":{{_nowS - 7290}},"level":"info","event":"maintenance_done","task":"model_discovery","models":6}""",
+        $$"""{"timestamp":{{_nowS - 3605}},"level":"warn","event":"account_failure","account_id":"demo-03","model":"gemini-3.1-pro-preview","status":429,"cooldown_seconds":6000}""",
+        $$"""{"timestamp":{{_nowS - 3020}},"level":"info","event":"http_request","request_id":"req-demo-7f32","method":"POST","route":"/v1/responses","status":200,"elapsed_ms":980}""",
+        $$"""{"timestamp":{{_nowS - 2400}},"level":"info","event":"generation","request_id":"req-demo-7f33","account_id":"demo-01","model":"gemini-3.8-flash","backend":"spidermonkey","ttft_ms":290,"input_tokens":22100,"output_tokens":1480,"thought_tokens":820,"elapsed_ms":6480,"finish_reason":"MAX_TOKENS"}""",
+        $$"""{"timestamp":{{_nowS - 2390}},"level":"warn","event":"generation_parameters_ignored","request_id":"req-demo-7f33","parameters":"logit_bias"}""",
+        $$"""{"timestamp":{{_nowS - 1795}},"level":"info","event":"generation_attempt","request_id":"req-demo-7f34","account_id":"demo-02","model":"gemini-3.1-pro-preview","backend":"camoufox","attempt":2}""",
+        $$"""{"timestamp":{{_nowS - 1790}},"level":"info","event":"generation","request_id":"req-demo-7f34","account_id":"demo-02","model":"gemini-3.1-pro-preview","backend":"camoufox","ttft_ms":2100,"input_tokens":28600,"output_tokens":1290,"elapsed_ms":11840,"finish_reason":"STOP"}""",
+        $$"""{"timestamp":{{_nowS - 960}},"level":"warn","event":"session_recovery","request_id":"req-demo-7f36","account_id":"demo-04","backend":"camoufox","reason":"permission_denied"}""",
+        $$"""{"timestamp":{{_nowS - 955}},"level":"warn","event":"generation_attempt_failed","request_id":"req-demo-7f36","account_id":"demo-04","model":"gemini-3.8-flash","backend":"camoufox","attempt":2,"status":403,"code":"permission_denied","rpc_code":7,"action":"session_rebuild","elapsed_ms":4200}""",
+        $$"""{"timestamp":{{_nowS - 950}},"level":"error","event":"browser_failure","request_id":"req-demo-7f36","account_id":"demo-04","backend":"camoufox","error":"page crashed while waiting for the response"}""",
+        $$"""{"timestamp":{{_nowS - 600}},"level":"info","event":"cookie_import","account_id":"demo-06","accounts":1}""",
+        $$"""{"timestamp":{{_nowS - 120}},"level":"info","event":"http_request","method":"POST","route":"/v1/messages","status":200,"elapsed_ms":1840}""",
+        $$"""{"timestamp":{{_nowS - 30}},"level":"info","event":"http_request","method":"GET","route":"/v1/models","status":200,"elapsed_ms":4}""",
+    ];
+
+    private async Task<AcpRpcResponseEnvelope?> HandleAsync(
+        string method,
+        JsonElement? parameters,
+        uint sid,
+        DuplexPipeAcpTransport transport)
+    {
+        if (method == AcpMethods.LogsTail)
         {
-            Entries = [.. records.Select((record, index) => new JournalEntryDto
-            {
-                Cursor = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                Record = JsonSerializer.Deserialize(record, Json.DictionaryStringJsonElement)!,
-            })],
-            NextCursor = records.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            HasMore = false,
-        };
-        return JsonSerializer.SerializeToUtf8Bytes(page, Json.LogPageDto);
+            string? source = ReadString(parameters, "source");
+            byte[] chunk = !string.IsNullOrEmpty(source) && RawLogs.ContainsKey(source)
+                ? JsonSerializer.SerializeToUtf8Bytes(ReadRawLog(source, parameters), Json.RawLogPageDto)
+                : string.IsNullOrEmpty(source) || string.Equals(source, "journal", StringComparison.OrdinalIgnoreCase)
+                    ? JsonSerializer.SerializeToUtf8Bytes(ReadJournalLog(parameters), Json.LogPageDto)
+                    : JsonSerializer.SerializeToUtf8Bytes(new RawLogPageDto
+                    {
+                        Source = source,
+                        Cursor = ReadString(parameters, "cursor") ?? "0",
+                        NextCursor = "64",
+                        HasMore = false,
+                        Encoding = "base64",
+                        Data = Convert.ToBase64String("2026-12-08 09:59:58 INFO started\n2026-12-08 10:00:00 WARN slow upstream\n"u8.ToArray()),
+                    }, Json.RawLogPageDto);
+
+            await transport.WriteFrameAsync(new AcpFrame(AcpFrameType.StreamChunk, sid, chunk)).ConfigureAwait(false);
+            return null;
+        }
+
+        return Handle(method, parameters);
     }
 
     private AcpRpcResponseEnvelope Handle(string method, JsonElement? parameters) => method switch
@@ -125,7 +144,8 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         AcpMethods.QuotasStatus => MockAcpServer.Ok(Quotas(), Json.QuotaStatusDto),
         AcpMethods.LogsSources => MockAcpServer.Ok(RawLogs.IsEmpty ? LogSources() : RawLogSources(), Json.LogSourcesResponse),
         AcpMethods.LogsRead when ReadString(parameters, "source") is { } source && RawLogs.ContainsKey(source) =>
-            MockAcpServer.Ok(ReadRawLog(source, ReadString(parameters, "cursor")), Json.RawLogPageDto),
+            MockAcpServer.Ok(ReadRawLog(source, parameters), Json.RawLogPageDto),
+        AcpMethods.LogsRead => MockAcpServer.Ok(ReadJournalLog(parameters), Json.LogPageDto),
         AcpMethods.DiagnosticsExport => MockAcpServer.OkJson(DiagnosticsReport()),
         AcpMethods.EventsSubscribe => MockAcpServer.Ok(
             new EventsSubscriptionResponse { Subscribed = ReadStrings(parameters, "topics") },
@@ -823,15 +843,150 @@ internal sealed class SyntheticGateway : IAsyncDisposable
     private LogSourcesResponse RawLogSources() => new()
     {
         Sources = [.. RawLogs.OrderBy(static p => p.Key, StringComparer.Ordinal)
-            .Select(static p => new LogSourceDto { Id = p.Key, Bytes = (ulong)p.Value.Content.Length, Modified = p.Value.Modified })],
+            .Select(static p => new LogSourceDto
+            {
+                Id = p.Key,
+                Bytes = (ulong)p.Value.Content.Length,
+                Modified = p.Value.Modified,
+                Kind = InferLogSourceKind(p.Key),
+            })],
     };
 
-    /// <summary>One chunk of a raw log, up to 48 KiB from the cursor, the way the gateway reads it.</summary>
-    private RawLogPageDto ReadRawLog(string source, string? cursor)
+    private static string InferLogSourceKind(string id) =>
+        string.Equals(id, "management", StringComparison.OrdinalIgnoreCase) ? "raw_journal"
+        : id.StartsWith("browser", StringComparison.OrdinalIgnoreCase) ? "browser"
+        : "service";
+
+    private LogPageDto ReadJournalLog(JsonElement? parameters)
+    {
+        string[] rawRecords = BuildJournalRecordJsonLines();
+        List<JournalEntryDto> all = [.. rawRecords.Select((record, index) => new JournalEntryDto
+        {
+            Cursor = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Record = JsonSerializer.Deserialize(record, Json.DictionaryStringJsonElement)!,
+        })];
+
+        string? cursor = ReadString(parameters, "cursor");
+        long? tail = ReadLong(parameters, "tail");
+        long? limit = ReadLong(parameters, "limit");
+        string? minLevel = ReadString(parameters, "min_level");
+        string? events = ReadString(parameters, "events");
+        string? requestId = ReadString(parameters, "request_id");
+        string? accountId = ReadString(parameters, "account_id");
+        string? query = ReadString(parameters, "q");
+
+        HashSet<string>? eventSet = !string.IsNullOrWhiteSpace(events)
+            ? new HashSet<string>(events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal)
+            : null;
+
+        IEnumerable<JournalEntryDto> filtered = all.Where(entry =>
+        {
+            if (!string.IsNullOrEmpty(requestId) &&
+                !string.Equals(ReadDictString(entry.Record, "request_id"), requestId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(accountId))
+            {
+                string acc = ReadDictString(entry.Record, "account_id");
+                if (string.IsNullOrEmpty(acc))
+                {
+                    acc = ReadDictString(entry.Record, "account");
+                }
+
+                if (!string.Equals(acc, accountId, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            if (eventSet is not null && !eventSet.Contains(ReadDictString(entry.Record, "event")))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(minLevel) && LevelRank(ReadDictString(entry.Record, "level")) < LevelRank(minLevel))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(query))
+            {
+                string raw = JsonSerializer.Serialize(entry.Record, Json.DictionaryStringJsonElement);
+                if (!raw.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+
+        List<JournalEntryDto> matched;
+        if (tail is > 0 && string.IsNullOrEmpty(cursor))
+        {
+            List<JournalEntryDto> list = [.. filtered];
+            int take = (int)Math.Min(tail.Value, list.Count);
+            matched = list.GetRange(list.Count - take, take);
+        }
+        else
+        {
+            int from = int.TryParse(cursor, System.Globalization.CultureInfo.InvariantCulture, out int c) ? c : 0;
+            matched = [.. filtered.Where(e => int.Parse(e.Cursor, System.Globalization.CultureInfo.InvariantCulture) > from)];
+            if (limit is > 0 && matched.Count > limit.Value)
+            {
+                matched = matched.GetRange(0, (int)limit.Value);
+            }
+        }
+
+        return new LogPageDto
+        {
+            Entries = matched,
+            NextCursor = all.Count.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            HasMore = false,
+            OldestCursor = matched.Count > 0 ? matched[0].Cursor : null,
+        };
+    }
+
+    private static string ReadDictString(Dictionary<string, JsonElement> record, string key) =>
+        record.TryGetValue(key, out JsonElement el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? string.Empty
+            : string.Empty;
+
+    private static int LevelRank(string level) => level.ToLowerInvariant() switch
+    {
+        "debug" => 0,
+        "info" => 1,
+        "warn" or "warning" => 2,
+        "error" => 3,
+        _ => 1,
+    };
+
+    /// <summary>One chunk of a raw log, up to 48 KiB from the cursor or tail_bytes, the way the gateway reads it.</summary>
+    private RawLogPageDto ReadRawLog(string source, JsonElement? parameters)
     {
         Interlocked.Increment(ref _rawLogReads);
         byte[] content = RawLogs[source].Content;
-        int offset = (int)Math.Min(long.Parse(cursor ?? "0", System.Globalization.CultureInfo.InvariantCulture), content.Length);
+        string? cursor = ReadString(parameters, "cursor");
+        long? tailBytes = ReadLong(parameters, "tail_bytes");
+        int offset;
+        bool truncatedHead = false;
+        if (tailBytes is > 0 && string.IsNullOrEmpty(cursor))
+        {
+            offset = (int)Math.Max(0, content.Length - tailBytes.Value);
+            if (offset > 0)
+            {
+                truncatedHead = true;
+                int nl = Array.IndexOf(content, (byte)'\n', offset);
+                offset = nl >= 0 && nl + 1 < content.Length ? nl + 1 : offset;
+            }
+        }
+        else
+        {
+            offset = (int)Math.Min(long.Parse(cursor ?? "0", System.Globalization.CultureInfo.InvariantCulture), content.Length);
+        }
+
         int count = Math.Min(49152, content.Length - offset);
         int next = offset + count;
         return new RawLogPageDto
@@ -842,6 +997,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             HasMore = next < content.Length,
             Encoding = "base64",
             Data = Convert.ToBase64String(content, offset, count),
+            TruncatedHead = truncatedHead,
         };
     }
 
@@ -869,8 +1025,8 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         Sources =
         [
             new LogSourceDto { Id = "journal" },
-            new LogSourceDto { Id = "service.log", Bytes = 1_245_184 },
-            new LogSourceDto { Id = "service.1.log", Bytes = 5_242_880 },
+            new LogSourceDto { Id = "service.log", Bytes = 1_245_184, Kind = "service" },
+            new LogSourceDto { Id = "service.1.log", Bytes = 5_242_880, Kind = "service" },
         ],
     };
 }

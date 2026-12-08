@@ -117,13 +117,32 @@ std::optional<Error> browser_detail::firefox_navigation_failure(std::string_view
     const auto has = [&](std::string_view part) { return message.find(part) != std::string_view::npos; };
     // NS_ERROR_PROXY_* (including a proxy's 407 Firefox could not answer) and
     // NS_ERROR_UNKNOWN_PROXY_HOST.
-    if (has("NS_ERROR_PROXY_") || has("NS_ERROR_UNKNOWN_PROXY_HOST"))
-        return Error(502, "proxy_failed", "The browser could not reach Google through the configured proxy (" + std::string(message) + ")");
+    if (has("NS_ERROR_PROXY_") || has("NS_ERROR_UNKNOWN_PROXY_HOST")) {
+        Error err(502, "proxy_failed", "The browser could not reach Google through the configured proxy (" + std::string(message) + ")");
+        err.phase = "proxy_connect";
+        if (has("NS_ERROR_PROXY_AUTHENTICATION_FAILED")) err.network_detail = "proxy_auth";
+        else if (has("NS_ERROR_UNKNOWN_PROXY_HOST")) err.network_detail = "proxy_dns_resolve";
+        else err.network_detail = "proxy_connect";
+        return err;
+    }
     static constexpr std::string_view unreachable[] = {
         "NS_ERROR_UNKNOWN_HOST", "NS_ERROR_CONNECTION_REFUSED", "NS_ERROR_NET_TIMEOUT", "NS_ERROR_NET_RESET",
         "NS_ERROR_NET_INTERRUPT", "NS_ERROR_OFFLINE", "NS_ERROR_NET_EMPTY_RESPONSE"};
-    if (std::any_of(std::begin(unreachable), std::end(unreachable), has) || has("SSL_ERROR_") || has("SEC_ERROR_"))
-        return Error(502, "network_failed", "The browser could not reach Google (" + std::string(message) + ")");
+    if (std::any_of(std::begin(unreachable), std::end(unreachable), has) || has("SSL_ERROR_") || has("SEC_ERROR_")) {
+        Error err(502, "network_failed", "The browser could not reach Google (" + std::string(message) + ")");
+        if (has("SSL_ERROR_") || has("SEC_ERROR_")) {
+            err.phase = "tls_handshake";
+            err.network_detail = "tls_handshake";
+        } else {
+            err.phase = "page_load";
+            if (has("NS_ERROR_UNKNOWN_HOST")) err.network_detail = "dns_resolve";
+            else if (has("NS_ERROR_CONNECTION_REFUSED")) err.network_detail = "connect_refused";
+            else if (has("NS_ERROR_NET_TIMEOUT")) err.network_detail = "read_timeout";
+            else if (has("NS_ERROR_OFFLINE")) err.network_detail = "offline";
+            else err.network_detail = "connection_reset";
+        }
+        return err;
+    }
     return std::nullopt;
 }
 
@@ -482,6 +501,17 @@ struct CamoufoxGateway::Impl {
     Config config;
     Store& store;
     std::mutex mutex;
+    std::mutex log_sink_mutex;
+    GenerationBackend::LogSink log_sink;
+    void emit_log(json::object record) {
+        GenerationBackend::LogSink sink;
+        {
+            std::lock_guard lock(log_sink_mutex);
+            sink = log_sink;
+        }
+        if (sink) sink(std::move(record));
+        else console::emit_record(record);
+    }
     OwnedProcess process;
     std::unique_ptr<Bidi> bidi;
     // Lives exactly as long as the browser process it serves.
@@ -803,8 +833,8 @@ struct CamoufoxGateway::Impl {
             saved = firefox_identity::to_json(generated);
             (*saved)["seed"] = fingerprint.seed;
             if (stored) store.save_firefox_identity(account.id, *saved);
-            console::emit_record({{"event", "camoufox_identity"}, {"account_id", account.id}, {"stored", stored},
-                                  {"claims_host_gpu", generated.claims_host_gpu}, {"canvas_covered", generated.canvas_covered}});
+            emit_log({{"event", "camoufox_identity"}, {"account_id", account.id}, {"stored", stored},
+                      {"claims_host_gpu", generated.claims_host_gpu}, {"canvas_covered", generated.canvas_covered}});
         }
         auto identity = std::make_shared<const firefox_identity::Identity>(firefox_identity::from_json(*saved));
         result.identity = identity;
@@ -920,7 +950,7 @@ struct CamoufoxGateway::Impl {
                 if (!dropped.empty()) {
                     json::array names;
                     for (const auto& name : dropped) names.emplace_back(name);
-                    console::emit_record({{"event", "camoufox_properties_dropped"}, {"properties", std::move(names)}});
+                    emit_log({{"event", "camoufox_properties_dropped"}, {"properties", std::move(names)}});
                 }
                 user_agent = string_or(launch_config, "navigator.userAgent");
             } else {
@@ -1366,6 +1396,10 @@ void CamoufoxGateway::reconfigure(const Config& config) {
     impl_->config.continuation_retry_enabled = config.continuation_retry_enabled;
     impl_->config.limits.response_header_seconds = config.limits.response_header_seconds;
     impl_->config.limits.max_continuation_retries = config.limits.max_continuation_retries;
+}
+void CamoufoxGateway::set_log_sink(LogSink sink) {
+    std::lock_guard lock(impl_->log_sink_mutex);
+    impl_->log_sink = std::move(sink);
 }
 json::object CamoufoxGateway::diagnostics() {
     std::unique_lock lock(impl_->mutex, std::try_to_lock);

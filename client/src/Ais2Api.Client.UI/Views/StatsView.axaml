@@ -314,46 +314,58 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:RequestHistoryRowViewModel">
                 <Border Classes="row-divider">
-                  <Button Classes="subtle table-row"
-                          Command="{Binding Owner.InspectRequestCommand}"
-                          CommandParameter="{Binding}"
-                          ToolTip.Tip="{Binding Id}"
-                          AutomationProperties.Name="{Binding Model}">
-                    <StackPanel>
-                      <Grid Classes="cells">
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqTime" />
-                          <ColumnDefinition Width="*" />
-                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqAccount" />
-                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqStatus" />
-                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqDuration" />
-                          <ColumnDefinition Width="Auto" SharedSizeGroup="ReqCost" />
-                          <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Classes="caption secondary tabular" c:Adaptive.ShowWhen="Wide" VerticalAlignment="Center" Text="{Binding TimeText}" />
-                        <StackPanel Grid.Column="1" Classes="cell lead">
-                          <TextBlock Classes="mono truncate" Text="{Binding Model}" />
-                          <TextBlock Classes="caption secondary truncate" Text="{Binding EndpointText}" />
-                        </StackPanel>
-                        <TextBlock Grid.Column="2" Classes="caption secondary truncate cell" c:Adaptive.ShowWhen="Wide" MaxWidth="160" Text="{Binding AccountText}" />
-                        <c:StatusBadge Grid.Column="3"
-                                       Classes="cell"
-                                       HorizontalAlignment="Left"
-                                       Appearance="Subtle"
-                                       Tone="{Binding StatusTone}"
-                                       Icon="{Binding StatusIcon}"
-                                       Text="{Binding StatusText}" />
-                        <TextBlock Grid.Column="4" Classes="caption tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding DurationText}" />
-                        <TextBlock Grid.Column="5" Classes="caption tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding CostText}" />
-                        <c:FluentIcon Grid.Column="6" Classes="cell" Foreground="{DynamicResource Ais.TextSecondaryBrush}" Icon="chevron_right" />
-                      </Grid>
-                      <!-- Outside the grid, so its unwrapped width cannot widen the Auto columns. -->
-                      <TextBlock Classes="caption secondary" c:Adaptive.ShowWhen="Narrow"
-                                 Margin="0,4,0,0"
-                                 TextWrapping="Wrap"
-                                 Text="{Binding CompactDetails}" />
-                    </StackPanel>
-                  </Button>
+                  <Grid ColumnDefinitions="*,Auto">
+                    <Button Classes="subtle table-row"
+                            Command="{Binding Owner.InspectRequestCommand}"
+                            CommandParameter="{Binding}"
+                            ToolTip.Tip="{Binding Id}"
+                            AutomationProperties.Name="{Binding Model}">
+                      <StackPanel>
+                        <Grid Classes="cells">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="ReqTime" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="ReqAccount" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="ReqStatus" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="ReqDuration" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="ReqCost" />
+                            <ColumnDefinition Width="Auto" />
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Classes="caption secondary tabular" c:Adaptive.ShowWhen="Wide" VerticalAlignment="Center" Text="{Binding TimeText}" />
+                          <StackPanel Grid.Column="1" Classes="cell lead">
+                            <TextBlock Classes="mono truncate" Text="{Binding Model}" />
+                            <TextBlock Classes="caption secondary truncate" Text="{Binding EndpointText}" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="2" Classes="caption secondary truncate cell" c:Adaptive.ShowWhen="Wide" MaxWidth="160" Text="{Binding AccountText}" />
+                          <c:StatusBadge Grid.Column="3"
+                                         Classes="cell"
+                                         HorizontalAlignment="Left"
+                                         Appearance="Subtle"
+                                         Tone="{Binding StatusTone}"
+                                         Icon="{Binding StatusIcon}"
+                                         Text="{Binding StatusText}" />
+                          <TextBlock Grid.Column="4" Classes="caption tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding DurationText}" />
+                          <TextBlock Grid.Column="5" Classes="caption tabular cell end" c:Adaptive.ShowWhen="Wide" Text="{Binding CostText}" />
+                          <c:FluentIcon Grid.Column="6" Classes="cell" Foreground="{DynamicResource Ais.TextSecondaryBrush}" Icon="chevron_right" />
+                        </Grid>
+                        <!-- Outside the grid, so its unwrapped width cannot widen the Auto columns. -->
+                        <TextBlock Classes="caption secondary" c:Adaptive.ShowWhen="Narrow"
+                                   Margin="0,4,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="{Binding CompactDetails}" />
+                      </StackPanel>
+                    </Button>
+                    <Button Grid.Column="1"
+                            Classes="subtle icon"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center"
+                            Command="{Binding Owner.ViewRequestLogsCommand}"
+                            CommandParameter="{Binding}"
+                            ToolTip.Tip="{x:Static l:Tr.ViewLogs}"
+                            AutomationProperties.Name="{x:Static l:Tr.ViewLogs}">
+                      <c:FluentIcon Icon="document_text" />
+                    </Button>
+                  </Grid>
                 </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>

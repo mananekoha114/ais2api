@@ -34,6 +34,8 @@ struct Error : std::runtime_error {
     int rpc_code = 0;
     bool explicit_quota_failure = false;
     bool retry_after_from_body = false;
+    std::string phase;
+    std::string network_detail;
     Error(int s, std::string c, std::string message)
         : std::runtime_error(std::move(message)), status(s), code(std::move(c)) {}
 };

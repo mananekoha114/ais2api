@@ -132,8 +132,8 @@ ais2api stop
 | `config.json` | 配置文件（含明文密钥，请妥善保管） |
 | `data/state.sqlite3` | 账号、Cookie、冷却状态等数据库 |
 | `data/usage.sqlite3` | 请求记录、累计用量、价格缓存与已保存的模型清单 |
-| `data/service.log` | `start` 后台运行时的服务日志（JSON 行） |
-| `data/management.log` | 管理日志，超过 8 MiB 时轮转 |
+| `data/service.log` | `start` 后台运行时的进程启动、崩溃与非结构化 stderr 日志（不重复写入 `management.log` 的结构化 JSON 行） |
+| `data/management.log` | 结构化运行与审计日志（JSON 行，含 `level`、生成链路与后端事件），超过 8 MiB 时轮转为 `management.1.log` |
 | `data/logs/browser-*.log` | 浏览器日志，只保留最近 8 份 |
 | `data/runtime/` | 浏览器安装目录、下载缓存和临时资料 |
 

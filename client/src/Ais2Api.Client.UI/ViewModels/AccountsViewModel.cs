@@ -1041,6 +1041,17 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         Context.Notifications.Notify(NotificationSeverity.Info, Tr.AccountIdCopied);
     }
 
+    /// <summary>Jumps to the logs page focused on the given account's <c>account_id</c>.</summary>
+    [RelayCommand]
+    public void ViewAccountLogs(AccountRowViewModel? item)
+    {
+        AccountRowViewModel? target = item ?? SelectedAccount;
+        if (target is not null && !string.IsNullOrEmpty(target.Id))
+        {
+            RequestLogTrace(accountId: target.Id);
+        }
+    }
+
     // ---- Page commands ----
 
     [RelayCommand]

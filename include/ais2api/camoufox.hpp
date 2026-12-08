@@ -86,6 +86,7 @@ class CamoufoxGateway final : public GenerationBackend {
     std::string_view backend_for(const Account &) override { return "camoufox"; }
     std::string benefit_tier(const Account &account) override;
     void reconfigure(const Config &config) override;
+    void set_log_sink(LogSink sink) override;
     // Launches the browser without an identity and checks, on a local page,
     // what generation depends on: the bridge preload, navigator.webdriver,
     // BYOB stream readers and trusted key presses. No Google request.

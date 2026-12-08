@@ -9,7 +9,7 @@ using Ais2Api.Client.Core.Localization;
 
 namespace Ais2Api.Client.UI.Localization;
 
-/// <summary>The logs page: log sources, the live tail, the filter, line details and the export.</summary>
+/// <summary>The logs page: log sources, the live tail, filters, trace focus, line details and export.</summary>
 public static partial class Tr
 {
     public static string LogsTitle => T("日志", "Logs");
@@ -18,22 +18,60 @@ public static partial class Tr
     public static string ClearBuffer => T("清空", "Clear");
     public static string ClearBufferTip => T("清空已收到的行；继续时只接收之后的新行。", "Clear the received lines; resuming only receives newer lines.");
     public static string ExportLogs => T("导出", "Export");
+    public static string ExportRedactedLogs => T("脱敏导出", "Export redacted");
+    public static string ExportRawLogs => T("原始导出", "Export raw");
     public static string ExportLogsTitle => T("导出日志", "Export logs");
+    public static string ExportRedactedLogsTitle => T("导出脱敏日志", "Export redacted logs");
+    public static string ViewLogs => T("查看日志", "View logs");
 
     // Source and filter
     public static string LogSourceHeader => T("日志源", "Log source");
-    public static string LogSourceDescription => T("事件日志是网关的结构化事件，其余是服务写出的原始日志文件。", "The event journal holds the gateway's structured events; the others are raw log files written by the service.");
+    public static string LogSourceDescription => T("事件日志是网关的结构化事件，客户端事件保存在本机，其余是服务写出的原始日志文件。", "The event journal holds the gateway's structured events, client events live on this device, and the others are raw log files written by the service.");
     public static string JournalSourceLabel => T("事件日志", "Event journal");
     public static string JournalSourceDetail => T("结构化事件", "Structured events");
+    public static string ClientEventsSourceLabel => T("客户端事件", "Client events");
+    public static string ClientEventsSourceDetail => T("本机诊断与崩溃", "Local diagnostics & crashes");
+    public static string CrashReportEvent => T("崩溃报告", "Crash report");
     public static string RefreshSources => T("刷新日志源", "Refresh log sources");
     public static string KeywordFilterPlaceholder => T("筛选日志", "Filter logs");
     public static string FollowLatest => T("自动滚动到最新", "Follow new lines");
     public static string Receiving => T("正在接收", "Receiving");
     public static string Paused => T("已暂停", "Paused");
+    public static string LocalSourceState => T("本机日志", "Local log");
     public static string BufferLimitTip => T("最多保留最近 20,000 行。", "Keeps the latest 20,000 lines.");
     public static string NoLogsYet => T("还没有日志。点击“开始”接收网关日志。", "No logs yet. Select Start to receive the gateway's logs.");
+    public static string NoClientEventsYet => T("本机还没有客户端事件或崩溃记录。", "No client events or crash reports recorded on this device yet.");
     public static string WaitingForLines => T("正在等待新的日志…", "Waiting for new lines…");
     public static string NoMatchingLines => T("没有符合筛选条件的行。", "No lines match the filter.");
+    public static string LogTruncatedNotice => T("日志文件已轮转或截断，已自动从最新位置重新连接。", "The log file was rotated or truncated; automatically reconnected from the latest position.");
+
+    // Multi-dimensional filters
+    public static string LogLevelAll => T("全部", "All");
+
+    public static string LogLevelWarnAndError(int count) =>
+        count > 0
+            ? T($"警告+错误 ({GatewayFormatters.FormatNumber(count)})", $"Warn & Error ({GatewayFormatters.FormatNumber(count)})")
+            : T("警告+错误", "Warn & Error");
+
+    public static string LogLevelErrorOnly(int count) =>
+        count > 0
+            ? T($"仅错误 ({GatewayFormatters.FormatNumber(count)})", $"Errors ({GatewayFormatters.FormatNumber(count)})")
+            : T("仅错误", "Errors");
+
+    public static string LogCategoryAll => T("全部分类", "All categories");
+    public static string LogCategoryGeneration => T("生成链路", "Generation");
+    public static string LogCategoryAccounts => T("账号与冷却", "Accounts");
+    public static string LogCategoryBackend => T("后端与浏览器", "Backend");
+    public static string LogCategorySystem => T("HTTP 与系统", "System");
+    public static string HideRoutineHttp => T("隐藏常规 HTTP", "Hide routine HTTP");
+    public static string HideRoutineHttpTip => T("隐藏状态码低于 400 的常规 http_request 事件。", "Hide routine http_request events with status below 400.");
+
+    // Trace focus
+    public static string TraceRequest => T("追踪此请求", "Trace request");
+    public static string FilterAccount => T("仅看此账号", "Filter account");
+    public static string ClearFocus => T("清除聚焦", "Clear focus");
+    public static string TraceFocusRequest(string id) => T($"当前聚焦请求：{id}", $"Focused on request: {id}");
+    public static string TraceFocusAccount(string id) => T($"当前聚焦账号：{id}", $"Focused on account: {id}");
 
     // Line details
     public static string LogDetailsTitle => T("行详情", "Line details");

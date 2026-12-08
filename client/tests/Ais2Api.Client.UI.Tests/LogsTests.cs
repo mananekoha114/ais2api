@@ -12,29 +12,36 @@ using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Acp.Transports;
+using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.UI.Localization;
+using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
 using Xunit;
 
 namespace Ais2Api.Client.UI.Tests;
 
-/// <summary>The logs page: the source picker, resuming after a pause, tones and the line details.</summary>
+/// <summary>
+/// The logs page: source picker (hiding duplicate raw_journal, offline client_events),
+/// tail/tail_bytes startup &amp; cursor resume, stateful UTF-8 chunk decoding, log_truncated recovery,
+/// multi-dimensional filtering, trace focus, redacted export, and cross-page deep links.
+/// </summary>
 public sealed class LogsTests
 {
     [Fact]
-    public async Task Sources_ComeFromTheGateway_WithTheJournalFirst()
+    public async Task Sources_ComeFromTheGateway_WithJournalFirst_HidesRawJournal_AndIncludesClientEvents()
     {
         await using Harness h = await Harness.StartAsync();
         LogsViewModel logs = h.Shell.Logs;
         await logs.RefreshSourcesAsync();
 
-        Assert.Equal(["journal", "service.log", "service.1.log"], logs.Sources.Select(static s => s.Id));
+        Assert.Equal(["journal", "service.log", "service.1.log", "client_events"], logs.Sources.Select(static s => s.Id));
         Assert.Equal(Tr.JournalSourceLabel, logs.Sources[0].Label);
         Assert.Equal(Tr.JournalSourceDetail, logs.Sources[0].Detail);
         Assert.Equal("service.log", logs.Sources[1].Label);
         Assert.Equal(GatewayFormatters.FormatBytes(1_245_184UL), logs.Sources[1].Detail);
+        Assert.Equal(Tr.ClientEventsSourceLabel, logs.Sources[3].Label);
         Assert.Equal(0, logs.SelectedSourceIndex);
 
         logs.SelectedSourceIndex = 2;
@@ -50,13 +57,14 @@ public sealed class LogsTests
         {
             logs.NotifyLanguageChanged();
             Assert.Equal("Event journal", logs.Sources[0].Label);
+            Assert.Equal("Client events", logs.Sources[3].Label);
         }
 
         logs.NotifyLanguageChanged();
     }
 
     [Fact]
-    public async Task PausingAndResuming_ContinuesAfterTheLastCursor()
+    public async Task PausingAndResuming_StartsWithTail500_AndContinuesAfterTheLastCursor()
     {
         await using Harness h = await Harness.StartAsync();
         LogsViewModel logs = h.Shell.Logs;
@@ -76,7 +84,9 @@ public sealed class LogsTests
         Assert.False(logs.IsStreaming);
 
         Assert.Equal(["1", "2", "3", "4", "5"], logs.VisibleLines.Select(static l => l.Cursor));
-        Assert.Equal([("", "0"), ("", "3")], h.TailRequests);
+        Assert.Equal(2, h.TailRequests.Count);
+        Assert.Equal((string.Empty, string.Empty, LogsViewModel.DefaultJournalTail, (int?)null), h.TailRequests[0]);
+        Assert.Equal((string.Empty, "3", (int?)null, (int?)null), h.TailRequests[1]);
 
         // Clearing keeps the cursor: resuming only brings newer lines.
         logs.ClearBuffer();
@@ -87,11 +97,11 @@ public sealed class LogsTests
         await WaitForAsync(() => logs.VisibleLines.Count == 1);
         await logs.StopTailAsync();
         Assert.Equal("6", logs.VisibleLines[0].Cursor);
-        Assert.Equal(("", "5"), h.TailRequests[^1]);
+        Assert.Equal((string.Empty, "5", (int?)null, (int?)null), h.TailRequests[^1]);
     }
 
     [Fact]
-    public async Task ChangingTheSource_StartsOverAndMovesARunningStream()
+    public async Task ChangingTheSource_StartsOverWithTailBytesAndMovesARunningStream()
     {
         await using Harness h = await Harness.StartAsync();
         LogsViewModel logs = h.Shell.Logs;
@@ -105,17 +115,241 @@ public sealed class LogsTests
         logs.SelectedSourceId = "service.log";
         Assert.Null(logs.SelectedLine);
         await WaitForAsync(() => h.TailRequests.Count == 2 && logs.VisibleLines.Count == 2);
-        Assert.Equal(("service.log", "0"), h.TailRequests[^1]);
+        Assert.Equal(("service.log", string.Empty, (int?)null, LogsViewModel.DefaultRawTailBytes), h.TailRequests[^1]);
         Assert.All(logs.VisibleLines, static l => Assert.True(l.IsRaw));
         Assert.Equal("2026-12-01 10:00:00 WARN slow upstream", logs.VisibleLines[1].SummaryText);
         await logs.StopTailAsync();
     }
 
     [Fact]
-    public void Tones_ColorTheStripeAndTheEvent()
+    public void RawBase64Chunks_PreserveMultibyteUtf8AndSplitLinesAcrossChunkBoundaries()
     {
         var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
         var logs = new LogsViewModel(ctx);
+        logs.SelectedSourceId = "service.log";
+
+        // Construct two lines containing multi-byte Chinese characters and a 4-byte emoji.
+        const string line1 = "2026-12-08 INFO 启动完成：中文日志 🚀";
+        const string line2 = "2026-12-08 WARN 上游响应缓慢，正在重试";
+        byte[] full = Encoding.UTF8.GetBytes(line1 + "\r\n" + line2 + "\n");
+
+        // Split right inside a 3-byte UTF-8 character ("中") AND inside the second line before '\n'.
+        int split1 = Encoding.UTF8.GetByteCount("2026-12-08 INFO 启动完成：") + 1;
+        int split2 = Encoding.UTF8.GetByteCount(line1 + "\r\n2026-12-08 WARN 上游");
+
+        logs.IngestStreamChunk(RawPage("service.log", full[..split1], nextCursor: split1.ToString(CultureInfo.InvariantCulture)));
+        Assert.Empty(logs.VisibleLines); // First line is not terminated by '\n' yet.
+
+        logs.IngestStreamChunk(RawPage("service.log", full[split1..split2], nextCursor: split2.ToString(CultureInfo.InvariantCulture)));
+        Assert.Single(logs.VisibleLines);
+        Assert.Equal(line1, logs.VisibleLines[0].SummaryText);
+        Assert.DoesNotContain('\uFFFD', logs.VisibleLines[0].SummaryText);
+
+        logs.IngestStreamChunk(RawPage("service.log", full[split2..], nextCursor: full.Length.ToString(CultureInfo.InvariantCulture)));
+        Assert.Equal(2, logs.VisibleLines.Count);
+        Assert.Equal(line1, logs.VisibleLines[0].SummaryText);
+        Assert.Equal(line2, logs.VisibleLines[1].SummaryText);
+        Assert.DoesNotContain('\uFFFD', logs.VisibleLines[1].SummaryText);
+    }
+
+    [Fact]
+    public async Task LogTruncatedError_AutoResetsCursorClearsBufferShowsNoticeAndRestartsTail()
+    {
+        await using Harness h = await Harness.StartAsync();
+        LogsViewModel logs = h.Shell.Logs;
+        await logs.RefreshSourcesAsync();
+        logs.SelectedSourceId = "service.log";
+        h.TruncateOnNextTail = true;
+
+        await logs.StartTailAsync();
+        await WaitForAsync(() => h.TailRequests.Count >= 2 && logs.VisibleLines.Count == 2);
+
+        Assert.True(logs.IsStreaming);
+        Assert.Equal(string.Empty, logs.ErrorMessage);
+        Assert.Equal(Tr.LogTruncatedNotice, logs.NoticeMessage);
+        Assert.True(logs.HasNotice);
+        Assert.Equal(("service.log", string.Empty, (int?)null, LogsViewModel.DefaultRawTailBytes), h.TailRequests[^1]);
+        await logs.StopTailAsync();
+    }
+
+    [Fact]
+    public async Task ClientEventsSource_WorksOfflineWithEventsAndCrashReports()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ais2api-client-events-{Guid.NewGuid():N}");
+        try
+        {
+            var eventLog = new ClientEventLog(tempDir, "0.3.0");
+            eventLog.Record(ClientEventLevel.Info, "gateway", "gateway_started", ("pid", 1234));
+            eventLog.Record(ClientEventLevel.Warning, "connection", "reconnect_scheduled", ("attempt", 2));
+            eventLog.WriteCrashReport(new InvalidOperationException("boom in ui"), "AppDomain", terminating: false);
+
+            var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+                static (_, _) => throw new NotSupportedException(),
+                diagnostics: eventLog);
+            var logs = new LogsViewModel(ctx);
+
+            // Disconnected activation & source refresh must succeed and expose client_events.
+            await logs.ActivateAsync();
+            Assert.Equal(string.Empty, logs.ErrorMessage);
+            Assert.Contains(logs.Sources, static s => s.Id == LogsViewModel.ClientEventsSourceId);
+
+            logs.SelectedSourceId = LogsViewModel.ClientEventsSourceId;
+            Assert.True(logs.IsLocalSource);
+            Assert.False(logs.CanToggleTail);
+            Assert.Equal(string.Empty, logs.ErrorMessage);
+
+            // 3 JSONL events (started, reconnect, unhandled_exception) + 1 crash report summary.
+            Assert.Equal(4, logs.VisibleLines.Count);
+            Assert.Contains(logs.VisibleLines, static l => l.EventText == "gateway/gateway_started" && l.SummaryText.Contains("pid=1234"));
+            Assert.Contains(logs.VisibleLines, static l => l.EventText == "connection/reconnect_scheduled" && l.Tone == SemanticTone.Caution);
+            Assert.Contains(logs.VisibleLines, static l => l.EventText == Tr.CrashReportEvent && l.Tone == SemanticTone.Critical);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MultiDimensionalFilters_AndTraceFocus_WorkAcrossRingBufferAndHistory()
+    {
+        await using Harness h = await Harness.StartAsync();
+        LogsViewModel logs = h.Shell.Logs;
+
+        // Seed history that lives outside the live ring buffer (will be fetched by ReadLogsAsync).
+        h.AddHistoryRecord(10, """{"timestamp":1764583100,"level":"info","event":"generation_attempt","request_id":"req-trace-1","account_id":"acc_11112222","model":"gemini-3.1-flash-lite","backend":"spidermonkey","attempt":1}""");
+        h.AddHistoryRecord(11, """{"timestamp":1764583105,"level":"warn","event":"generation_attempt_failed","request_id":"req-trace-1","account_id":"acc_11112222","model":"gemini-3.1-flash-lite","backend":"spidermonkey","code":"permission_denied","status":403,"rpc_code":7,"action":"switch_account"}""");
+        h.AddHistoryRecord(12, """{"timestamp":1764583110,"level":"info","event":"http_request","request_id":"req-trace-1","method":"POST","route":"/v1/chat/completions","status":200,"elapsed_ms":1200}""");
+
+        // Ingest live lines into the ring buffer.
+        logs.IngestStreamChunk(JournalPage(
+            (20, """{"timestamp":1764583200,"level":"info","event":"http_request","method":"GET","route":"/v1/models","status":200,"elapsed_ms":4}"""),
+            (21, """{"timestamp":1764583201,"level":"warn","event":"account_failure","account_id":"acc_11112222","model":"gemini-3.1-pro","status":429,"cooldown_seconds":60}"""),
+            (22, """{"timestamp":1764583202,"level":"error","event":"browser_failure","request_id":"req-trace-1","account_id":"acc_33334444","backend":"camoufox","code":"waa_timeout"}"""),
+            (23, """{"timestamp":1764583203,"level":"info","event":"generation","request_id":"req-other-2","account_id":"acc_33334444","model":"gemini-3.1-flash-lite","backend":"spidermonkey","elapsed_ms":800}"""),
+            (24, """{"timestamp":1764583204,"level":"info","event":"http_request","category":"admin","method":"PATCH","route":"/api/admin/v1/config","status":200,"elapsed_ms":12}""")));
+
+        // HideRoutineHttp defaults to true: GET /v1/models 200 (cursor 20) is hidden,
+        // while admin write audit PATCH /api/admin/v1/config 200 (cursor 24) stays visible.
+        Assert.True(logs.HideRoutineHttp);
+        Assert.Equal(["21", "22", "23", "24"], logs.VisibleLines.Select(static l => l.Cursor));
+        Assert.Equal(1, logs.WarnCount);
+        Assert.Equal(1, logs.ErrorCount);
+        Assert.Equal(2, logs.WarnAndErrorCount);
+
+        logs.HideRoutineHttp = false;
+        Assert.Equal(5, logs.VisibleLines.Count);
+        logs.HideRoutineHttp = true;
+
+        // Level filtering.
+        logs.SelectedLevelFilter = LogLevelFilter.WarnAndError;
+        Assert.Equal(["21", "22"], logs.VisibleLines.Select(static l => l.Cursor));
+        logs.SelectedLevelFilter = LogLevelFilter.ErrorOnly;
+        Assert.Equal(["22"], logs.VisibleLines.Select(static l => l.Cursor));
+        logs.SelectedLevelFilter = LogLevelFilter.All;
+
+        // Category filtering.
+        logs.SelectedCategory = LogEventCategory.Accounts;
+        Assert.Equal(["21"], logs.VisibleLines.Select(static l => l.Cursor));
+        logs.SelectedCategory = LogEventCategory.Backend;
+        Assert.Equal(["22"], logs.VisibleLines.Select(static l => l.Cursor));
+        logs.SelectedCategory = LogEventCategory.Generation;
+        Assert.Equal(["23"], logs.VisibleLines.Select(static l => l.Cursor));
+        logs.SelectedCategory = LogEventCategory.System;
+        Assert.Equal(["24"], logs.VisibleLines.Select(static l => l.Cursor));
+        logs.SelectedCategory = LogEventCategory.All;
+
+        // One-click Trace Focus from selected line fetches matching history via ReadLogsAsync using tail=500.
+        logs.SelectedLine = logs.VisibleLines.Single(static l => l.Cursor == "22");
+        Assert.True(logs.CanFocusSelectedRequest);
+        Assert.True(logs.CanFocusSelectedAccount);
+
+        await logs.FocusSelectedRequestAsync();
+        Assert.True(logs.HasActiveFocus);
+        Assert.Equal("req-trace-1", logs.FocusedRequestId);
+        Assert.Equal(Tr.TraceFocusRequest("req-trace-1"), logs.ActiveFocusText);
+        // Includes historical 10, 11, 12 (even http_request 200 during request trace) + live 22.
+        Assert.Equal(["10", "11", "12", "22"], logs.VisibleLines.Select(static l => l.Cursor));
+        Assert.Contains(h.ReadRequests, static r =>
+            r.RequestId == "req-trace-1" &&
+            r.Tail == LogsViewModel.TraceQueryLimit &&
+            r.Cursor is null &&
+            r.Limit is null);
+
+        // Clear focus restores full buffered view.
+        logs.ClearFocus();
+        Assert.False(logs.HasActiveFocus);
+        Assert.True(logs.VisibleLines.Count >= 5);
+    }
+
+    [Fact]
+    public async Task RedactedExport_AnonymizesIdsAndScrubsSecrets_AlongsideRawExport()
+    {
+        var (ctx, _, files, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        var logs = new LogsViewModel(ctx);
+        logs.IngestStreamChunk(JournalPage(
+            (1, """{"timestamp":1764583200,"level":"warn","event":"account_failure","request_id":"req-secret-1","account_id":"acc_aabbccdd","email":"user@example.com","error":"SAPISID=topsecret"}""")));
+
+        await logs.ExportRedactedLogsAsync();
+        Assert.NotNull(files.LastSavedBytes);
+        string redacted = Encoding.UTF8.GetString(files.LastSavedBytes);
+        Assert.Contains("\"request_id\":\"r1\"", redacted);
+        Assert.Contains("\"account_id\":\"account-1\"", redacted);
+        Assert.DoesNotContain("acc_aabbccdd", redacted);
+        Assert.DoesNotContain("req-secret-1", redacted);
+        Assert.DoesNotContain("user@example.com", redacted);
+        Assert.DoesNotContain("topsecret", redacted);
+
+        await logs.ExportLogsAsync();
+        string raw = Encoding.UTF8.GetString(files.LastSavedBytes!);
+        Assert.Contains("acc_aabbccdd", raw);
+        Assert.Contains("req-secret-1", raw);
+    }
+
+    [Fact]
+    public async Task DeepLinks_FromUsageAndAccounts_NavigateToLogsAndFocusTrace()
+    {
+        await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => gateway.ClientTransport);
+        await using var shell = new MainShellViewModel(ctx);
+        await shell.WorkspaceConnect.AttachLocalIpcAsync();
+
+        // Usage request history -> View logs focuses request_id.
+        await shell.NavigateToAsync(NavigationModule.Stats);
+        await WaitForAsync(() => shell.Stats.Requests.Count > 0);
+        RequestHistoryRowViewModel targetReq = shell.Stats.Requests.First(static r => r.Id == "req-demo-7f36");
+        shell.Stats.ViewRequestLogsCommand.Execute(targetReq);
+
+        await WaitForAsync(() =>
+            ReferenceEquals(shell.CurrentPage, shell.Logs) &&
+            shell.Logs.FocusedRequestId == "req-demo-7f36" &&
+            shell.Logs.VisibleLines.Count >= 3);
+        await shell.Logs.StopTailAsync();
+        Assert.All(shell.Logs.VisibleLines.ToArray(), static l => Assert.Equal("req-demo-7f36", l.RequestId));
+
+        // Accounts -> View logs focuses account_id.
+        await shell.NavigateToAsync(NavigationModule.Accounts);
+        await WaitForAsync(() => shell.Accounts.Accounts.Count > 0);
+        AccountRowViewModel targetAccount = shell.Accounts.Accounts.First(static a => a.Id == "demo-04");
+        shell.Accounts.ViewAccountLogsCommand.Execute(targetAccount);
+
+        await WaitForAsync(() =>
+            ReferenceEquals(shell.CurrentPage, shell.Logs) &&
+            shell.Logs.FocusedAccountId == "demo-04" &&
+            shell.Logs.VisibleLines.Count >= 3);
+        await shell.Logs.StopTailAsync();
+        Assert.All(shell.Logs.VisibleLines.ToArray(), static l => Assert.Equal("demo-04", l.AccountId));
+        Assert.Empty(gateway.UnhandledMethods);
+    }
+
+    [Fact]
+    public void Tones_ColorTheStripeAndTheEvent()
+    {
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        var logs = new LogsViewModel(ctx) { HideRoutineHttp = false };
         logs.IngestStreamChunk(JournalPage(
             (1, """{"timestamp":1764583200,"event":"account_failure","account":"demo-03","status":429}"""),
             (2, """{"timestamp":1764583201,"event":"browser_failure","account":"demo-04","error":"page crashed"}"""),
@@ -196,6 +430,17 @@ public sealed class LogsTests
             },
             AcpJsonContext.Default.LogPageDto);
 
+    private static byte[] RawPage(string source, byte[] payload, string nextCursor) =>
+        JsonSerializer.SerializeToUtf8Bytes(
+            new RawLogPageDto
+            {
+                Source = source,
+                NextCursor = nextCursor,
+                Encoding = "base64",
+                Data = Convert.ToBase64String(payload),
+            },
+            AcpJsonContext.Default.RawLogPageDto);
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -206,25 +451,37 @@ public sealed class LogsTests
     }
 
     /// <summary>
-    /// A gateway whose <c>logs.tail</c> sends, like the real one, the journal entries after the requested
-    /// cursor as one page and keeps the stream open; raw sources send two lines.
+    /// A gateway whose <c>logs.tail</c> and <c>logs.read</c> simulate the frozen P2 ACP contract:
+    /// <c>tail</c>, <c>tail_bytes</c>, <c>request_id</c>/<c>account_id</c> filtering, and optional
+    /// <c>log_truncated</c> injection.
     /// </summary>
     private sealed class Harness : IAsyncDisposable
     {
-        private readonly ConcurrentQueue<(string Source, string Cursor)> _tailRequests = new();
+        private readonly ConcurrentQueue<(string Source, string Cursor, int? Tail, int? TailBytes)> _tailRequests = new();
+        private readonly ConcurrentQueue<LogsReadRequest> _readRequests = new();
         private readonly List<string> _journal = [];
+        private readonly List<(int Cursor, string Json)> _history = [];
         private MockAcpServer? _server;
 
         public MainShellViewModel Shell { get; private set; } = null!;
+        public bool TruncateOnNextTail { get; set; }
 
-        /// <summary>The source and cursor of every <c>logs.tail</c> call, oldest first.</summary>
-        public List<(string Source, string Cursor)> TailRequests => [.. _tailRequests];
+        public List<(string Source, string Cursor, int? Tail, int? TailBytes)> TailRequests => [.. _tailRequests];
+        public List<LogsReadRequest> ReadRequests => [.. _readRequests];
 
         public void AppendJournal(params string[] events)
         {
             lock (_journal)
             {
                 _journal.AddRange(events);
+            }
+        }
+
+        public void AddHistoryRecord(int cursor, string json)
+        {
+            lock (_history)
+            {
+                _history.Add((cursor, json));
             }
         }
 
@@ -250,10 +507,60 @@ public sealed class LogsTests
                     Sources =
                     [
                         new LogSourceDto { Id = "journal" },
-                        new LogSourceDto { Id = "service.log", Bytes = 1_245_184 },
-                        new LogSourceDto { Id = "service.1.log", Bytes = 5_242_880 },
+                        new LogSourceDto { Id = "management", Bytes = 4096, Kind = "raw_journal" },
+                        new LogSourceDto { Id = "service.log", Bytes = 1_245_184, Kind = "service" },
+                        new LogSourceDto { Id = "service.1.log", Bytes = 5_242_880, Kind = "service" },
                     ],
                 }, AcpJsonContext.Default.LogSourcesResponse);
+            }
+
+            if (method == AcpMethods.LogsRead)
+            {
+                LogsReadRequest req = p is { ValueKind: JsonValueKind.Object }
+                    ? p.Value.Deserialize(AcpJsonContext.Default.LogsReadRequest) ?? new LogsReadRequest()
+                    : new LogsReadRequest();
+                _readRequests.Enqueue(req);
+
+                List<(int Cursor, string Json)> snapshot;
+                lock (_history)
+                {
+                    snapshot = [.. _history];
+                }
+
+                List<JournalEntryDto> entries = [];
+                foreach ((int cursor, string json) in snapshot)
+                {
+                    Dictionary<string, JsonElement> rec = JsonSerializer.Deserialize(json, AcpJsonContext.Default.DictionaryStringJsonElement)!;
+                    if (!string.IsNullOrEmpty(req.RequestId) &&
+                        (!rec.TryGetValue("request_id", out JsonElement rEl) || rEl.GetString() != req.RequestId))
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(req.AccountId) &&
+                        (!rec.TryGetValue("account_id", out JsonElement aEl) || aEl.GetString() != req.AccountId))
+                    {
+                        continue;
+                    }
+
+                    entries.Add(new JournalEntryDto
+                    {
+                        Cursor = cursor.ToString(CultureInfo.InvariantCulture),
+                        Record = rec,
+                    });
+                }
+
+                if (req.Tail is > 0 && string.IsNullOrEmpty(req.Cursor) && entries.Count > req.Tail.Value)
+                {
+                    entries = entries.GetRange(entries.Count - req.Tail.Value, req.Tail.Value);
+                }
+
+                return MockAcpServer.Ok(new LogPageDto
+                {
+                    Entries = entries,
+                    NextCursor = entries.Count > 0 ? entries[^1].Cursor : "0",
+                    OldestCursor = entries.Count > 0 ? entries[0].Cursor : null,
+                }, AcpJsonContext.Default.LogPageDto);
             }
 
             if (method != AcpMethods.LogsTail)
@@ -261,13 +568,31 @@ public sealed class LogsTests
                 return MockAcpServer.OkJson("{}");
             }
 
-            string source = Read(p, "source");
-            string cursor = Read(p, "cursor");
-            _tailRequests.Enqueue((source, cursor));
+            string source = ReadString(p, "source");
+            string cursorStr = ReadString(p, "cursor");
+            int? tail = ReadInt(p, "tail");
+            int? tailBytes = ReadInt(p, "tail_bytes");
+            _tailRequests.Enqueue((source, cursorStr, tail, tailBytes));
+
+            if (TruncateOnNextTail)
+            {
+                TruncateOnNextTail = false;
+                return new AcpRpcResponseEnvelope
+                {
+                    Ok = false,
+                    Error = new AcpErrorPayload
+                    {
+                        Status = 409,
+                        Code = "log_truncated",
+                        Message = "log file was rotated",
+                    },
+                };
+            }
+
             byte[] chunk;
             if (source.Length == 0)
             {
-                int from = int.Parse(cursor, CultureInfo.InvariantCulture);
+                int from = int.TryParse(cursorStr, CultureInfo.InvariantCulture, out int c) ? c : 0;
                 List<string> events;
                 lock (_journal)
                 {
@@ -277,9 +602,14 @@ public sealed class LogsTests
                 (int Cursor, string Record)[] records = [.. events
                     .Select(static (ev, index) => (Cursor: index + 1, Record: $$"""{"timestamp":1764583200,"event":"{{ev}}"}"""))
                     .Where(r => r.Cursor > from)];
+                if (tail is > 0 && string.IsNullOrEmpty(cursorStr) && records.Length > tail.Value)
+                {
+                    records = records[^tail.Value..];
+                }
+
                 if (records.Length == 0)
                 {
-                    return null; // Nothing new yet; the real gateway also stays quiet.
+                    return null;
                 }
 
                 chunk = JournalPage(records);
@@ -289,20 +619,25 @@ public sealed class LogsTests
                 chunk = JsonSerializer.SerializeToUtf8Bytes(new RawLogPageDto
                 {
                     Source = source,
-                    Cursor = cursor,
+                    Cursor = cursorStr,
                     NextCursor = "64",
                     Data = Convert.ToBase64String("2026-12-01 09:59:58 INFO started\n2026-12-01 10:00:00 WARN slow upstream\n"u8.ToArray()),
                 }, AcpJsonContext.Default.RawLogPageDto);
             }
 
             await t.WriteFrameAsync(new AcpFrame(AcpFrameType.StreamChunk, sid, chunk));
-            return null; // The stream stays open until the client cancels it.
+            return null;
         }
 
-        private static string Read(JsonElement? p, string name) =>
+        private static string ReadString(JsonElement? p, string name) =>
             p is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.String
                 ? v.GetString() ?? string.Empty
                 : string.Empty;
+
+        private static int? ReadInt(JsonElement? p, string name) =>
+            p is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int val)
+                ? val
+                : null;
 
         public async ValueTask DisposeAsync()
         {

@@ -20,6 +20,15 @@ public enum SemanticTone
     Neutral,
 }
 
+public enum LogEventCategory
+{
+    All,
+    Generation,
+    Accounts,
+    Backend,
+    System,
+}
+
 public enum UsageRange
 {
     All,
@@ -308,24 +317,69 @@ public static class GatewayFormatters
         ["stopped"] = new("服务已停止", "Service stopped"),
         ["http_request"] = new("HTTP 请求", "HTTP request"),
         ["config_saved"] = new("配置已保存", "Configuration saved"),
+        ["admin_password_changed"] = new("管理密码已修改", "Admin password changed"),
         ["maintenance_started"] = new("维护任务开始", "Maintenance task started"),
         ["maintenance_done"] = new("维护任务完成", "Maintenance task finished"),
         ["maintenance_failed"] = new("维护任务失败", "Maintenance task failed"),
+        ["model_discovery_scheduled"] = new("已调度模型列表刷新", "Model discovery scheduled"),
+        ["model_discovery_not_scheduled"] = new("未调度模型列表刷新", "Model discovery not scheduled"),
+        ["request_history_error"] = new("请求历史记录异常", "Request history error"),
+        ["journal_rotated"] = new("事件日志已轮转", "Event journal rotated"),
         ["generation"] = new("生成完成", "Generation finished"),
         ["generation_attempt"] = new("生成尝试", "Generation attempt"),
+        ["generation_attempt_failed"] = new("生成尝试失败", "Generation attempt failed"),
+        ["generation_stream_terminal"] = new("流式生成终态", "Stream generation terminal"),
+        ["generation_continuation"] = new("自动续接生成", "Generation continuation"),
+        ["generation_continuation_retry"] = new("续接重试", "Continuation retry"),
         ["generation_parameters_ignored"] = new("已忽略不支持的参数", "Unsupported parameters ignored"),
+        ["output_budget_exceeded"] = new("超出输出预算", "Output budget exceeded"),
+        ["upstream_fields_ignored"] = new("已忽略上游不支持的字段", "Unsupported upstream fields ignored"),
+        ["anthropic_parts_dropped"] = new("已丢弃不兼容的 Anthropic 内容段", "Incompatible Anthropic parts dropped"),
         ["account_failure"] = new("账号失败并冷却", "Account failed and is cooling down"),
         ["upstream_congestion"] = new("上游模型拥塞，已免除误冷却", "Upstream model congestion; skipped cooldown"),
         ["upstream_retry"] = new("上游退避重试", "Upstream backoff retry"),
         ["cooldown_probe"] = new("冷却探针放行", "Cooldown probe admitted"),
+        ["tier_skip"] = new("跳过不匹配的账号层级", "Skipped mismatched account tier"),
         ["session_recovery"] = new("会话就地恢复后重试", "Session recovered in place, retrying"),
         ["browser_failure"] = new("浏览器适配失败", "Browser adapter failed"),
+        ["browser_recycled"] = new("浏览器已回收", "Browser recycled"),
+        ["browser_idle_released"] = new("空闲浏览器已释放", "Idle browser released"),
+        ["template_refresh"] = new("模板刷新", "Template refreshed"),
+        ["backend_switch"] = new("自动切换后端", "Backend switched automatically"),
+        ["backend_deprecated"] = new("仍在使用已弃用的浏览器后端", "A deprecated browser backend is still in use"),
+        ["backend_migrated"] = new("后端配置已迁移", "Backend configuration migrated"),
+        ["spidermonkey_vm"] = new("SpiderMonkey 虚拟机", "SpiderMonkey VM"),
+        ["spidermonkey_vm_refresh_timeout"] = new("SpiderMonkey 虚拟机刷新超时", "SpiderMonkey VM refresh timed out"),
+        ["spidermonkey_redirect"] = new("SpiderMonkey 页面重定向", "SpiderMonkey redirect"),
+        ["spidermonkey_interpreter"] = new("SpiderMonkey 解释器", "SpiderMonkey interpreter"),
+        ["spidermonkey_identity"] = new("SpiderMonkey 浏览器身份", "SpiderMonkey identity"),
+        ["camoufox_identity"] = new("Camoufox 浏览器身份", "Camoufox identity"),
+        ["camoufox_properties_dropped"] = new("Camoufox 属性已过滤", "Camoufox properties dropped"),
         ["cookie_import"] = new("Cookie 导入", "Cookie import"),
         ["cookie_import_failed"] = new("Cookie 导入失败", "Cookie import failed"),
         ["setup_stage"] = new("安装阶段", "Setup stage"),
         ["setup_download"] = new("安装下载", "Setup download"),
         ["runtime_leftovers_removed"] = new("已清理残留的临时目录", "Leftover temporary directories removed"),
-        ["backend_deprecated"] = new("仍在使用已弃用的浏览器后端", "A deprecated browser backend is still in use"),
+    };
+
+    private static readonly Dictionary<string, LocalizedText> DecisionActions = new(StringComparer.Ordinal)
+    {
+        ["retry"] = new("重试", "retry"),
+        ["retry_same"] = new("同账号重试", "retry same account"),
+        ["switch_account"] = new("切换账号", "switch account"),
+        ["cool_and_switch"] = new("冷却并切换账号", "cool down and switch account"),
+        ["cooldown"] = new("冷却账号", "cooldown account"),
+        ["abort"] = new("中止", "abort"),
+        ["fail"] = new("返回失败", "fail"),
+        ["cancelled"] = new("已取消", "cancelled"),
+        ["session_rebuild"] = new("重建会话", "rebuild session"),
+        ["rebuild_session"] = new("重建会话", "rebuild session"),
+        ["refresh_template"] = new("刷新模板", "refresh template"),
+        ["browser_restart"] = new("重启浏览器", "restart browser"),
+        ["restart_browser"] = new("重启浏览器", "restart browser"),
+        ["backend_switch"] = new("切换后端", "switch backend"),
+        ["tier_skip"] = new("跳过不匹配层级", "skip mismatched tier"),
+        ["backoff"] = new("退避重试", "backoff retry"),
     };
 
     private static readonly Dictionary<string, (LocalizedText Label, LocalizedText Hint)> BackendEvents = new(StringComparer.Ordinal)
@@ -1373,14 +1427,183 @@ public static class GatewayFormatters
     public static string? EventLabel(string? eventName) =>
         !string.IsNullOrEmpty(eventName) && EventLabels.TryGetValue(eventName, out LocalizedText label) ? label.Value : null;
 
+    /// <summary>
+    /// Dynamic display label for a structured journal record: failed or cancelled <c>generation</c>
+    /// records show failure/cancellation instead of "Generation finished".
+    /// </summary>
+    public static string EventDisplayLabel(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        string ev = ReadString(record, "event");
+        if (string.Equals(ev, "generation", StringComparison.Ordinal))
+        {
+            string err = ReadString(record, "error");
+            if (string.Equals(err, "cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                return Locale.T("生成已取消", "Generation cancelled");
+            }
+
+            if (!string.IsNullOrEmpty(err))
+            {
+                return Locale.T("生成失败", "Generation failed");
+            }
+        }
+
+        return EventLabel(ev) ?? ev;
+    }
+
+    /// <summary>
+    /// Normalized severity level (<c>debug</c>, <c>info</c>, <c>warn</c>, or <c>error</c>) preferring
+    /// explicit <c>record["level"]</c> and falling back to <see cref="JournalTone"/> for legacy records.
+    /// </summary>
+    public static string JournalLevel(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        string explicitLevel = ReadString(record, "level");
+        if (!string.IsNullOrEmpty(explicitLevel))
+        {
+            if (explicitLevel.Equals("error", StringComparison.OrdinalIgnoreCase))
+            {
+                return "error";
+            }
+
+            if (explicitLevel.Equals("warn", StringComparison.OrdinalIgnoreCase) ||
+                explicitLevel.Equals("warning", StringComparison.OrdinalIgnoreCase))
+            {
+                return "warn";
+            }
+
+            if (explicitLevel.Equals("debug", StringComparison.OrdinalIgnoreCase))
+            {
+                return "debug";
+            }
+
+            if (explicitLevel.Equals("info", StringComparison.OrdinalIgnoreCase))
+            {
+                return "info";
+            }
+        }
+
+        return JournalTone(record) switch
+        {
+            SemanticTone.Critical => "error",
+            SemanticTone.Caution => "warn",
+            _ => "info",
+        };
+    }
+
+    public static LogEventCategory JournalCategory(string? eventName)
+    {
+        if (string.IsNullOrEmpty(eventName))
+        {
+            return LogEventCategory.System;
+        }
+
+        return eventName switch
+        {
+            "generation" or "generation_attempt" or "generation_attempt_failed"
+                or "generation_stream_terminal" or "generation_continuation"
+                or "generation_continuation_retry" or "generation_parameters_ignored"
+                or "output_budget_exceeded" or "upstream_fields_ignored"
+                or "anthropic_parts_dropped" or "upstream_retry" => LogEventCategory.Generation,
+            "account_failure" or "upstream_congestion" or "cooldown_probe"
+                or "tier_skip" or "cookie_import" or "cookie_import_failed" => LogEventCategory.Accounts,
+            "browser_failure" or "browser_recycled" or "browser_idle_released"
+                or "session_recovery" or "template_refresh" or "backend_switch"
+                or "backend_deprecated" or "backend_migrated" or "setup_stage"
+                or "setup_download" or "runtime_leftovers_removed" => LogEventCategory.Backend,
+            _ when eventName.StartsWith("spidermonkey_", StringComparison.Ordinal)
+                || eventName.StartsWith("camoufox_", StringComparison.Ordinal) => LogEventCategory.Backend,
+            _ => LogEventCategory.System,
+        };
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> for routine <c>http_request</c> records (&lt;400, no error) that
+    /// should be hidden when the "Hide routine HTTP" filter is active. Management write audits
+    /// (<c>POST</c>/<c>PUT</c>/<c>PATCH</c>/<c>DELETE</c> outside <c>api</c>/<c>/v1*</c>) stay visible.
+    /// </summary>
+    public static bool IsRoutineHttpRequest(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        if (!string.Equals(ReadString(record, "event"), "http_request", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(ReadString(record, "error")))
+        {
+            return false;
+        }
+
+        long? status = ReadInt64(record, "status");
+        if (status is not (>= 100 and < 400) || JournalTone(record) != SemanticTone.Neutral)
+        {
+            return false;
+        }
+
+        string method = ReadString(record, "method");
+        bool isWriteVerb =
+            method.Equals("POST", StringComparison.OrdinalIgnoreCase) ||
+            method.Equals("PUT", StringComparison.OrdinalIgnoreCase) ||
+            method.Equals("PATCH", StringComparison.OrdinalIgnoreCase) ||
+            method.Equals("DELETE", StringComparison.OrdinalIgnoreCase);
+
+        if (!isWriteVerb)
+        {
+            return true;
+        }
+
+        string category = ReadString(record, "category");
+        string route = ReadString(record, "route");
+        if (string.IsNullOrEmpty(route))
+        {
+            route = ReadString(record, "path");
+        }
+
+        bool isDataPlaneApi =
+            category.Equals("api", StringComparison.OrdinalIgnoreCase) ||
+            route.StartsWith("/v1", StringComparison.OrdinalIgnoreCase);
+
+        return isDataPlaneApi;
+    }
+
     public static SemanticTone JournalTone(IReadOnlyDictionary<string, JsonElement> record)
     {
-        string ev = record.TryGetValue("event", out JsonElement evEl) && evEl.ValueKind == JsonValueKind.String
-            ? evEl.GetString() ?? string.Empty
-            : string.Empty;
-        long status = record.TryGetValue("status", out JsonElement stEl) && stEl.ValueKind == JsonValueKind.Number && stEl.TryGetInt64(out long s)
-            ? s
-            : 0;
+        string explicitLevel = ReadString(record, "level");
+        if (!string.IsNullOrEmpty(explicitLevel))
+        {
+            if (explicitLevel.Equals("error", StringComparison.OrdinalIgnoreCase))
+            {
+                return SemanticTone.Critical;
+            }
+
+            if (explicitLevel.Equals("warn", StringComparison.OrdinalIgnoreCase) ||
+                explicitLevel.Equals("warning", StringComparison.OrdinalIgnoreCase))
+            {
+                return SemanticTone.Caution;
+            }
+
+            if (explicitLevel.Equals("info", StringComparison.OrdinalIgnoreCase) ||
+                explicitLevel.Equals("debug", StringComparison.OrdinalIgnoreCase))
+            {
+                return SemanticTone.Neutral;
+            }
+        }
+
+        string ev = ReadString(record, "event");
+        long status = ReadInt64(record, "status") ?? ReadInt64(record, "http_status") ?? 0;
+
+        if (string.Equals(ev, "generation", StringComparison.Ordinal))
+        {
+            string err = ReadString(record, "error");
+            if (string.Equals(err, "cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                return SemanticTone.Caution;
+            }
+
+            if (!string.IsNullOrEmpty(err))
+            {
+                return SemanticTone.Critical;
+            }
+        }
 
         if (string.Equals(ev, "account_failure", StringComparison.Ordinal))
         {
@@ -1400,7 +1623,11 @@ public static class GatewayFormatters
             ev.Contains("congestion", StringComparison.Ordinal) ||
             ev.Contains("retry", StringComparison.Ordinal) ||
             ev.Contains("expired", StringComparison.Ordinal) ||
-            ev.Contains("recovery", StringComparison.Ordinal))
+            ev.Contains("recovery", StringComparison.Ordinal) ||
+            ev.Contains("dropped", StringComparison.Ordinal) ||
+            ev.Contains("timeout", StringComparison.Ordinal) ||
+            ev.Contains("exceeded", StringComparison.Ordinal) ||
+            ev.Contains("switch", StringComparison.Ordinal))
         {
             return SemanticTone.Caution;
         }
@@ -1410,10 +1637,680 @@ public static class GatewayFormatters
 
     public static string SummarizeJournal(IReadOnlyDictionary<string, JsonElement> record)
     {
+        string ev = ReadString(record, "event");
+        string? structured = ev switch
+        {
+            "generation" => SummarizeGeneration(record),
+            "generation_attempt" => SummarizeGenerationAttempt(record),
+            "generation_attempt_failed" => SummarizeGenerationAttemptFailed(record),
+            "generation_stream_terminal" => SummarizeStreamTerminal(record),
+            "generation_continuation" or "generation_continuation_retry" => SummarizeContinuation(record),
+            "http_request" => SummarizeHttpRequest(record),
+            "account_failure" => SummarizeAccountFailure(record),
+            "upstream_congestion" => SummarizeUpstreamCongestion(record),
+            "upstream_retry" => SummarizeUpstreamRetry(record),
+            "cooldown_probe" => SummarizeCooldownProbe(record),
+            "browser_failure" => SummarizeBrowserFailure(record),
+            "session_recovery" => SummarizeSessionRecovery(record),
+            "backend_switch" or "backend_migrated" => SummarizeBackendTransition(record),
+            "tier_skip" => SummarizeTierSkip(record),
+            "output_budget_exceeded" => SummarizeOutputBudget(record),
+            "cookie_import" or "cookie_import_failed" => SummarizeCookieImport(record),
+            "listening" => SummarizeListening(record),
+            "journal_rotated" => SummarizeJournalRotated(record),
+            _ => null,
+        };
+
+        if (!string.IsNullOrEmpty(structured))
+        {
+            return structured;
+        }
+
+        return SummarizeJournalFallback(record);
+    }
+
+    private static string? SummarizeGeneration(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(8);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        string backend = FormatShortBackend(ReadString(record, "backend"));
+        if (!string.IsNullOrEmpty(backend))
+        {
+            parts.Add(backend);
+        }
+
+        string err = ReadString(record, "error");
+        long? elapsedMs = ReadInt64(record, "elapsed_ms") ?? ReadInt64(record, "duration_ms");
+        if (!elapsedMs.HasValue)
+        {
+            long? genMs = ReadInt64(record, "generation_ms");
+            if (genMs.HasValue)
+            {
+                elapsedMs = genMs.Value + (ReadInt64(record, "normalize_ms") ?? 0);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(err))
+        {
+            parts.Add(FormatErrorToken(err));
+            AppendUpstreamCodes(parts, record);
+            AppendPhaseAndNetwork(parts, record);
+            if (elapsedMs is > 0)
+            {
+                parts.Add(FormatShortLatency(elapsedMs.Value));
+            }
+        }
+        else
+        {
+            long? ttft = ReadInt64(record, "ttft_ms");
+            if (ttft is > 0)
+            {
+                parts.Add($"TTFT {FormatShortLatency(ttft.Value)}");
+            }
+
+            if (elapsedMs is > 0)
+            {
+                parts.Add(FormatShortLatency(elapsedMs.Value));
+            }
+
+            long? inTok = ReadInt64(record, "input_tokens");
+            long? outTok = ReadInt64(record, "output_tokens");
+            long? thoughtTok = ReadInt64(record, "thought_tokens");
+            if (inTok.HasValue || outTok.HasValue)
+            {
+                string tok = inTok.HasValue && outTok.HasValue
+                    ? $"{FormatNumber(inTok.Value)}→{FormatNumber(outTok.Value)}"
+                    : FormatNumber(outTok ?? inTok ?? 0);
+                if (thoughtTok is > 0)
+                {
+                    tok += $" (+{FormatNumber(thoughtTok.Value)})";
+                }
+
+                parts.Add($"{tok} tokens");
+            }
+
+            string finish = ReadString(record, "finish_reason");
+            if (!string.IsNullOrEmpty(finish))
+            {
+                parts.Add(FinishLabel(finish));
+            }
+
+            long? rounds = ReadInt64(record, "rounds");
+            if (rounds is > 1)
+            {
+                parts.Add(Locale.T($"{rounds.Value} 轮", $"{rounds.Value} rounds"));
+            }
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeGenerationAttempt(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        string backend = FormatShortBackend(ReadString(record, "backend"));
+        if (!string.IsNullOrEmpty(backend))
+        {
+            parts.Add(backend);
+        }
+
+        long? attempt = ReadInt64(record, "attempt");
+        if (attempt is > 0)
+        {
+            parts.Add(Locale.T($"第 {attempt.Value} 次", $"attempt #{attempt.Value}"));
+        }
+
+        string probedKind = ReadString(record, "probed");
+        if (!string.IsNullOrEmpty(probedKind))
+        {
+            string reason = CooldownReason(probedKind);
+            parts.Add(Locale.T($"探针 ({reason})", $"probe ({reason})"));
+        }
+        else if (ReadBool(record, "probed") == true)
+        {
+            parts.Add(Locale.T("探针", "probe"));
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeGenerationAttemptFailed(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(8);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        string backend = FormatShortBackend(ReadString(record, "backend"));
+        if (!string.IsNullOrEmpty(backend))
+        {
+            parts.Add(backend);
+        }
+
+        string code = ReadString(record, "code");
+        if (string.IsNullOrEmpty(code))
+        {
+            code = ReadString(record, "error");
+        }
+
+        if (!string.IsNullOrEmpty(code))
+        {
+            parts.Add(FormatErrorToken(code));
+        }
+
+        AppendUpstreamCodes(parts, record);
+        AppendPhaseAndNetwork(parts, record);
+
+        string action = ReadString(record, "action");
+        if (!string.IsNullOrEmpty(action))
+        {
+            string actionLabel = DecisionActions.TryGetValue(action, out LocalizedText localized) ? localized.Value : action;
+            parts.Add(Locale.T($"决策：{actionLabel}", $"action: {actionLabel}"));
+        }
+
+        long? elapsedMs = ReadInt64(record, "elapsed_ms");
+        if (elapsedMs is > 0)
+        {
+            parts.Add(FormatShortLatency(elapsedMs.Value));
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeStreamTerminal(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        string finish = ReadString(record, "finish_reason");
+        if (!string.IsNullOrEmpty(finish))
+        {
+            parts.Add(FinishLabel(finish));
+        }
+
+        string code = ReadString(record, "code");
+        if (!string.IsNullOrEmpty(code))
+        {
+            parts.Add(FormatErrorToken(code));
+        }
+
+        AppendUpstreamCodes(parts, record);
+        long? elapsedMs = ReadInt64(record, "elapsed_ms");
+        if (elapsedMs is > 0)
+        {
+            parts.Add(FormatShortLatency(elapsedMs.Value));
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeContinuation(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        long? round = ReadInt64(record, "round");
+        if (round is > 0)
+        {
+            parts.Add(Locale.T($"第 {round.Value} 轮", $"round {round.Value}"));
+        }
+
+        long? attempt = ReadInt64(record, "attempt");
+        if (attempt is > 0)
+        {
+            parts.Add(Locale.T($"第 {attempt.Value} 次", $"attempt #{attempt.Value}"));
+        }
+
+        string reason = ReadString(record, "reason");
+        if (string.IsNullOrEmpty(reason))
+        {
+            reason = ReadString(record, "error");
+        }
+
+        if (!string.IsNullOrEmpty(reason))
+        {
+            parts.Add(FormatErrorToken(reason));
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeHttpRequest(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string method = ReadString(record, "method");
+        string route = ReadString(record, "route");
+        if (string.IsNullOrEmpty(route))
+        {
+            route = ReadString(record, "path");
+        }
+
+        if (!string.IsNullOrEmpty(method) && !string.IsNullOrEmpty(route))
+        {
+            parts.Add($"{method} {route}");
+        }
+        else if (!string.IsNullOrEmpty(route))
+        {
+            parts.Add(route);
+        }
+
+        long? status = ReadInt64(record, "status");
+        if (status is > 0)
+        {
+            parts.Add($"HTTP {status.Value}");
+        }
+
+        long? elapsedMs = ReadInt64(record, "elapsed_ms") ?? ReadInt64(record, "duration_ms");
+        if (elapsedMs is >= 0)
+        {
+            parts.Add(FormatShortLatency(elapsedMs.Value));
+        }
+
+        string err = ReadString(record, "error");
+        if (!string.IsNullOrEmpty(err))
+        {
+            parts.Add(err);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeAccountFailure(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(6);
+        string kind = ReadString(record, "kind");
+        if (!string.IsNullOrEmpty(kind))
+        {
+            parts.Add(CooldownReason(kind));
+        }
+        else
+        {
+            string code = ReadString(record, "code");
+            if (!string.IsNullOrEmpty(code))
+            {
+                parts.Add(FormatErrorToken(code));
+            }
+        }
+
+        long? status = ReadInt64(record, "status");
+        if (status is > 0)
+        {
+            parts.Add($"HTTP {status.Value}");
+        }
+
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        long? cooldownSec = ReadInt64(record, "cooldown_seconds") ?? ReadInt64(record, "retry_after");
+        if (cooldownSec is > 0)
+        {
+            parts.Add(Locale.T($"冷却 {FormatDuration(cooldownSec.Value)}", $"cooldown {FormatDuration(cooldownSec.Value)}"));
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeUpstreamCongestion(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        long? status = ReadInt64(record, "status");
+        if (status is > 0)
+        {
+            parts.Add($"HTTP {status.Value}");
+        }
+
+        long? accounts = ReadInt64(record, "reverted_accounts")
+            ?? ReadInt64(record, "affected_accounts")
+            ?? ReadInt64(record, "accounts");
+        if (accounts is > 0)
+        {
+            parts.Add(Locale.T($"{accounts.Value} 个账号受影响", $"{accounts.Value} accounts affected"));
+        }
+
+        long? windowSec = ReadInt64(record, "window_seconds");
+        if (windowSec is > 0)
+        {
+            parts.Add(Locale.T($"窗口 {FormatDuration(windowSec.Value)}", $"window {FormatDuration(windowSec.Value)}"));
+        }
+
+        string action = ReadString(record, "action");
+        if (!string.IsNullOrEmpty(action))
+        {
+            parts.Add(DecisionActions.TryGetValue(action, out LocalizedText localized) ? localized.Value : action);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeUpstreamRetry(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        long? status = ReadInt64(record, "status");
+        if (status is > 0)
+        {
+            parts.Add($"HTTP {status.Value}");
+        }
+
+        long? attempt = ReadInt64(record, "attempt");
+        if (attempt is > 0)
+        {
+            parts.Add(Locale.T($"第 {attempt.Value} 次重试", $"retry #{attempt.Value}"));
+        }
+
+        long? delayMs = ReadInt64(record, "delay_ms") ?? ReadInt64(record, "wait_ms");
+        if (delayMs is > 0)
+        {
+            parts.Add(Locale.T($"等待 {FormatShortLatency(delayMs.Value)}", $"wait {FormatShortLatency(delayMs.Value)}"));
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeCooldownProbe(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(4);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        string kind = ReadString(record, "kind");
+        if (!string.IsNullOrEmpty(kind))
+        {
+            parts.Add(CooldownReason(kind));
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeBrowserFailure(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(6);
+        string code = ReadString(record, "code");
+        if (!string.IsNullOrEmpty(code))
+        {
+            parts.Add(FormatErrorToken(code));
+        }
+
+        string err = ReadString(record, "error");
+        if (!string.IsNullOrEmpty(err) && !string.Equals(err, code, StringComparison.Ordinal))
+        {
+            parts.Add(err);
+        }
+
+        string backend = FormatShortBackend(ReadString(record, "backend"));
+        if (!string.IsNullOrEmpty(backend))
+        {
+            parts.Add(backend);
+        }
+
+        AppendPhaseAndNetwork(parts, record);
+        long? status = ReadInt64(record, "status");
+        if (status is > 0)
+        {
+            parts.Add($"HTTP {status.Value}");
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeSessionRecovery(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string backend = FormatShortBackend(ReadString(record, "backend"));
+        if (!string.IsNullOrEmpty(backend))
+        {
+            parts.Add(backend);
+        }
+
+        string reason = ReadString(record, "reason");
+        if (!string.IsNullOrEmpty(reason))
+        {
+            parts.Add(FormatErrorToken(reason));
+        }
+
+        string action = ReadString(record, "action");
+        if (!string.IsNullOrEmpty(action))
+        {
+            parts.Add(DecisionActions.TryGetValue(action, out LocalizedText localized) ? localized.Value : action);
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeBackendTransition(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(5);
+        string from = ReadString(record, "from_backend");
+        if (string.IsNullOrEmpty(from))
+        {
+            from = ReadString(record, "from");
+        }
+
+        string to = ReadString(record, "to_backend");
+        if (string.IsNullOrEmpty(to))
+        {
+            to = ReadString(record, "to");
+        }
+
+        from = FormatShortBackend(from);
+        to = FormatShortBackend(to);
+        if (!string.IsNullOrEmpty(from) && !string.IsNullOrEmpty(to))
+        {
+            parts.Add($"{from} → {to}");
+        }
+
+        string reason = ReadString(record, "reason");
+        if (!string.IsNullOrEmpty(reason))
+        {
+            parts.Add(FormatErrorToken(reason));
+        }
+
+        long? durationSec = ReadInt64(record, "duration_seconds") ?? ReadInt64(record, "ttl_seconds");
+        if (durationSec is > 0)
+        {
+            parts.Add(FormatDuration(durationSec.Value));
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeTierSkip(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(4);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        string tier = ReadString(record, "tier");
+        string required = ReadString(record, "required_tier");
+        if (!string.IsNullOrEmpty(tier) && !string.IsNullOrEmpty(required))
+        {
+            parts.Add($"{tier} < {required}");
+        }
+        else if (!string.IsNullOrEmpty(tier))
+        {
+            parts.Add(tier);
+        }
+
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeOutputBudget(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(4);
+        string model = ModelId(ReadString(record, "model"));
+        if (!string.IsNullOrEmpty(model))
+        {
+            parts.Add(model);
+        }
+
+        long? outTok = ReadInt64(record, "output_tokens");
+        long? budget = ReadInt64(record, "budget") ?? ReadInt64(record, "limit");
+        if (outTok.HasValue && budget.HasValue)
+        {
+            parts.Add($"{FormatNumber(outTok.Value)} / {FormatNumber(budget.Value)} tokens");
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeCookieImport(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(4);
+        string account = ReadAccountRef(record);
+        if (!string.IsNullOrEmpty(account))
+        {
+            parts.Add(account);
+        }
+
+        long? count = ReadInt64(record, "accounts");
+        if (count is > 0)
+        {
+            parts.Add(Locale.T($"{count.Value} 个账号", Locale.Plural(count.Value, "account")));
+        }
+
+        string err = ReadString(record, "error");
+        if (!string.IsNullOrEmpty(err))
+        {
+            parts.Add(err);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeListening(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(4);
+        string bind = ReadString(record, "bind");
+        long? port = ReadInt64(record, "port");
+        if (!string.IsNullOrEmpty(bind) && port is > 0)
+        {
+            parts.Add($"{bind}:{port.Value}");
+        }
+        else
+        {
+            string address = ReadString(record, "address");
+            if (!string.IsNullOrEmpty(address))
+            {
+                parts.Add(address);
+            }
+        }
+
+        string version = ReadString(record, "version");
+        if (!string.IsNullOrEmpty(version))
+        {
+            parts.Add($"v{version}");
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeJournalRotated(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(3);
+        long? bytes = ReadInt64(record, "bytes");
+        if (bytes is > 0)
+        {
+            parts.Add(FormatBytes((ulong)bytes.Value));
+        }
+
+        string file = ReadString(record, "file");
+        if (!string.IsNullOrEmpty(file))
+        {
+            parts.Add(file);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string SummarizeJournalFallback(IReadOnlyDictionary<string, JsonElement> record)
+    {
         var sb = new StringBuilder();
         foreach ((string key, JsonElement value) in record)
         {
-            if (key is "timestamp" or "event" or "id")
+            if (key is "timestamp" or "event" or "id" or "level")
             {
                 continue;
             }
@@ -1440,6 +2337,79 @@ public static class GatewayFormatters
 
         return sb.ToString();
     }
+
+    private static void AppendUpstreamCodes(List<string> parts, IReadOnlyDictionary<string, JsonElement> record)
+    {
+        long? httpStatus = ReadInt64(record, "http_status") ?? ReadInt64(record, "status");
+        if (httpStatus is > 0)
+        {
+            parts.Add($"HTTP {httpStatus.Value}");
+        }
+
+        long? upstreamStatus = ReadInt64(record, "upstream_status");
+        if (upstreamStatus is > 0 && upstreamStatus != httpStatus)
+        {
+            parts.Add(Locale.T($"上游 {upstreamStatus.Value}", $"upstream {upstreamStatus.Value}"));
+        }
+
+        long? rpcCode = ReadInt64(record, "rpc_code");
+        if (rpcCode is > 0)
+        {
+            parts.Add($"RPC {rpcCode.Value}");
+        }
+    }
+
+    private static void AppendPhaseAndNetwork(List<string> parts, IReadOnlyDictionary<string, JsonElement> record)
+    {
+        string phase = ReadString(record, "phase");
+        if (!string.IsNullOrEmpty(phase))
+        {
+            parts.Add(phase);
+        }
+
+        string netDetail = ReadString(record, "network_detail");
+        if (!string.IsNullOrEmpty(netDetail))
+        {
+            parts.Add(netDetail);
+        }
+    }
+
+    private static string FormatShortBackend(string backend) => backend switch
+    {
+        "spidermonkey" => "SpiderMonkey",
+        "camoufox" => "Camoufox",
+        "auto" => "Auto",
+        _ => backend,
+    };
+
+    private static string FormatErrorToken(string code) =>
+        AttemptErrors.TryGetValue(code, out LocalizedText localized) ? localized.Value : code;
+
+    private static string FormatShortLatency(long ms) =>
+        ms < 1000
+            ? $"{ms}ms"
+            : string.Format(CultureInfo.InvariantCulture, "{0:0.0}s", ms / 1000.0);
+
+    private static string ReadAccountRef(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        string id = ReadString(record, "account_id");
+        return !string.IsNullOrEmpty(id) ? id : ReadString(record, "account");
+    }
+
+    private static string ReadString(IReadOnlyDictionary<string, JsonElement> record, string key) =>
+        record.TryGetValue(key, out JsonElement el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? string.Empty
+            : string.Empty;
+
+    private static long? ReadInt64(IReadOnlyDictionary<string, JsonElement> record, string key) =>
+        record.TryGetValue(key, out JsonElement el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long v)
+            ? v
+            : null;
+
+    private static bool? ReadBool(IReadOnlyDictionary<string, JsonElement> record, string key) =>
+        record.TryGetValue(key, out JsonElement el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? el.GetBoolean()
+            : null;
 
     public static string StripAnsi(string text)
     {

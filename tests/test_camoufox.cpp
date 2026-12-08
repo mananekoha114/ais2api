@@ -80,12 +80,35 @@ TEST_CASE("signing cookies are the ones a request to the site root carries", "[c
 }
 
 TEST_CASE("Firefox navigation errors are told apart like Chromium ones", "[camoufox]") {
-    CHECK(firefox_navigation_failure("NS_ERROR_PROXY_CONNECTION_REFUSED")->code == "proxy_failed");
-    CHECK(firefox_navigation_failure("Error: NS_ERROR_PROXY_AUTHENTICATION_FAILED")->code == "proxy_failed");
-    CHECK(firefox_navigation_failure("NS_ERROR_UNKNOWN_PROXY_HOST")->code == "proxy_failed");
+    const auto proxy_refused = firefox_navigation_failure("NS_ERROR_PROXY_CONNECTION_REFUSED");
+    REQUIRE(proxy_refused);
+    CHECK(proxy_refused->code == "proxy_failed");
+    CHECK(proxy_refused->phase == "proxy_connect");
+    CHECK(proxy_refused->network_detail == "proxy_connect");
+
+    const auto proxy_auth = firefox_navigation_failure("Error: NS_ERROR_PROXY_AUTHENTICATION_FAILED");
+    REQUIRE(proxy_auth);
+    CHECK(proxy_auth->code == "proxy_failed");
+    CHECK(proxy_auth->phase == "proxy_connect");
+    CHECK(proxy_auth->network_detail == "proxy_auth");
+
+    const auto proxy_dns = firefox_navigation_failure("NS_ERROR_UNKNOWN_PROXY_HOST");
+    REQUIRE(proxy_dns);
+    CHECK(proxy_dns->code == "proxy_failed");
+    CHECK(proxy_dns->phase == "proxy_connect");
+    CHECK(proxy_dns->network_detail == "proxy_dns_resolve");
+
     for (auto text : {"NS_ERROR_UNKNOWN_HOST", "NS_ERROR_CONNECTION_REFUSED", "NS_ERROR_NET_TIMEOUT", "NS_ERROR_NET_RESET",
-                      "NS_ERROR_NET_INTERRUPT", "NS_ERROR_OFFLINE", "SSL_ERROR_BAD_CERT_DOMAIN", "SEC_ERROR_UNKNOWN_ISSUER"})
-        CHECK(firefox_navigation_failure(std::string("Navigation failed: ") + text)->code == "network_failed");
+                      "NS_ERROR_NET_INTERRUPT", "NS_ERROR_OFFLINE", "SSL_ERROR_BAD_CERT_DOMAIN", "SEC_ERROR_UNKNOWN_ISSUER"}) {
+        const auto err = firefox_navigation_failure(std::string("Navigation failed: ") + text);
+        REQUIRE(err);
+        CHECK(err->code == "network_failed");
+        CHECK_FALSE(err->phase.empty());
+        CHECK_FALSE(err->network_detail.empty());
+    }
+    CHECK(firefox_navigation_failure("Navigation failed: NS_ERROR_UNKNOWN_HOST")->network_detail == "dns_resolve");
+    CHECK(firefox_navigation_failure("Navigation failed: NS_ERROR_CONNECTION_REFUSED")->network_detail == "connect_refused");
+    CHECK(firefox_navigation_failure("Navigation failed: SSL_ERROR_BAD_CERT_DOMAIN")->network_detail == "tls_handshake");
     CHECK(firefox_navigation_failure("NS_BINDING_ABORTED") == std::nullopt);
     CHECK(firefox_navigation_failure("") == std::nullopt);
 }

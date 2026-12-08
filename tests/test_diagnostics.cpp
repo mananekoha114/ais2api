@@ -409,3 +409,149 @@ TEST_CASE("cooldown, retry, congestion, and probe events keep only safe allowlis
     REQUIRE(failures.size() == 1);
     CHECK(failures[0].as_object().at("event") == "upstream_congestion");
 }
+
+TEST_CASE("P1 enriched generation, attempt_failed, backend events keep safe fields and pass planted privacy checks",
+          "[diagnostics]") {
+    auto sources = planted();
+    sources.timeline = {
+        json::object{{"event", "generation_attempt"},
+                     {"level", "info"},
+                     {"timestamp", 50},
+                     {"request_id", "req-planted-p1"},
+                     {"account_id", "acc_secretid0001"},
+                     {"model", "gemini-3.1-flash-lite"},
+                     {"backend", "spidermonkey"},
+                     {"attempt", 1},
+                     {"probed", "rate_limit_model"},
+                     {"hostGpu", "Planted RTX 9999"}},
+        json::object{{"event", "generation_attempt_failed"},
+                     {"level", "warn"},
+                     {"timestamp", 51},
+                     {"request_id", "req-planted-p1"},
+                     {"account_id", "acc_secretid0001"},
+                     {"model", "gemini-3.1-flash-lite"},
+                     {"backend", "spidermonkey"},
+                     {"attempt", 1},
+                     {"round", 1},
+                     {"elapsed_ms", 410},
+                     {"status", 502},
+                     {"code", "proxy_failed"},
+                     {"upstream_status", 0},
+                     {"rpc_code", 0},
+                     {"quota_scope", "unknown"},
+                     {"phase", "proxy_connect"},
+                     {"network_detail", "proxy_auth"},
+                     {"action", "fail"},
+                     {"delivered", false},
+                     {"proxy_url", "http://planted-user:planted-pass@planted-proxy:8080"}},
+        json::object{{"event", "generation"},
+                     {"level", "error"},
+                     {"timestamp", 52},
+                     {"request_id", "req-planted-p1"},
+                     {"account_id", "acc_secretid0001"},
+                     {"model", "gemini-3.1-flash-lite"},
+                     {"backend", "spidermonkey"},
+                     {"endpoint", "chat_completions"},
+                     {"stream", true},
+                     {"ttft_ms", 120},
+                     {"input_tokens", 50},
+                     {"output_tokens", 20},
+                     {"thought_tokens", 5},
+                     {"finish_reason", "STOP"},
+                     {"attempts", 1},
+                     {"rounds", 1},
+                     {"error", "proxy_failed"},
+                     {"http_status", 502},
+                     {"upstream_status", 0},
+                     {"rpc_code", 0},
+                     {"phase", "proxy_connect"},
+                     {"network_detail", "proxy_auth"},
+                     {"prompt", "planted private prompt"}},
+        json::object{{"event", "http_request"},
+                     {"level", "warn"},
+                     {"timestamp", 53},
+                     {"category", "management"},
+                     {"method", "GET"},
+                     {"route", "/api/admin/v1/accounts/:id"},
+                     {"status", 404},
+                     {"elapsed_ms", 4},
+                     {"error", "not_found"}},
+        json::object{{"event", "http_request"},
+                     {"level", "warn"},
+                     {"timestamp", 54},
+                     {"category", "http"},
+                     {"method", "GET"},
+                     {"route", "/v1/models?key=planted-secret"},
+                     {"status", 401},
+                     {"elapsed_ms", 1},
+                     {"error", "authentication"}},
+        json::object{{"event", "spidermonkey_redirect"},
+                     {"level", "debug"},
+                     {"timestamp", 55},
+                     {"status", 302},
+                     {"to", "accounts.google.com/auth/planted-path"}},
+        json::object{{"event", "camoufox_identity"},
+                     {"level", "info"},
+                     {"timestamp", 56},
+                     {"account_id", "acc_secretid0001"},
+                     {"stored", true},
+                     {"claims_host_gpu", false},
+                     {"canvas_covered", true},
+                     {"hostGpu", "Planted GPU String"}},
+        json::object{{"event", "camoufox_properties_dropped"},
+                     {"level", "warn"},
+                     {"timestamp", 57},
+                     {"properties", json::array{"planted.prop.a", "planted.prop.b"}}},
+        json::object{{"event", "backend_migrated"},
+                     {"level", "info"},
+                     {"timestamp", 58},
+                     {"from", "cloakbrowser"},
+                     {"to", "auto"},
+                     {"count", 2}}};
+    sources.journal = sources.timeline;
+
+    const auto report = safe_report(sources);
+    const auto text = json::serialize(report);
+    for (auto secret : {"Planted", "planted", "acc_secretid", "req-planted", "example.com"}) {
+        INFO(secret);
+        CHECK(text.find(secret) == std::string::npos);
+    }
+    const auto &tl = report.at("timeline").as_array();
+    REQUIRE(tl.size() == 9);
+    CHECK(tl[0].as_object().at("backend") == "spidermonkey");
+    CHECK(tl[0].as_object().at("probed") == "rate_limit_model");
+    CHECK(tl[1].as_object().at("event") == "generation_attempt_failed");
+    CHECK(tl[1].as_object().at("network_detail") == "proxy_auth");
+    CHECK(tl[1].as_object().at("action") == "fail");
+    CHECK(tl[2].as_object().at("ttft_ms") == 120);
+    CHECK(tl[2].as_object().at("thought_tokens") == 5);
+    CHECK(tl[2].as_object().at("http_status") == 502);
+    CHECK(tl[3].as_object().at("route") == "/api/admin/v1/accounts/:id");
+    CHECK_FALSE(tl[4].as_object().contains("route")); // Unsafe query string rejected.
+    CHECK_FALSE(tl[5].as_object().contains("to"));    // Redirect target omitted from safe report.
+    CHECK(tl[7].as_object().at("properties") == 2);   // Counted only, never property names.
+    CHECK(tl[8].as_object().at("count") == 2);
+
+    const auto &recent = report.at("recent").as_array();
+    REQUIRE(recent.size() == 2); // generation_attempt_failed + failed generation
+    CHECK(recent[0].as_object().at("event") == "generation_attempt_failed");
+    CHECK(recent[0].as_object().at("network_detail") == "proxy_auth");
+
+    // Verify recent_journal_records reverse-tail across rotation.
+    Directory dir;
+    logs::Journal journal(dir.path, 2048);
+    for (int i = 0; i < 30; ++i) {
+        journal.append({{"event", "generation"}, {"error", ""}, {"seq", i}, {"pad", std::string(30, 'z')}});
+        if (i == 25 || i == 29)
+            journal.append({{"event", "generation_attempt_failed"},
+                            {"action", "fail"},
+                            {"code", "network_failed"},
+                            {"seq", i}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    const auto excerpt = recent_journal_records(journal, 5, 10);
+    REQUIRE(excerpt.timeline.size() == 10);
+    REQUIRE(excerpt.failures.size() == 2);
+    CHECK(excerpt.failures[0].as_object().at("seq") == 25);
+    CHECK(excerpt.failures[1].as_object().at("seq") == 29);
+}

@@ -139,12 +139,14 @@ struct CookieImportJob {
 class Service {
   public:
     explicit Service(Config config, std::unique_ptr<GenerationBackend> backend)
-        : config_(std::move(config)), journal_(config_.data_dir), store_(config_.data_dir),
+        : config_(std::move(config)), journal_(config_.data_dir),
+          store_(config_.data_dir, [this](json::object record) { log(std::move(record)); }),
           prices_(store_, [this] { return this->config(); }, !backend),
           quotas_(store_, [this] { return this->config(); }, !backend),
           custom_backend_(bool(backend)),
           gateway_(backend ? std::move(backend) : std::make_unique<BackendRouter>(config_, store_)),
           worker_([this](std::stop_token token) { work_loop(token); }) {
+        gateway_->set_log_sink([this](json::object record) { log(std::move(record)); });
         store_.recover_requests();
         // Unsettled accounts settle onto "auto".
         adopt_backends(store_, config_);
@@ -165,6 +167,7 @@ class Service {
         token_counter_.stop();
         token_counter_.join();
         gateway_->close();
+        gateway_->set_log_sink({});
         prices_.stop();
         quotas_.stop();
         // Queued request history reaches the database while logging still works.
@@ -268,6 +271,7 @@ class Service {
         for (auto &task : queue_)
             task.cancel();
         available_.notify_all();
+        journal_.notify_waiters();
     }
     json::object queue_snapshot() {
         const auto now = Clock::now();
@@ -1104,7 +1108,11 @@ class Service {
             Service& service;
             Clock::time_point start = Clock::now(), normalized = start;
             std::string error;
+            std::string account_id, backend, endpoint, finish_reason, phase, network_detail;
             unsigned attempts = 0;
+            unsigned rounds = 0;
+            std::optional<std::int64_t> ttft_ms, input_tokens, output_tokens, thought_tokens;
+            int http_status = 0, upstream_status = 0, rpc_code = 0;
             // Upstream wire locations skipped while decoding, across attempts.
             json::array upstream_ignored;
             ~Trace() {
@@ -1117,22 +1125,40 @@ class Service {
                         return std::chrono::duration_cast<std::chrono::milliseconds>(end - begin)
                             .count();
                     };
-                    service.log(json::object{
-                                     {"event", "generation"},
-                                     {"request_id", work.usage->id()},
-                                     {"model", work.model},
-                                     {"stream", work.stream},
-                                     {"queue_ms", elapsed(work.queued, start)},
-                                     {"normalize_ms", elapsed(start, normalized)},
-                                     {"generation_ms", elapsed(normalized, Clock::now())},
-                                     {"input_bytes", work.input_bytes},
-                                     {"event_bytes", work.pipe->produced_bytes.load()},
-                                     {"attempts", attempts},
-                                     {"error", error}});
+                    json::object record{
+                        {"event", "generation"},
+                        {"request_id", work.usage->id()},
+                        {"model", work.model},
+                        {"stream", work.stream},
+                        {"queue_ms", elapsed(work.queued, start)},
+                        {"normalize_ms", elapsed(start, normalized)},
+                        {"generation_ms", elapsed(normalized, Clock::now())},
+                        {"input_bytes", work.input_bytes},
+                        {"event_bytes", work.pipe->produced_bytes.load()},
+                        {"attempts", attempts},
+                        {"rounds", rounds},
+                        {"error", error}};
+                    if (!account_id.empty()) record["account_id"] = account_id;
+                    if (!backend.empty()) record["backend"] = backend;
+                    if (!endpoint.empty()) record["endpoint"] = endpoint;
+                    if (ttft_ms) record["ttft_ms"] = *ttft_ms;
+                    if (input_tokens) record["input_tokens"] = *input_tokens;
+                    if (output_tokens) record["output_tokens"] = *output_tokens;
+                    if (thought_tokens) record["thought_tokens"] = *thought_tokens;
+                    if (!finish_reason.empty()) record["finish_reason"] = finish_reason;
+                    if (!error.empty()) {
+                        if (http_status > 0) record["http_status"] = http_status;
+                        if (upstream_status > 0) record["upstream_status"] = upstream_status;
+                        if (rpc_code != 0) record["rpc_code"] = rpc_code;
+                        if (!phase.empty()) record["phase"] = phase;
+                        if (!network_detail.empty()) record["network_detail"] = network_detail;
+                    }
+                    service.log(std::move(record));
                 } catch (...) {
                 }
             }
         } trace{*work, *this};
+        trace.endpoint = work->endpoint;
         {
             std::lock_guard lock(queue_mutex_);
             active_ = work->pipe;
@@ -1294,8 +1320,20 @@ class Service {
                                             {"backend", backend},
                                             {"attempt", attempt + 1},
                                             {"round", 1}});
-                log({{"event", "generation_attempt"}, {"request_id", work->usage->id()},
-                    {"account_id", account->id}, {"attempt", attempt+1}});
+                trace.account_id = account->id;
+                trace.backend = backend;
+                trace.rounds = std::max(trace.rounds, 1u);
+                const auto attempt_started = Clock::now();
+                {
+                    json::object attempt_record{{"event", "generation_attempt"},
+                                                {"request_id", work->usage->id()},
+                                                {"account_id", account->id},
+                                                {"model", request.model},
+                                                {"backend", backend},
+                                                {"attempt", attempt + 1}};
+                    if (!probed_kind.empty()) attempt_record["probed"] = probed_kind;
+                    log(std::move(attempt_record));
+                }
                 json::object completed_usage;
                 bool continuing = false, over_budget = false;
                 unsigned round = 1;
@@ -1341,6 +1379,7 @@ class Service {
                                 const bool retry = next.kind == GenerationEvent::Kind::continuation_retry_started;
                                 if (!retry)
                                     ++round;
+                                trace.rounds = std::max(trace.rounds, round);
                                 work->usage->begin_attempt(account->id, retry ? "continuation_retry" : "continuation");
                                 {
                                     std::lock_guard lock(queue_mutex_);
@@ -1394,11 +1433,15 @@ class Service {
                                 for (auto &candidate : candidates->as_array())
                                     if (candidate.is_object()) {
                                         const auto reason = string_or(candidate.as_object(), "finishReason");
-                                        if (!reason.empty() && reason != "FINISH_REASON_UNSPECIFIED")
+                                        if (!reason.empty() && reason != "FINISH_REASON_UNSPECIFIED") {
                                             completed = true;
+                                            trace.finish_reason = reason;
+                                        }
                                     }
-                            if (!prompt_block_reason(event).empty())
+                            if (const auto blocked = prompt_block_reason(event); !blocked.empty()) {
                                 completed = true;
+                                trace.finish_reason = blocked;
+                            }
                             if (!request.include_thoughts)
                                 filter_thoughts(event);
                             decode_json_text_args(event, request.json_text_args);
@@ -1406,6 +1449,14 @@ class Service {
                             if (auto usage = event.if_contains("usageMetadata");
                                 usage && usage->is_object()) {
                                 *usage = add_usage(completed_usage, usage->as_object());
+                                auto token_val = [&](std::string_view key) -> std::optional<std::int64_t> {
+                                    if (auto *v = usage->as_object().if_contains(key); v && (v->is_int64() || v->is_uint64()))
+                                        return v->to_number<std::int64_t>();
+                                    return std::nullopt;
+                                };
+                                if (auto v = token_val("promptTokenCount")) trace.input_tokens = *v;
+                                if (auto v = token_val("candidatesTokenCount")) trace.output_tokens = *v;
+                                if (auto v = token_val("thoughtsTokenCount")) trace.thought_tokens = *v;
                                 // Output was already delivered, so an overrun is
                                 // recorded once instead of failing the answer.
                                 auto output = usage->as_object().if_contains("candidatesTokenCount");
@@ -1445,6 +1496,14 @@ class Service {
                                     ttft_ms = active_state_->first_token_ms;
                                     live_tokens = active_state_->produced_tokens;
                                 }
+                            }
+                            if (first_content && !trace.ttft_ms) {
+                                trace.ttft_ms = ttft_ms
+                                    ? *ttft_ms
+                                    : std::max<std::int64_t>(
+                                          0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 now - trace.normalized)
+                                                 .count());
                             }
                             if (first_content || last_live_emit == Clock::time_point{} ||
                                 now - last_live_emit >= 250ms) {
@@ -1490,11 +1549,36 @@ class Service {
                     count_round();
                     count_error(backend, e.code);
                     const auto tier = remember_tier();
+                    const auto emit_attempt_failed = [&](std::string_view action) {
+                        const auto attempt_ms = std::max<std::int64_t>(
+                            0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   Clock::now() - attempt_started)
+                                   .count());
+                        log({{"event", "generation_attempt_failed"},
+                             {"request_id", work->usage->id()},
+                             {"account_id", account->id},
+                             {"model", request.model},
+                             {"backend", backend},
+                             {"attempt", attempt + 1},
+                             {"round", round},
+                             {"elapsed_ms", attempt_ms},
+                             {"status", e.status},
+                             {"code", e.code},
+                             {"upstream_status", e.upstream_status},
+                             {"rpc_code", e.rpc_code},
+                             {"quota_scope", e.quota_scope},
+                             {"phase", e.phase},
+                             {"network_detail", e.network_detail},
+                             {"action", action},
+                             {"delivered", delivered}});
+                    };
                     if (token.stop_requested()) {
+                        emit_attempt_failed("cancelled");
                         pending_ambiguous_cooldowns.clear();
                         throw;
                     }
                     if (delivered || continuing) {
+                        emit_attempt_failed("fail");
                         commit_pending_cooldowns();
                         throw;
                     }
@@ -1504,6 +1588,7 @@ class Service {
                     // session rebuild, cooldown or backend switch. The tier is
                     // recorded, so it never hides another account's failure.
                     if (e.status == 403 && !tier.empty() && tiers->excludes(request.model, tier)) {
+                        emit_attempt_failed(last ? "fail" : "tier_skip");
                         log({{"event", "tier_skip"}, {"request_id", work->usage->id()},
                              {"account_id", account->id}, {"tier", tier}, {"code", e.code}});
                         excluded.push_back(account->id);
@@ -1540,6 +1625,7 @@ class Service {
                                 discard_pending_cooldowns("mixed_503_429", e.code);
                                 retry_ctx.model_congested = true;
                             } else if (reason == CongestionReason::multi_account_429) {
+                                emit_attempt_failed("fail");
                                 congestion_.record_ambiguous_429(request.model, account->id, now);
                                 discard_pending_cooldowns("multi_account_429", e.code);
                                 throw;
@@ -1564,15 +1650,18 @@ class Service {
                         decision = classify_failure(e, attempt, true, template_refreshed, retry_ctx);
                     switch (decision.action) {
                     case FailureAction::fail:
+                        emit_attempt_failed("fail");
                         commit_pending_cooldowns();
                         throw;
                     case FailureAction::retry_same: {
                         if (is_ambiguous_429 && !retry_ctx.model_congested)
                             ambiguous_429_retried = true;
                         if (last) {
+                            emit_attempt_failed("fail");
                             commit_pending_cooldowns();
                             throw;
                         }
+                        emit_attempt_failed("retry_same");
                         // generate() re-encodes the body and obtains a new snapshot.
                         retry_account = account;
                         const auto wait_delay = jittered_delay(decision.delay);
@@ -1597,9 +1686,11 @@ class Service {
                     }
                     case FailureAction::refresh_template:
                         if (last) {
+                            emit_attempt_failed("fail");
                             commit_pending_cooldowns();
                             throw;
                         }
+                        emit_attempt_failed("refresh_template");
                         template_refreshed = true;
                         // The page captures a new template on the next attempt;
                         // the request keeps its single session recovery.
@@ -1612,6 +1703,7 @@ class Service {
                     case FailureAction::restart_browser: {
                         recovered = true;
                         const bool rebuild = decision.action == FailureAction::rebuild_session;
+                        emit_attempt_failed(rebuild ? "rebuild_session" : "restart_browser");
                         count_event(backend, rebuild ? "session_rebuild" : "browser_restart");
                         log({{"event", "session_recovery"}, {"request_id", work->usage->id()},
                              {"account_id", account->id}, {"code", e.code},
@@ -1626,6 +1718,7 @@ class Service {
                             (decision.cooldown == "permission_temporary" || decision.cooldown == "permission")) {
                             if (auto *router = dynamic_cast<BackendRouter *>(gateway_.get())) {
                                 if (const auto next_backend = router->alternate_firefox_backend(*account)) {
+                                    emit_attempt_failed("backend_switch");
                                     switched_backend = true;
                                     store_.switch_backend(account->id, *next_backend, backend_switch_seconds);
                                     count_event(backend, "backend_switch");
@@ -1648,6 +1741,7 @@ class Service {
                         }
                         if (is_ambiguous_429 && decision.cooldown == "rate_limit_model" &&
                             cfg.cooldown.congestion_window_seconds > 0) {
+                            emit_attempt_failed(last ? "fail" : "cool_and_switch");
                             pending_ambiguous_cooldowns.push_back(
                                 {account->id, backend, e.code, e.upstream_status, e.rpc_code, e.quota_scope,
                                  e.retry_after});
@@ -1660,6 +1754,7 @@ class Service {
                             }
                             continue;
                         }
+                        emit_attempt_failed(last ? "fail" : "cool_and_switch");
                         std::int64_t until_reset = 0;
                         bool daily_exhausted_estimate = false;
                         if (decision.cooldown == "rate_limit_day") {
@@ -1716,13 +1811,29 @@ class Service {
             throw Error(502, "generation_failed", "Generation failed");
         } catch (const Error &e) {
             trace.error = e.code;
-            if (e.code == "browser_incompatible") {
-                // Only stable diagnostics, never raw CDP exceptions or page data.
+            trace.http_status = e.status;
+            trace.upstream_status = e.upstream_status;
+            trace.rpc_code = e.rpc_code;
+            trace.phase = e.phase;
+            trace.network_detail = e.network_detail;
+            const bool is_browser_failure =
+                e.code == "browser_incompatible" || e.code == "waa_timeout" ||
+                e.code == "upstream_timeout" || e.code == "stream_idle_timeout" ||
+                e.code == "network_failed" || e.code.starts_with("proxy_");
+            if (is_browser_failure) {
+                // Only stable diagnostics, never raw exceptions, URLs, or page data.
                 try {
                     auto diagnostics = gateway_->diagnostics();
-                    json::object record{{"event", "browser_failure"}, {"request_id", work->usage->id()}, {"code", e.code}};
+                    json::object record{{"event", "browser_failure"},
+                                        {"request_id", work->usage->id()},
+                                        {"code", e.code}};
+                    if (!trace.account_id.empty()) record["account_id"] = trace.account_id;
+                    if (!trace.backend.empty()) record["backend"] = trace.backend;
                     for (auto key : {"phase", "bridgeSource", "bridgeSha256", "status", "templateCaptured"})
                         if (auto value = diagnostics.if_contains(key)) record[key] = *value;
+                    if (!e.phase.empty()) record["phase"] = e.phase;
+                    if (!e.network_detail.empty()) record["network_detail"] = e.network_detail;
+                    if (trace.phase.empty()) trace.phase = string_or(record, "phase");
                     log(std::move(record));
                 } catch (...) {}
             }
@@ -1736,6 +1847,7 @@ class Service {
             catch (const std::exception &) { usage_failure(work->usage->id()); }
         } catch (const std::exception &) {
             trace.error = "internal";
+            trace.http_status = 500;
             work->pipe->finish(Error(500, "internal", "Generation failed internally"));
             emit_event("request.live", {{"phase", "finished"},
                                         {"request_id", work->usage->id()},
@@ -1936,20 +2048,90 @@ net::awaitable<void> write_json_body(beast::tcp_stream &stream, const json::obje
 // Which API shape errors and model listings take.
 enum class ApiFlavor { gemini, openai, anthropic };
 struct ConnectionState {
+    Clock::time_point started = Clock::now();
     // SSE headers were sent; errors become stream events.
     bool committed = false;
     // A keepalive JSON response was committed as 200; an error becomes its body.
     bool keepalive_committed = false;
     ApiFlavor flavor = ApiFlavor::gemini;
     bool audit = true;
+    bool is_generation = false;
     bool ws_upgraded = false;
     unsigned response_status = 200;
-    std::string origin, category = "http";
+    std::string origin, category = "http", method, route;
     std::unique_ptr<ResponsesStream> responses_stream;
     std::unique_ptr<AnthropicStream> anthropic_stream;
     std::shared_ptr<RequestUsage> usage;
     std::optional<json::object> partial_response;
 };
+std::string normalize_http_route(std::string_view path) {
+    if (path == "/health" || path == "/ready" || path == "/api/acp/v1" ||
+        path == "/v1/chat/completions" || path == "/v1/responses" ||
+        path == "/v1/messages" || path == "/v1/messages/count_tokens" ||
+        path == "/v1/models" || path == "/v1beta/models" ||
+        path == "/api/accounts/probe-import" ||
+        path == "/userscript/ais2api-cookie.user.js")
+        return std::string(path);
+    if (path.starts_with("/v1/models/")) return "/v1/models/:model";
+    if (path.starts_with("/v1beta/models/")) {
+        if (path.ends_with(":generateContent")) return "/v1beta/models/:model:generateContent";
+        if (path.ends_with(":streamGenerateContent")) return "/v1beta/models/:model:streamGenerateContent";
+        return "/v1beta/models/:model";
+    }
+    if (path.starts_with("/api/admin/v1/")) {
+        const auto sub = path.substr(13);
+        static constexpr std::string_view exact_admin[] = {
+            "/auth/check", "/auth/password", "/version", "/capabilities", "/status", "/stats",
+            "/usage/requests", "/usage/summary", "/usage/timeseries",
+            "/pricing", "/pricing/refresh", "/quotas", "/quotas/refresh",
+            "/accounts", "/accounts/active", "/accounts/probe", "/accounts/probe-import", "/accounts/import",
+            "/rotation", "/rotation/next", "/rotation/clear-cooldown",
+            "/config", "/config/validate", "/config/reload",
+            "/keys", "/keys/config", "/models", "/models/refresh",
+            "/logs", "/logs/stream", "/logs/sources",
+            "/diagnostics", "/diagnostics/export", "/service/stop"};
+        for (auto known : exact_admin)
+            if (sub == known) return "/api/admin/v1" + std::string(known);
+        if (sub.starts_with("/usage/requests/")) return "/api/admin/v1/usage/requests/:id";
+        if (sub.starts_with("/operations/")) return "/api/admin/v1/operations/:id";
+        if (sub.starts_with("/keys/")) return "/api/admin/v1/keys/:id";
+        if (sub.starts_with("/accounts/")) {
+            const auto tail = sub.substr(10);
+            const auto slash = tail.find('/');
+            if (slash == std::string_view::npos) return "/api/admin/v1/accounts/:id";
+            const auto action = tail.substr(slash + 1);
+            if (action == "activate" || action == "fingerprint" ||
+                action == "fingerprint/regenerate" || action == "reset" ||
+                action == "probe" || action == "detect-email")
+                return "/api/admin/v1/accounts/:id/" + std::string(action);
+            return "/api/admin/v1/accounts/:id/*";
+        }
+        return "/api/admin/v1/*";
+    }
+    return "/*";
+}
+std::vector<std::string> parse_csv_events(std::string_view text) {
+    std::vector<std::string> out;
+    if (text.empty()) return out;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const auto comma = text.find(',', pos);
+        const auto part = text.substr(pos, comma == std::string_view::npos ? text.size() - pos : comma - pos);
+        if (part.empty()) throw Error(400, "invalid_filter", "events must be comma-separated non-empty names");
+        out.emplace_back(part);
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+std::size_t parse_positive_query_size(std::string_view text, std::size_t max_value, const char *name) {
+    std::size_t value = 0;
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+        value == 0 || value > max_value)
+        throw Error(400, "invalid_limit", std::string(name) + " must be 1.." + std::to_string(max_value));
+    return value;
+}
 json::object client_error(const Error &error, ApiFlavor flavor) {
     return flavor == ApiFlavor::anthropic ? anthropic_error(error) : error_json(error, flavor == ApiFlavor::openai);
 }
@@ -2185,13 +2367,53 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
     unsigned status = 200;
     if (get && (path == "/logs" || path == "/logs/stream")) {
         state.audit = false; // Reading logs must never generate an endless stream of read logs.
+        const bool has_explicit_cursor =
+            query.contains("cursor") || request.find("Last-Event-ID") != request.end();
         auto cursor = parameter("cursor", "0");
         if (!query.contains("cursor") && request.find("Last-Event-ID") != request.end())
             cursor = std::string(request["Last-Event-ID"]);
         auto source = parameter("source");
-        auto read = [&] { return source.empty() ? service.journal().read(cursor, limit)
-            : read_log_source(cfg.data_dir, source, cursor); };
-        auto batch = read(); // Validate cursor/source before committing SSE headers.
+        const bool use_journal = source.empty() || source == "journal";
+
+        std::optional<std::size_t> tail;
+        if (query.contains("tail")) {
+            if (!use_journal)
+                throw Error(400, "invalid_filter", "tail is only supported for the structured journal");
+            if (has_explicit_cursor)
+                throw Error(400, "invalid_cursor", "tail cannot be combined with cursor");
+            tail = parse_positive_query_size(parameter("tail"), logs::Journal::max_tail_limit, "tail");
+        }
+        std::optional<std::size_t> tail_bytes;
+        if (query.contains("tail_bytes")) {
+            if (use_journal)
+                throw Error(400, "invalid_filter", "tail_bytes is only supported for raw log sources");
+            if (has_explicit_cursor)
+                throw Error(400, "invalid_cursor", "tail_bytes cannot be combined with cursor");
+            tail_bytes = parse_positive_query_size(parameter("tail_bytes"), 1048576, "tail_bytes");
+        }
+        logs::LogFilter filter;
+        filter.min_level = parameter("min_level");
+        filter.events = parse_csv_events(parameter("events"));
+        filter.request_id = parameter("request_id");
+        filter.account_id = parameter("account_id");
+        filter.query = parameter("q");
+        if (!filter.empty()) {
+            if (!use_journal)
+                throw Error(400, "invalid_filter", "Journal filters are not supported for raw log sources");
+            logs::validate_filter(filter);
+        }
+
+        auto read_initial = [&] {
+            if (use_journal)
+                return tail ? service.journal().read_tail(*tail, filter)
+                            : service.journal().read(cursor, limit, filter);
+            return read_log_source(cfg.data_dir, source, cursor, 49152, tail_bytes);
+        };
+        auto read_next = [&] {
+            return use_journal ? service.journal().read(cursor, limit, filter)
+                               : read_log_source(cfg.data_dir, source, cursor);
+        };
+        auto batch = read_initial(); // Validate cursor/source/filter before committing SSE headers.
         if (path == "/logs") {
             co_await send_json(stream, 200, batch, state.origin);
             co_return;
@@ -2209,25 +2431,61 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         stream.expires_never();
         state.committed = true;
         auto executor = co_await net::this_coro::executor;
-        net::steady_timer timer(executor);
+        auto wait_timer = std::make_shared<net::steady_timer>(executor);
+        auto dirty = std::make_shared<std::atomic<bool>>(false);
+        struct Unsubscribe {
+            logs::Journal &journal;
+            logs::Journal::NotifyId id = 0;
+            ~Unsubscribe() {
+                if (id) journal.unsubscribe_notify(id);
+            }
+        } unsub{service.journal()};
+        if (use_journal) {
+            std::weak_ptr<net::steady_timer> weak_timer = wait_timer;
+            unsub.id = service.journal().subscribe_notify([executor, weak_timer, dirty] {
+                dirty->store(true, std::memory_order_release);
+                net::post(executor, [weak_timer] {
+                    if (auto timer = weak_timer.lock()) timer->cancel();
+                });
+            });
+        }
         auto heartbeat = Clock::now();
         while (!service.stopping()) {
             if (!service.config().authenticate_admin(token)) break;
             const auto next = string_or(batch, "next_cursor");
-            const bool data = next != cursor;
-            if (data || Clock::now()-heartbeat >= 5s) {
-                auto message = data ? "id: " + next + "\nevent: logs\ndata: " + json::serialize(batch) + "\n\n"
-                                    : ": heartbeat\n\n";
+            const bool has_data = use_journal
+                ? (batch.if_contains("entries") && batch.at("entries").is_array() &&
+                   !batch.at("entries").as_array().empty())
+                : !string_or(batch, "data").empty();
+            if (has_data || Clock::now() - heartbeat >= 5s) {
+                auto message = has_data
+                                   ? "id: " + next + "\nevent: logs\ndata: " + json::serialize(batch) + "\n\n"
+                                   : ": heartbeat\n\n";
                 co_await write_chunk(stream, message, 15s);
                 stream.expires_never();
                 heartbeat = Clock::now();
             }
-            cursor = next;
+            if (!next.empty()) cursor = next;
             if (!bool_or(batch, "has_more")) {
-                timer.expires_after(200ms);
-                co_await timer.async_wait(net::use_awaitable);
+                if (use_journal) {
+                    if (!dirty->exchange(false, std::memory_order_acquire)) {
+                        const auto elapsed_hb = Clock::now() - heartbeat;
+                        const auto wait_for = elapsed_hb >= 5s ? 1ms : (5s - elapsed_hb);
+                        wait_timer->expires_after(wait_for);
+                        boost::system::error_code wait_ec;
+                        co_await wait_timer->async_wait(net::redirect_error(net::use_awaitable, wait_ec));
+                        if (wait_ec && wait_ec != net::error::operation_aborted) break;
+                    }
+                    dirty->store(false, std::memory_order_release);
+                } else {
+                    wait_timer->expires_after(200ms);
+                    boost::system::error_code wait_ec;
+                    co_await wait_timer->async_wait(net::redirect_error(net::use_awaitable, wait_ec));
+                    if (wait_ec && wait_ec != net::error::operation_aborted) break;
+                }
             }
-            batch = read();
+            if (service.stopping() || !service.config().authenticate_admin(token)) break;
+            batch = read_next();
         }
         co_await write_chunk_last(stream, 15s);
         co_return;
@@ -2247,6 +2505,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         {"api_version", "v1"}, {"accounts", true}, {"rotation", true}, {"stats", true},
         {"config", true}, {"keys", "config_and_managed"}, {"diagnostics", true},
         {"logs", json::object{{"history", true}, {"sse", true}, {"resume", true},
+            {"tail_mode", true}, {"server_filter", true}, {"push", true},
             {"retention", "until_explicit_local_deletion"}, {"poll_ms", 200}}}};
     else if (get && path == "/status") command = {{"command", "status"}};
     else if (get && path == "/stats") command = {{"command", "stats"}};
@@ -2552,6 +2811,12 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     parser.body_limit(cfg.limits.request_bytes);
     stream.expires_after(30s);
     co_await http::async_read_header(stream, input, parser, net::use_awaitable);
+    state.method = std::string(parser.get().method_string());
+    {
+        std::string_view raw_target(parser.get().target());
+        auto raw_path = normalize_gemini_path(raw_target.substr(0, raw_target.find('?')));
+        state.route = normalize_http_route(raw_path);
+    }
     auto claimed = parser.content_length();
     if (claimed && *claimed > cfg.limits.request_bytes)
         throw Error(413, "request_limit", "Request exceeds configured size limit");
@@ -2608,6 +2873,8 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     if (request.method() == http::verb::get || request.method() == http::verb::head) {
         if (cfg.admin_http_enabled) {
             if (auto asset = webui::find(path)) {
+                state.route = "/webui/*";
+                state.audit = false;
                 http::response<http::string_body> response(http::status::ok, 11);
                 response.set(http::field::server, "ais2api");
                 response.set(http::field::content_type, asset->content_type);
@@ -2715,10 +2982,12 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
         co_return;
     }
     if (request.method() == http::verb::get && path == "/health") {
+        state.audit = false;
         co_await send_json(stream, 200, {{"status", "alive"}});
         co_return;
     }
     if (request.method() == http::verb::get && path == "/ready") {
+        state.audit = false;
         auto status = service.control({{"command", "status"}});
         bool ready = bool_or(status, "ready");
         state.response_status = ready ? 200 : 503;
@@ -2874,6 +3143,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
         co_return;
     }
     if (!count_tokens) {
+        state.is_generation = true;
         // History writes from this coroutine are queued so the reactor never
         // waits for SQLite; a failed write is logged from the database thread.
         auto id = responses ? "resp_" + random_hex(16)
@@ -3174,9 +3444,27 @@ net::awaitable<void> connection(tcp::socket socket, Service &service, acp::AcpSe
         catch (const std::exception &) { service.usage_failure(state.usage->id()); }
     }
     if (state.audit) {
-        try { service.log({{"event", "http_request"}, {"category", state.category},
-            {"status", error ? error->status : static_cast<int>(state.response_status)}, {"error", error ? error->code : ""}}); }
-        catch (...) {}
+        const int http_status = error ? error->status : static_cast<int>(state.response_status);
+        const bool is_mutation = state.method == "POST" || state.method == "PUT" ||
+                                 state.method == "PATCH" || state.method == "DELETE";
+        const bool should_log = http_status >= 400 || (!state.is_generation && is_mutation);
+        if (should_log) {
+            const auto elapsed_ms = std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                       Clock::now() - state.started)
+                       .count());
+            json::object rec{{"event", "http_request"},
+                             {"category", state.category},
+                             {"method", state.method.empty() ? "UNKNOWN" : state.method},
+                             {"route", state.route.empty() ? "/*" : state.route},
+                             {"status", http_status},
+                             {"elapsed_ms", elapsed_ms},
+                             {"error", error ? error->code : ""}};
+            if (state.usage && !state.usage->id().empty())
+                rec["request_id"] = state.usage->id();
+            try { service.log(std::move(rec)); }
+            catch (...) {}
+        }
     }
     boost::system::error_code ignored;
     stream.socket().cancel(ignored);
