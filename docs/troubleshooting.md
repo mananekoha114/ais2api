@@ -75,11 +75,11 @@
 
 | reason | 原因与处理 |
 |---|---|
-| `no_account` / `no_available_account`（503） | 没有导入账号，或所有账号都处于冷却、禁用或过期状态。在 WebUI“账号”页查看冷却原因，必要时清除冷却或重新导入。 |
+| `no_account` / `no_available_account`（503） | 没有导入账号，或所有账号都处于冷却、禁用或过期状态。若全部合格账号仅因临时冷却（`rate_limit_model`、`rate_limit_minute`、`permission_temporary`）不可用，服务默认每 `cooldown.probe_interval_seconds`（20 秒）自动放行最早到期的 1 个账号尝试自愈；其余情况可在 WebUI“账号”页查看原因并清除冷却、调整 `cooldown` 配置或重新导入。 |
 | `tier_insufficient`（403） | 所有可用账号的订阅等级按额度表都不能使用该模型（例如只有免费号时请求 Pro 专属模型）。换用其他模型、导入更高等级的账号，或在 `tier_quotas` 中覆盖额度表，见 [订阅等级与每日额度](quotas.md)。账号刚升级订阅时，本地仍记着旧等级，而等级不够的账号不会被选中、也就不会自动刷新：先在 WebUI 账号页对它执行一次“探测登录状态”（或 `ais2api accounts probe ID`）刷新等级；用它请求其他模型也会刷新。重置账号不会清除等级。 |
 | `session_expired`（401） | Cookie 已失效，页面跳转到登录页。在浏览器重新登录 AI Studio 后重新导入。 |
 | `missing_cookies`（401） | 账号没有可用 Cookie。重新导入。 |
-| `identity_mismatch`（401） | Cookie 对应的 Google 账号与记录不一致，账号会进入 5 分钟冷却。检查是否导错账号或账号索引（`authuser`）。 |
+| `identity_mismatch`（401） | Cookie 对应的 Google 账号与记录不一致，账号会按 `cooldown.auth_seconds`（默认 5 分钟）进入 `auth` 冷却。检查是否导错账号或账号索引（`authuser`）。 |
 | `cookie_not_authenticated`（400） | 导入的 Cookie 未登录。确认在已登录的 AI Studio 页面导出。 |
 | `identity_unverified`（409） | 页面上无法确认唯一的 Google 身份（例如同时出现多个账号），或与填写的期望邮箱不符。检查账号索引和期望邮箱。 |
 | `region_blocked`（403） | AI Studio 在浏览器所在地区不可用。使用可用地区的代理。 |
@@ -88,10 +88,11 @@
 
 账号进入冷却的常见原因：
 
-- **配额**（429）：按模型冷却。分钟级限额至少等待 60 秒；其他限额依次等待 60/60/300/300/600 秒，上游返回 `Retry-After` 时可延长（最长 1 天），每日计数在太平洋时间午夜重置。
-- **权限**（403）：会先在原账号上重建页面会话重试一次，仍失败才让该模型冷却 5 分钟。
-- **鉴权**（401 或身份未确认）：先重建会话重试，仍失败则整个账号冷却 5 分钟；所有账号都处于鉴权冷却时，会放行一个账号尝试一次以便自动恢复。
-- **条款**（`terms_required`）：欢迎对话框自动继续，不触发冷却。其他条款对话框先重建会话重试，仍出现则整个账号冷却 1 小时，不会放行尝试；同意条款后手动清除。
+- **配额**（429）：按模型冷却。分钟级限额默认 60 秒（`cooldown.rate_limit_minute_seconds`）；模糊模型级限额（`rate_limit_model`）使用轻量阶梯 `20 / 40 / 80` 秒（基数 `cooldown.rate_limit_model_seconds`），与每日计数隔离且单次成功即清零；仅每日额度 429（`rate_limit_day`）使用 `60 / 60 / 300 / 300 / 600` 秒阶梯（基数 `cooldown.rate_limit_day_seconds`，太平洋时间午夜重置；本地估算也已用完且开启 `cooldown.daily_reset_cooldown_enabled` 时直冷至零点）。默认采纳上游 HTTP `Retry-After` 与 RPC `RetryInfo.retryDelay`（`cooldown.respect_retry_after`），短提示可把分钟/模型冷却缩短至最低 5 秒。若在 `cooldown.congestion_window_seconds`（默认 30 秒）滑窗内检测到 503/429 混出或多账号模糊 429 拥塞，服务会自动跳过或撤销待定模糊冷却并停止连坐切号（日志可见 `upstream_congestion`）。
+- **权限**（403）：会先在原账号上重建页面会话重试一次（`auto` 账号且另一后端就绪时会临时切换后端 6 小时再试），仍失败才按 `cooldown.permission_seconds`（默认 5 分钟）冷却该模型。
+- **鉴权**（401 或身份未确认）：先重建会话重试，仍失败则整个账号按 `cooldown.auth_seconds`（默认 5 分钟）进入 `auth` 冷却；所有账号都处于鉴权冷却时，会放行一个账号尝试一次以便自动恢复。
+- **条款**（`terms_required`）：欢迎对话框自动继续，不触发冷却。其他条款对话框先重建会话重试，仍出现则整个账号冷却 1 小时，不会被探针放行；同意条款后手动清除。
+- **全员临时冷却自愈与自定义策略**：所有合格账号仅因临时冷却（`rate_limit_model`、`rate_limit_minute`、`permission_temporary`）不可用时，每隔 `cooldown.probe_interval_seconds`（默认 20 秒）会自动放行最早到期的 1 个账号尝试恢复（日志记录 `cooldown_probe`），绝不绕过 `rate_limit_day`、`terms_required`、`expired` 或 `disabled`。如需临时关闭全部冷却或调整各类秒数，可在 WebUI / 客户端配置页或 `config.json` 中热修改 `cooldown.*`（无需重启，见 [配置参考](configuration.md#账号冷却-cooldown)）。
 
 导入新凭据不会清除已有的配额冷却。详细的重试规则见 [浏览器网关](browser.md#失败重试与冷却)。
 
@@ -101,6 +102,7 @@
 |---|---|
 | `queue_full`（429） | 排队请求超过 `limits.queue_size`（默认 8）。同一时间只处理一个生成请求，请降低并发或调大队列。 |
 | `queue_timeout`（504） | 排队超过 `limits.queue_seconds`（默认 30 秒）。 |
+| `upstream_capacity`（503） | 上游返回明确容量/过载信号（如 `MODEL_CAPACITY_EXHAUSTED`、`high demand`、`overloaded`、`no capacity` 等，包括以 HTTP 429 / gRPC Code 8 形式返回的情况）。服务会在原账号按带 ±20% 抖动的指数退避（`1s / 2s / 4s / 8s`，或按 `Retry-After` / `RetryInfo` 钳位至 `0.5–15s`）重试且**不冷却账号**；耗尽尝试后对外返回 `503 upstream_capacity`。可在日志中查看 `upstream_retry`、`upstream_congestion` 与 `account_failure` 的 `upstream_status` / `rpc_code` / `quota_scope` / `cooldown_seconds` 辅助判断。 |
 | `upstream_timeout`（504） | 等待上游 `GenerateContent` 返回响应头超过 `limits.response_header_seconds`（默认 120 秒，对 SpiderMonkey 与 Camoufox 均生效）。按上游 5xx 处理，无输出前会在原账号重试且不冷却；慢代理或长思考首字延迟高时可调大 `limits.response_header_seconds`（支持热更新，保存后立即生效）。 |
 | `generation_timeout` / `stream_idle_timeout`（504） | 收到上游响应头后，非流式总时长超过 `limits.generation_seconds`（默认 240 秒，不受 `stream_idle_seconds` 截断），或流式两次收到数据间隔超过 `limits.stream_idle_seconds`（默认 240 秒）。可调大对应配置（需重启）；长生成建议改用流式接口。 |
 | `invalid_argument`（400） | 请求包含不支持或冲突的参数。错误信息会指出字段名；可开启 [忽略不支持的参数](clients.md#兼容开关忽略不支持的参数)。 |

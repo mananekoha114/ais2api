@@ -123,9 +123,16 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 `GET /diagnostics` 的 `events` 是按后端统计的排查计数：`backends.<后端>.<事件>` 给出 `total`、`last_7_days`、`today`（按 UTC 日期）和 `last_at`，`since` 是上次重置统计的时间（Unix 秒）。后端为 `camoufox`、`spidermonkey`，或自定义后端的 `custom`；事件有 `permission_denied`（403，包括随后被救回的）、`login_redirect`、`auth_cooldown`、`permission_cooldown`、`login_expired`、`terms_required`、`session_rebuild`、`browser_restart` 与 `backend_switch`（自动后端 6 小时切换）。`DELETE /stats` 会一并清零。
 
-`POST /diagnostics/export` 返回 `report: "ais2api-diagnostics"` 的安全报告，它不是在完整诊断上做脱敏，而是只复制白名单内的字段：版本、平台、服务状态、运行时版本与来源（含 `spidermonkey` 就绪状态）、浏览器适配状态、配置开关（代理只给协议）、按后端统计、账号（按顺序编号为 `account-N`，只有后端、当前生效后端、临时切换截止时间、状态和冷却）、最近 50 条故障与后端切换事件（`recent`）、最近 300 条事件的时间线（`timeline`）和日志大小与最后写入时间。报告不含 Cookie、邮箱、账号 ID、请求 ID、请求内容、本机路径、代理地址、模型别名、User-Agent 和 GPU 字符串。
+`POST /diagnostics/export` 返回 `report: "ais2api-diagnostics"` 的安全报告，它不是在完整诊断上做脱敏，而是只复制白名单内的字段：版本、平台、服务状态、运行时版本与来源（含 `spidermonkey` 就绪状态）、浏览器适配状态、配置开关（代理只给协议）、按后端统计、账号（按顺序编号为 `account-N`，只有后端、当前生效后端、临时切换截止时间、状态和冷却）、最近 50 条故障、拥塞与后端切换事件（`recent`，含 `upstream_congestion`）、最近 300 条事件的时间线（`timeline`）和日志大小与最后写入时间。报告不含 Cookie、邮箱、账号 ID、请求 ID、请求内容、本机路径、代理地址、模型别名、User-Agent 和 GPU 字符串。
 
-`timeline` 按时间先后排列，每条有 `timestamp` 和 `event`，其余字段按事件逐类列入白名单：错误码、状态码、后端、尝试次数、耗时、字节数和开关。请求 ID 按报告内首次出现的顺序换成 `r1`、`r2`…，同一请求的尝试、故障和结果仍能对上，`recent` 里的同一请求用同一个编号。参数名、线上字段位置这类列表只给个数，异常消息等自由文本不复制；不在白名单里的事件只保留名称和时间。报告 `format` 为 2。
+`timeline` 按时间先后排列，每条有 `timestamp` 和 `event`，其余字段按事件逐类列入白名单：错误码、状态码、后端、尝试次数、耗时、字节数和开关。请求 ID 按报告内首次出现的顺序换成 `r1`、`r2`…，同一请求的尝试、故障和结果仍能对上，`recent` 里的同一请求用同一个编号。参数名、线上字段位置这类列表只给个数，异常消息与上游原始错误文本从不复制；不在白名单里的事件只保留名称和时间。冷却与上游重试相关安全事件与字段包括：
+
+- `account_failure`：除原有字段外，包含 `upstream_status`、`rpc_code`、`quota_scope`、`retry_after`、`cooldown_seconds`、`daily_exhausted_estimate` 与 `cooldown_disabled`。
+- `upstream_retry`：`code`、`upstream_status`、`rpc_code`、`quota_scope`、`retry_after`、`delay_ms`、`congestion`。
+- `upstream_congestion`：`reason`（`mixed_503_429` 或 `multi_account_429`）、`code`、`reverted_accounts`、`window_seconds`（同时记入 `recent`）。
+- `cooldown_probe`：`kind`（放行探针对应的冷却类型）。
+
+报告 `format` 为 2。
 
 `continuation_retry_enabled` 默认开启；`limits.max_continuation_retries` 默认 1、允许 1–16，整条回答共享额外补试次数。两项可通过配置 PATCH 保存并从下一次生成生效；当前回答保持开始时的设置。关闭开关仍保留次数，不关闭正常续接；其余保存和待重启规则相同。补试条件见[协议合同](protocol.md#总输出预算与自动续接)。
 
@@ -173,7 +180,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 - `GET /config` 返回当前运行的脱敏配置 `config`、文件路径和 `restart_required`。有待重启的修改时，`saved_config` 包含脱敏后的待生效配置。
 - PATCH 会在原子保存前校验修改后的完整配置。未知字段、类型错误、无效限额以及把脱敏占位符 `***` 当作密钥提交都会被拒绝。提交表单时请省略未修改的脱敏密钥字段。
-- 只有 `limits` 按子项合并；`model_aliases`、`model_defaults`、`configured_models` 与 `admin_origins` 整体替换。要删除某个别名，提交不含它的完整对象。
+- 只有 `limits` 与 `cooldown` 按子项合并；`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models` 与 `admin_origins` 整体替换。要删除某个别名，提交不含它的完整对象。
 - 需要重启的字段：监听地址、端口、数据目录、浏览器路径、代理、`browser_proxy_relay`、无界面模式、生成时限、流式空闲时限、`object_bytes` 与 `relay_bytes`。其余字段热更新。
 - 响应包含 `saved`、`applied` 与 `restart_required`。只要包含任一需重启的差异，整份配置就作为待重启配置保存，不会部分应用；之后的 PATCH 以待重启配置为基础，保留之前保存的修改。把所有需重启的字段改回运行值后，完整结果会立即应用。重启时加载保存的配置，环境变量覆盖在启动和重新加载时依然生效。
 
@@ -185,6 +192,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 - `browser_proxy_relay`：布尔，默认 `false`，需重启。开启时 `proxy` 必须是单个 `http://` 或 `socks5://` URL（凭据可选），否则 PATCH 被拒绝。浏览器诊断显示 `proxy.mode`（`none`、`direct`、`relay`）与 `proxy.relayError`（不含凭据的最近一次上游失败原因）。
 - `browser_idle_seconds`：整数，`0`（默认，关闭）或 10–86400，立即生效。浏览器因空闲关闭后，诊断状态为 `idle_closed`。
 - `limits.response_header_seconds`：整数，1–4294967295，默认 `120`，立即生效（同时作用于 SpiderMonkey 与 Camoufox 的下一次生成请求）。限制等待上游 `GenerateContent` 返回响应头的最长时间（秒），超时返回 `504 upstream_timeout`；收到响应头后，非流式请求受 `limits.generation_seconds` 约束，流式请求受 `limits.stream_idle_seconds` 约束。
+- `cooldown`：对象，全部 10 个子项均支持局部 PATCH 与热更新（无需重启），包含 `enabled`（默认 `true`）、`rate_limit_minute_seconds`（0–86400，默认 `60`）、`rate_limit_model_seconds`（0–86400，默认 `20`）、`rate_limit_day_seconds`（0–86400，默认 `60`）、`daily_reset_cooldown_enabled`（默认 `true`）、`permission_seconds`（0–86400，默认 `300`）、`auth_seconds`（0–86400，默认 `300`）、`respect_retry_after`（默认 `true`）、`probe_interval_seconds`（0–3600，默认 `20`）与 `congestion_window_seconds`（0–300，默认 `30`）。关闭 `cooldown.enabled` 后立即停止写入并跳过所有临时/配额/权限/鉴权/条款冷却，保留 `disabled`、`expired`、订阅等级过滤与单次请求内防重复切号。详见 [配置参考](configuration.md#账号冷却-cooldown)。
 
 ## 日志与断点续读
 
