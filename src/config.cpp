@@ -196,6 +196,17 @@ json::object Config::to_json(bool portable_paths) const {
             {"stream_idle_seconds", limits.stream_idle_seconds},
             {"max_attempts", limits.max_attempts},
             {"max_continuation_retries", limits.max_continuation_retries}}},
+          {"cooldown",
+           {{"enabled", cooldown.enabled},
+            {"rate_limit_minute_seconds", cooldown.rate_limit_minute_seconds},
+            {"rate_limit_model_seconds", cooldown.rate_limit_model_seconds},
+            {"rate_limit_day_seconds", cooldown.rate_limit_day_seconds},
+            {"daily_reset_cooldown_enabled", cooldown.daily_reset_cooldown_enabled},
+            {"permission_seconds", cooldown.permission_seconds},
+            {"auth_seconds", cooldown.auth_seconds},
+            {"respect_retry_after", cooldown.respect_retry_after},
+            {"probe_interval_seconds", cooldown.probe_interval_seconds},
+            {"congestion_window_seconds", cooldown.congestion_window_seconds}}},
           {"model_aliases", model_aliases},
           {"configured_models", configured_models},
           {"model_defaults", model_defaults},
@@ -284,6 +295,7 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
   }
   for (auto pair : {std::pair{"AIS2API_ADMIN_ORIGINS", "admin_origins"},
                     {"AIS2API_LIMITS", "limits"},
+                    {"AIS2API_COOLDOWN", "cooldown"},
                     {"AIS2API_MODEL_ALIASES", "model_aliases"},
                     {"AIS2API_CONFIGURED_MODELS", "configured_models"},
                     {"AIS2API_MODEL_DEFAULTS", "model_defaults"},
@@ -328,6 +340,33 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
       throw Error(400, "invalid_config", "AIS2API_LIMITS must be an object");
     merge(e.at("limits").as_object(), limit_env);
   }
+  json::object cooldown_env;
+  for (auto pair : {std::pair{"AIS2API_COOLDOWN_ENABLED", "enabled"},
+                    {"AIS2API_COOLDOWN_MINUTE_SECONDS", "rate_limit_minute_seconds"},
+                    {"AIS2API_COOLDOWN_MODEL_SECONDS", "rate_limit_model_seconds"},
+                    {"AIS2API_COOLDOWN_DAY_SECONDS", "rate_limit_day_seconds"},
+                    {"AIS2API_COOLDOWN_DAILY_RESET_ENABLED", "daily_reset_cooldown_enabled"},
+                    {"AIS2API_COOLDOWN_PERMISSION_SECONDS", "permission_seconds"},
+                    {"AIS2API_COOLDOWN_AUTH_SECONDS", "auth_seconds"},
+                    {"AIS2API_COOLDOWN_RESPECT_RETRY_AFTER", "respect_retry_after"},
+                    {"AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS", "probe_interval_seconds"},
+                    {"AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS", "congestion_window_seconds"}}) {
+    auto value = env(pair.first);
+    if (env_exists(pair.first)) {
+      try {
+        cooldown_env[pair.second] = json::parse(value);
+      } catch (...) {
+        throw Error(400, "invalid_config", "Invalid cooldown environment value");
+      }
+    }
+  }
+  if (!cooldown_env.empty()) {
+    if (!e.if_contains("cooldown"))
+      e["cooldown"] = json::object{};
+    if (!e.at("cooldown").is_object())
+      throw Error(400, "invalid_config", "AIS2API_COOLDOWN must be an object");
+    merge(e.at("cooldown").as_object(), cooldown_env);
+  }
   merge(o, e);
   merge(o, overrides);
   auto result = parse_config(std::move(c), std::move(o));
@@ -342,7 +381,7 @@ static Config parse_config(Config c, json::object o) {
   fields(o, {"version", "bind", "port", "api_key", "admin_key", "admin_http_enabled", "admin_origins", "cookie_import_key",
              "cookie_import_max_accounts", "cookie_import_timeout_seconds", "data_dir", "browser_executable",
              "browser_backend", "proxy", "browser_proxy_relay", "headless", "ignore_unsupported_parameters",
-             "search_model_drop_functions", "browser_idle_seconds", "limits", "model_aliases",
+             "search_model_drop_functions", "browser_idle_seconds", "limits", "cooldown", "model_aliases",
              "configured_models", "model_defaults", "tier_quotas", "request_retention_days", "continuation_retry_enabled",
              "nonstream_keepalive_seconds"});
   auto text = [&](const char *k) {
@@ -410,7 +449,7 @@ static Config parse_config(Config c, json::object o) {
   if (retention < 1 || retention > 3650)
     throw Error(400, "invalid_config", "request_retention_days must be 1..3650");
   c.request_retention_days = static_cast<unsigned>(retention);
-  if (!o.at("limits").is_object() || !o.at("model_aliases").is_object() ||
+  if (!o.at("limits").is_object() || !o.at("cooldown").is_object() || !o.at("model_aliases").is_object() ||
       !o.at("configured_models").is_array() ||
       !o.at("model_defaults").is_object() || !o.at("tier_quotas").is_object())
     throw Error(400, "invalid_config", "Invalid configuration container");
@@ -434,6 +473,33 @@ static Config parse_config(Config c, json::object o) {
   c.limits.stream_idle_seconds = n("stream_idle_seconds");
   c.limits.max_attempts = n("max_attempts");
   c.limits.max_continuation_retries = n("max_continuation_retries");
+  auto &cd = o.at("cooldown").as_object();
+  fields(cd, {"enabled", "rate_limit_minute_seconds", "rate_limit_model_seconds",
+              "rate_limit_day_seconds", "daily_reset_cooldown_enabled",
+              "permission_seconds", "auth_seconds", "respect_retry_after",
+              "probe_interval_seconds", "congestion_window_seconds"});
+  auto cd_bool = [&](const char *k) {
+    if (!cd.at(k).is_bool())
+      throw Error(400, "invalid_config", std::string("cooldown.") + k + " must be boolean");
+    return cd.at(k).as_bool();
+  };
+  auto cd_uint = [&](const char *k, unsigned max_value) {
+    auto x = number(cd.at(k));
+    if (x > max_value)
+      throw Error(400, "invalid_config",
+                  std::string("cooldown.") + k + " must be 0.." + std::to_string(max_value));
+    return static_cast<unsigned>(x);
+  };
+  c.cooldown.enabled = cd_bool("enabled");
+  c.cooldown.rate_limit_minute_seconds = cd_uint("rate_limit_minute_seconds", 86400);
+  c.cooldown.rate_limit_model_seconds = cd_uint("rate_limit_model_seconds", 86400);
+  c.cooldown.rate_limit_day_seconds = cd_uint("rate_limit_day_seconds", 86400);
+  c.cooldown.daily_reset_cooldown_enabled = cd_bool("daily_reset_cooldown_enabled");
+  c.cooldown.permission_seconds = cd_uint("permission_seconds", 86400);
+  c.cooldown.auth_seconds = cd_uint("auth_seconds", 86400);
+  c.cooldown.respect_retry_after = cd_bool("respect_retry_after");
+  c.cooldown.probe_interval_seconds = cd_uint("probe_interval_seconds", 3600);
+  c.cooldown.congestion_window_seconds = cd_uint("congestion_window_seconds", 300);
   c.model_aliases = o.at("model_aliases").as_object();
   c.configured_models = o.at("configured_models").as_array();
   c.model_defaults = o.at("model_defaults").as_object();
@@ -445,8 +511,8 @@ static Config parse_config(Config c, json::object o) {
 Config Config::patched(const json::object& patch) const {
   auto o = to_json();
   for (const auto& entry : patch) {
-    if (entry.key() == "limits" && entry.value().is_object())
-      merge(o.at("limits").as_object(), entry.value().as_object());
+    if ((entry.key() == "limits" || entry.key() == "cooldown") && entry.value().is_object())
+      merge(o.at(entry.key()).as_object(), entry.value().as_object());
     else
       o[entry.key()] = entry.value();
   }
@@ -457,7 +523,7 @@ Config Config::patched(const json::object& patch) const {
     const std::string_view next(value->as_string().data(), value->as_string().size());
     validate_admin_password(next, {});
   }
-  // Only limits merge recursively. Model maps and arrays replace the old value.
+  // Only limits and cooldown merge recursively. Model maps and arrays replace the old value.
   return parse_config(*this, std::move(o));
 }
 bool restart_required(const Config& previous, const Config& next) {
@@ -571,6 +637,16 @@ void Config::validate() const {
     throw Error(400, "invalid_config", "Inconsistent resource limits");
   if (!limits.max_continuation_retries || limits.max_continuation_retries > 16)
     throw Error(400, "invalid_config", "max_continuation_retries must be 1..16");
+  if (cooldown.rate_limit_minute_seconds > 86400 ||
+      cooldown.rate_limit_model_seconds > 86400 ||
+      cooldown.rate_limit_day_seconds > 86400 ||
+      cooldown.permission_seconds > 86400 ||
+      cooldown.auth_seconds > 86400)
+    throw Error(400, "invalid_config", "Cooldown durations must be 0..86400 seconds");
+  if (cooldown.probe_interval_seconds > 3600)
+    throw Error(400, "invalid_config", "cooldown.probe_interval_seconds must be 0..3600");
+  if (cooldown.congestion_window_seconds > 300)
+    throw Error(400, "invalid_config", "cooldown.congestion_window_seconds must be 0..300");
 }
 std::optional<std::string> Config::authenticate(std::string_view secret) const {
   if (api_key.empty() || secret.empty() || secret.size() > 4096)

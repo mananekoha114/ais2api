@@ -23,6 +23,18 @@ struct Limits {
     unsigned max_attempts = 3;
     unsigned max_continuation_retries = 1;
 };
+struct CooldownConfig {
+    bool enabled = true;
+    unsigned rate_limit_minute_seconds = 60;
+    unsigned rate_limit_model_seconds = 20;
+    unsigned rate_limit_day_seconds = 60;
+    bool daily_reset_cooldown_enabled = true;
+    unsigned permission_seconds = 300;
+    unsigned auth_seconds = 300;
+    bool respect_retry_after = true;
+    unsigned probe_interval_seconds = 20;
+    unsigned congestion_window_seconds = 30;
+};
 struct Config {
     int version = 1;
     std::string bind = "127.0.0.1";
@@ -66,6 +78,7 @@ struct Config {
     unsigned nonstream_keepalive_seconds = 0;
     unsigned request_retention_days = 90;
     Limits limits;
+    CooldownConfig cooldown;
     json::object model_aliases;
     json::array configured_models;
     json::object model_defaults;

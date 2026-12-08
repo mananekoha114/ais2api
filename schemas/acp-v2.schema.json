@@ -346,6 +346,21 @@
             "max_attempts": { "type": "integer" },
             "max_continuation_retries": { "type": "integer" }
           }
+        },
+        "cooldown": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "rate_limit_minute_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "rate_limit_model_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "rate_limit_day_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "daily_reset_cooldown_enabled": { "type": "boolean" },
+            "permission_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "auth_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "respect_retry_after": { "type": "boolean" },
+            "probe_interval_seconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
+            "congestion_window_seconds": { "type": "integer", "minimum": 0, "maximum": 300 }
+          }
         }
       }
     },
