@@ -97,18 +97,28 @@ TEST_CASE("model quota cooldowns isolate counters and preserve drip recovery", "
     };
     store.failure(id, "m", "rate_limit_minute"); delay_is(60);
     store.failure(id, "m", "rate_limit_minute"); delay_is(60);
-    CHECK(scalar("SELECT count FROM quota_counters WHERE model='m'") == 0);
+    // rate_limit_minute and rate_limit_model never write quota_counters.
+    CHECK(scalar("SELECT COUNT(*) FROM quota_counters WHERE model='m'") == 0);
     CHECK_FALSE(store.choose("m")); REQUIRE(store.choose("other"));
+    store.failure(id, "m", "rate_limit_model"); delay_is(20);
+    store.failure(id, "m", "rate_limit_model"); delay_is(40);
+    store.failure(id, "m", "rate_limit_model"); delay_is(80);
+    CHECK(scalar("SELECT COUNT(*) FROM quota_counters WHERE model='m'") == 0);
+    // A completed generation immediately clears rate_limit_model escalation.
+    store.success(id, "m");
+    REQUIRE(store.choose("m"));
+    store.failure(id, "m", "rate_limit_model"); delay_is(20);
+    store.clear_cooldown(id, "m");
+    // Only rate_limit_day writes and escalates quota_counters (1x/1x/5x/5x/10x).
     store.failure(id, "m", "rate_limit_day"); delay_is(60);
-    store.failure(id, "m", "rate_limit_model"); delay_is(60);
+    store.failure(id, "m", "rate_limit_day"); delay_is(60);
     store.failure(id, "m", "rate_limit_day"); delay_is(300);
     execute("UPDATE failures SET until=0");
     store.success(id, "m");
     CHECK(scalar("SELECT count FROM quota_counters WHERE model='m'") == 3);
-    store.failure(id, "m", "rate_limit_model"); delay_is(300);
-    store.failure(id, "m", "rate_limit_model"); delay_is(600);
-    store.failure(id, "m", "rate_limit_minute", 3600); delay_is(3600);
-    store.failure(id, "m", "rate_limit_minute"); delay_is(3600);
+    store.failure(id, "m", "rate_limit_day"); delay_is(300);
+    store.failure(id, "m", "rate_limit_day"); delay_is(600);
+    store.failure(id, "m", "rate_limit_day", 3600); delay_is(3600);
     CHECK(scalar("SELECT count FROM quota_counters WHERE model='m'") == 5);
     store.failure(id, "m", "permission_temporary");
     auto refreshed = store.merge_verified_accounts({store.account(id)});
@@ -906,4 +916,116 @@ TEST_CASE("accounts whose daily allowance is spent come last without being refus
     store.mark_daily_exhausted(first, "other");
     CHECK(chosen("other", nullptr) == second);
     CHECK(chosen("other", &policy) == second);
+}
+
+TEST_CASE("CooldownConfig controls disabling, custom durations, Retry-After, probes, and legacy DB migration",
+          "[cooldown][state]") {
+    Directory d;
+    Store store(d.path);
+    const auto a = string_or(store.import_accounts(credential("first"))[0].as_object(), "id");
+    const auto b = string_or(store.import_accounts(credential("second"))[0].as_object(), "id");
+
+    // 1. Custom durations, 0 disables a kind, and respect_retry_after toggle.
+    CooldownConfig custom;
+    custom.rate_limit_minute_seconds = 90;
+    custom.rate_limit_model_seconds = 15;
+    custom.permission_seconds = 0;
+    custom.respect_retry_after = true;
+    CHECK(store.failure(a, "m", "permission_temporary", 0, 0, custom) == 0);
+    REQUIRE(store.choose("m", {}, false, nullptr, custom)->id == a);
+    CHECK(store.failure(a, "m", "rate_limit_model", 0, 0, custom) == 15);
+    CHECK(store.failure(a, "m", "rate_limit_model", 0, 0, custom) == 30);
+    CHECK(store.failure(a, "m", "rate_limit_model", 0, 0, custom) == 60);
+    // Short Retry-After shortens rate_limit_minute/model down to floor 5s when respect_retry_after is true.
+    CHECK(store.failure(a, "m", "rate_limit_minute", 12, 0, custom) == 12);
+    CHECK(store.failure(a, "m", "rate_limit_minute", 2, 0, custom) == 5);
+    // respect_retry_after == false ignores upstream Retry-After.
+    custom.respect_retry_after = false;
+    CHECK(store.failure(a, "m", "rate_limit_minute", 12, 0, custom) == 90);
+
+    // 2. cooldown.enabled = false skips writes and bypasses existing cooldowns, but keeps disabled/expired.
+    CooldownConfig disabled_cd;
+    disabled_cd.enabled = false;
+    CHECK(store.failure(b, "m", "rate_limit_minute", 0, 0, disabled_cd) == 0);
+    // Account a is still cooled under default policy, yet choose() picks a immediately when cooldown is disabled.
+    CHECK(store.choose("m", {}, false, nullptr, CooldownConfig{})->id == b);
+    CHECK(store.choose("m", {}, false, nullptr, disabled_cd)->id == a);
+    // rotation_status & rotate_account respect disabled cooldowns.
+    Config cfg_no_cd;
+    cfg_no_cd.cooldown.enabled = false;
+    store.failure(a, "*", "auth");
+    store.failure(b, "*", "auth");
+    CHECK(string_or(store.rotation_status(cfg_no_cd), "next_account_id") == a);
+    CHECK_NOTHROW(store.rotate_account(false));
+    // login_expired STILL marks expired even when cooldown.enabled == false.
+    CHECK(store.failure(b, "m", "login_expired", 0, 0, disabled_cd) == 0);
+    CHECK_FALSE(store.choose("m", {a}, false, nullptr, disabled_cd).has_value());
+
+    // 3. Controlled temporary-cooldown probe admission when all accounts are cooling.
+    store.reset_account(a);
+    store.reset_account(b);
+    CooldownConfig probe_cfg;
+    probe_cfg.probe_interval_seconds = 20;
+    store.failure(a, "m", "rate_limit_model", 100, 0, probe_cfg);
+    store.failure(b, "m", "rate_limit_model", 40, 0, probe_cfg);
+    std::string probed_kind;
+    // Immediately after failure, probe_interval_seconds has not elapsed -> no probe admitted.
+    CHECK_FALSE(store.choose("m", {}, true, nullptr, probe_cfg, &probed_kind).has_value());
+    CHECK(probed_kind.empty());
+    // Backdate updated_at by 25s -> soonest-expiring account (b, 40s < 100s) is admitted once.
+    {
+        sqlite3 *db = nullptr;
+        REQUIRE(sqlite3_open((d.path / "state.sqlite3").string().c_str(), &db) == SQLITE_OK);
+        struct Close { sqlite3 *p; ~Close() { sqlite3_close(p); } } close{db};
+        REQUIRE(sqlite3_exec(db, "UPDATE failures SET updated_at=updated_at-25", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    auto probed = store.choose("m", {}, true, nullptr, probe_cfg, &probed_kind);
+    REQUIRE(probed);
+    CHECK(probed->id == b);
+    CHECK(probed_kind == "rate_limit_model");
+    // b was just probed (last_probe = now), so the next call admits a (not b again).
+    auto probed2 = store.choose("m", {}, true, nullptr, probe_cfg, &probed_kind);
+    REQUIRE(probed2);
+    CHECK(probed2->id == a);
+    // Both now have last_probe = now -> throttled until interval elapses.
+    CHECK_FALSE(store.choose("m", {}, true, nullptr, probe_cfg, &probed_kind).has_value());
+    // Success immediately self-heals b so it is chosen normally without probing.
+    store.success(b, "M");
+    probed_kind.clear();
+    auto healed = store.choose("m", {}, true, nullptr, probe_cfg, &probed_kind);
+    REQUIRE(healed);
+    CHECK(healed->id == b);
+    CHECK(probed_kind.empty());
+    // rate_limit_day and terms_required are NEVER bypassed by temporary-cooldown probes.
+    store.reset_account(a);
+    store.reset_account(b);
+    store.failure(a, "m", "rate_limit_day", 0, 0, probe_cfg);
+    store.failure(b, "m", "terms_required", 0, 0, probe_cfg);
+    {
+        sqlite3 *db = nullptr;
+        REQUIRE(sqlite3_open((d.path / "state.sqlite3").string().c_str(), &db) == SQLITE_OK);
+        struct Close { sqlite3 *p; ~Close() { sqlite3_close(p); } } close{db};
+        REQUIRE(sqlite3_exec(db, "UPDATE failures SET updated_at=updated_at-100", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    CHECK_FALSE(store.choose("m", {}, true, nullptr, probe_cfg, &probed_kind).has_value());
+
+    // 4. Legacy v3 database without updated_at / last_probe migrates cleanly on reopen.
+    Directory legacy_dir;
+    std::string legacy_id;
+    {
+        Store legacy(legacy_dir.path);
+        legacy_id = string_or(legacy.import_accounts(credential("legacy"))[0].as_object(), "id");
+    }
+    {
+        sqlite3 *db = nullptr;
+        REQUIRE(sqlite3_open((legacy_dir.path / "state.sqlite3").string().c_str(), &db) == SQLITE_OK);
+        struct Close { sqlite3 *p; ~Close() { sqlite3_close(p); } } close{db};
+        REQUIRE(sqlite3_exec(db,
+                             "DROP TABLE failures; CREATE TABLE failures(account TEXT REFERENCES accounts(id) "
+                             "ON DELETE CASCADE,model TEXT,until INTEGER,count INTEGER,kind TEXT NOT NULL DEFAULT '',"
+                             "probed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,model))",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    Store reopened(legacy_dir.path);
+    CHECK(reopened.failure(legacy_id, "m", "rate_limit_model") == 20);
 }

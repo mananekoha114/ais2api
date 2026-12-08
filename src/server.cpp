@@ -6,6 +6,7 @@
 
 #include "ais2api/acp.hpp"
 #include "ais2api/backend_router.hpp"
+#include "ais2api/congestion.hpp"
 #include "ais2api/diagnostics.hpp"
 #include "ais2api/download.hpp"
 #include "ais2api/runtime.hpp"
@@ -26,6 +27,7 @@
 #include <boost/beast.hpp>
 #include <boost/beast/websocket.hpp>
 #include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <deque>
 #include <future>
@@ -34,6 +36,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <thread>
 #include <utility>
@@ -48,6 +51,23 @@ std::atomic<unsigned> live_connections{0};
 struct ConnectionSlot {
     ~ConnectionSlot() { live_connections.fetch_sub(1); }
 };
+struct PendingAmbiguousCooldown {
+    std::string account_id;
+    std::string backend;
+    std::string code;
+    int upstream_status = 0;
+    int rpc_code = 0;
+    std::string quota_scope;
+    unsigned retry_after = 0;
+};
+std::chrono::milliseconds jittered_delay(std::chrono::milliseconds base) {
+    if (base.count() <= 0)
+        return base;
+    thread_local std::mt19937_64 rng{std::random_device{}()};
+    std::uniform_real_distribution<double> dist(0.8, 1.2);
+    const auto ms = static_cast<std::int64_t>(std::llround(static_cast<double>(base.count()) * dist(rng)));
+    return std::chrono::milliseconds(std::max<std::int64_t>(1, ms));
+}
 struct Work {
     Protocol protocol = Protocol::gemini;
     std::string model, principal, endpoint;
@@ -468,7 +488,7 @@ class Service {
                 browser_exists = fs::is_regular_file(cfg.browser_executable, ec);
             }
             const bool ready = (!cfg.api_key.empty() || !store_.managed_keys().empty()) &&
-                               store_.choose("readiness").has_value() && browser_exists;
+                               store_.choose("readiness", {}, false, nullptr, cfg.cooldown).has_value() && browser_exists;
             std::lock_guard lock(queue_mutex_);
             return {{"running", true},
                     {"version", version()},
@@ -655,7 +675,7 @@ class Service {
                     {"camoufox", std::move(camoufox)},
                     {"spidermonkey", std::move(spidermonkey)}};
         }
-        if (action == "rotation.next") return {{"preferred_account_id", store_.rotate_account()},
+        if (action == "rotation.next") return {{"preferred_account_id", store_.rotate_account(config().cooldown.enabled)},
             {"browser_prepared", false}};
         if (action == "rotation.clear") {
             store_.clear_cooldown(string_or(command, "id"), string_or(command, "model"));
@@ -824,6 +844,7 @@ class Service {
     Store store_;
     PriceService prices_;
     QuotaService quotas_;
+    ModelCongestionTracker congestion_;
     std::atomic<bool> usage_healthy_{true};
     const bool custom_backend_;
     std::unique_ptr<GenerationBackend> gateway_;
@@ -946,7 +967,7 @@ class Service {
                              for (auto &a : store_.accounts())
                                  if (a.id != only) excluded.push_back(a.id);
                          }
-                         auto account = store_.choose("model_discovery", excluded);
+                         auto account = store_.choose("model_discovery", excluded, false, nullptr, config().cooldown);
                          if (!account)
                              throw Error(503, "no_available_account", "No available account for model discovery");
                          auto values = gateway_->models(*account, shutdown_.get_token());
@@ -983,8 +1004,9 @@ class Service {
                                  else if (e.status == 401)
                                      kind = "auth";
                                  if (!kind.empty()) {
-                                     store_.failure(a.id, "probe", kind);
-                                     count_cooldown(backend, kind);
+                                     const unsigned applied = store_.failure(a.id, "probe", kind, 0, 0, config().cooldown);
+                                     if (applied > 0 || kind == "login_expired")
+                                         count_cooldown(backend, kind);
                                  }
                                  if (!id.empty() || e.code == "cancelled")
                                      throw;
@@ -1168,9 +1190,50 @@ class Service {
             bool switched_backend = false;
             // One stale request-template discard per request.
             bool template_refreshed = false;
+            // One same-account short retry per account on opaque ambiguous 429.
+            bool ambiguous_429_retried = false;
+            std::vector<PendingAmbiguousCooldown> pending_ambiguous_cooldowns;
             unsigned max_attempts = cfg.limits.max_attempts;
             // Which tiers can use the model, and their daily allowances.
             const auto tiers = quotas_.policy(cfg);
+            const auto commit_pending_cooldowns = [&] {
+                for (const auto &item : pending_ambiguous_cooldowns) {
+                    const unsigned applied = store_.failure(
+                        item.account_id, request.model, "rate_limit_model", item.retry_after, 0, cfg.cooldown);
+                    if (applied > 0) {
+                        count_cooldown(item.backend, "rate_limit_model");
+                        emit_event("account.state",
+                                   {{"action", "cooldown"},
+                                    {"account_id", item.account_id},
+                                    {"model", request.model},
+                                    {"kind", "rate_limit_model"},
+                                    {"code", item.code}});
+                    }
+                    log({{"event", "account_failure"},
+                         {"request_id", work->usage->id()},
+                         {"account_id", item.account_id},
+                         {"kind", "rate_limit_model"},
+                         {"code", item.code},
+                         {"upstream_status", item.upstream_status},
+                         {"rpc_code", item.rpc_code},
+                         {"quota_scope", item.quota_scope},
+                         {"retry_after", item.retry_after},
+                         {"cooldown_seconds", applied},
+                         {"daily_exhausted_estimate", false},
+                         {"cooldown_disabled", !cfg.cooldown.enabled}});
+                }
+                pending_ambiguous_cooldowns.clear();
+            };
+            const auto discard_pending_cooldowns = [&](std::string_view reason, std::string_view code) {
+                const auto reverted = pending_ambiguous_cooldowns.size();
+                pending_ambiguous_cooldowns.clear();
+                log({{"event", "upstream_congestion"},
+                     {"request_id", work->usage->id()},
+                     {"reason", reason},
+                     {"code", code},
+                     {"reverted_accounts", reverted},
+                     {"window_seconds", cfg.cooldown.congestion_window_seconds}});
+            };
             // Why no account can take the request: the last real failure of
             // another account; otherwise a tier refusal when every usable
             // account's tier refuses the model; otherwise no usable account.
@@ -1185,10 +1248,21 @@ class Service {
             for (unsigned attempt = 0; attempt < max_attempts; ++attempt) {
                 ++trace.attempts;
                 check_cancel(token);
-                auto account = retry_account ? std::exchange(retry_account, std::nullopt)
-                                             : store_.choose(request.model, excluded, true, tiers.get());
-                if (!account)
+                std::string probed_kind;
+                auto account = retry_account
+                                   ? std::exchange(retry_account, std::nullopt)
+                                   : store_.choose(request.model, excluded, true, tiers.get(), cfg.cooldown,
+                                                   &probed_kind);
+                if (!account) {
+                    commit_pending_cooldowns();
                     throw unavailable();
+                }
+                if (!probed_kind.empty()) {
+                    log({{"event", "cooldown_probe"},
+                         {"request_id", work->usage->id()},
+                         {"account_id", account->id},
+                         {"kind", probed_kind}});
+                }
                 work->usage->begin_attempt(account->id);
                 const std::string backend(gateway_->backend_for(*account));
                 // The tier the page confirmed for this attempt, kept for
@@ -1398,6 +1472,8 @@ class Service {
                         throw Error(502, "incomplete_upstream", "Upstream response ended without a finish reason");
                     count_round();
                     store_.success(account->id, request.model);
+                    congestion_.record_success(request.model, Clock::now());
+                    commit_pending_cooldowns();
                     remember_tier();
                     work->usage->end_attempt();
                     work->usage->producer_done();
@@ -1414,8 +1490,14 @@ class Service {
                     count_round();
                     count_error(backend, e.code);
                     const auto tier = remember_tier();
-                    if (token.stop_requested() || delivered || continuing)
+                    if (token.stop_requested()) {
+                        pending_ambiguous_cooldowns.clear();
                         throw;
+                    }
+                    if (delivered || continuing) {
+                        commit_pending_cooldowns();
+                        throw;
+                    }
                     const bool last = attempt + 1 >= max_attempts;
                     // A page confirming a tier the model refuses explains the
                     // 403: leave the account out of this request without a
@@ -1425,34 +1507,99 @@ class Service {
                         log({{"event", "tier_skip"}, {"request_id", work->usage->id()},
                              {"account_id", account->id}, {"tier", tier}, {"code", e.code}});
                         excluded.push_back(account->id);
-                        if (last) throw unavailable();
+                        ambiguous_429_retried = false;
+                        if (last) {
+                            commit_pending_cooldowns();
+                            throw unavailable();
+                        }
                         continue;
                     }
+                    const auto now = Clock::now();
+                    const auto congestion_window = std::chrono::seconds(cfg.cooldown.congestion_window_seconds);
+                    if (e.code == "upstream_capacity" || (e.status == 503 && e.code == "upstream_error")) {
+                        congestion_.record_upstream_overload(request.model, now);
+                        if (cfg.cooldown.congestion_window_seconds > 0 && !pending_ambiguous_cooldowns.empty())
+                            discard_pending_cooldowns("mixed_503_429", e.code);
+                    }
+                    RetryContext retry_ctx;
+                    retry_ctx.respect_retry_after = cfg.cooldown.respect_retry_after;
+                    retry_ctx.ambiguous_429_retried = ambiguous_429_retried;
+                    bool is_ambiguous_429 = false;
+                    bool congestion_hit = false;
+                    if (e.status == 429 && e.quota_scope == "unknown" && !e.explicit_quota_failure) {
+                        const auto known = tier.empty() ? store_.benefit_tier(account->id) : tier;
+                        const auto used = store_.daily_use(account->id, request.model);
+                        const bool local_daily_exhausted =
+                            used.exhausted || tiers->exhausted(request.model, known, used.requests, used.tokens);
+                        if (!local_daily_exhausted) {
+                            is_ambiguous_429 = true;
+                            const auto reason =
+                                congestion_.classify(request.model, account->id, now, congestion_window);
+                            if (reason == CongestionReason::mixed_503_429) {
+                                congestion_hit = true;
+                                discard_pending_cooldowns("mixed_503_429", e.code);
+                                retry_ctx.model_congested = true;
+                            } else if (reason == CongestionReason::multi_account_429) {
+                                congestion_.record_ambiguous_429(request.model, account->id, now);
+                                discard_pending_cooldowns("multi_account_429", e.code);
+                                throw;
+                            } else {
+                                congestion_.record_ambiguous_429(request.model, account->id, now);
+                                auto probe_excluded = excluded;
+                                probe_excluded.push_back(account->id);
+                                const bool has_other_candidate =
+                                    store_.choose(request.model, probe_excluded, false, tiers.get(), cfg.cooldown)
+                                        .has_value();
+                                retry_ctx.allow_same_account_429_retry =
+                                    !last && ((attempt + 2 < max_attempts) || !has_other_candidate);
+                            }
+                        }
+                    }
                     const bool was_recovered = recovered;
-                    auto decision = classify_failure(e, attempt, recovered, template_refreshed);
+                    auto decision = classify_failure(e, attempt, recovered, template_refreshed, retry_ctx);
                     // Without an attempt left a recovery cannot run; judge the
                     // failure as if the recovery had already failed.
                     if (last && (decision.action == FailureAction::rebuild_session ||
                                  decision.action == FailureAction::restart_browser))
-                        decision = classify_failure(e, attempt, true, template_refreshed);
+                        decision = classify_failure(e, attempt, true, template_refreshed, retry_ctx);
                     switch (decision.action) {
                     case FailureAction::fail:
+                        commit_pending_cooldowns();
                         throw;
                     case FailureAction::retry_same: {
-                        if (last) throw;
+                        if (is_ambiguous_429 && !retry_ctx.model_congested)
+                            ambiguous_429_retried = true;
+                        if (last) {
+                            commit_pending_cooldowns();
+                            throw;
+                        }
                         // generate() re-encodes the body and obtains a new snapshot.
                         retry_account = account;
-                        if (decision.delay.count()) {
+                        const auto wait_delay = jittered_delay(decision.delay);
+                        log({{"event", "upstream_retry"},
+                             {"request_id", work->usage->id()},
+                             {"account_id", account->id},
+                             {"code", e.code},
+                             {"upstream_status", e.upstream_status},
+                             {"rpc_code", e.rpc_code},
+                             {"quota_scope", e.quota_scope},
+                             {"retry_after", e.retry_after},
+                             {"delay_ms", wait_delay.count()},
+                             {"congestion", congestion_hit}});
+                        if (wait_delay.count()) {
                             std::mutex wait_mutex;
                             std::condition_variable_any wake;
                             std::unique_lock wait_lock(wait_mutex);
-                            wake.wait_for(wait_lock, token, decision.delay, [] { return false; });
+                            wake.wait_for(wait_lock, token, wait_delay, [] { return false; });
                             check_cancel(token);
                         }
                         continue;
                     }
                     case FailureAction::refresh_template:
-                        if (last) throw;
+                        if (last) {
+                            commit_pending_cooldowns();
+                            throw;
+                        }
                         template_refreshed = true;
                         // The page captures a new template on the next attempt;
                         // the request keeps its single session recovery.
@@ -1474,7 +1621,7 @@ class Service {
                         retry_account = account;
                         continue;
                     }
-                    case FailureAction::cool_and_switch:
+                    case FailureAction::cool_and_switch: {
                         if (was_recovered && !switched_backend &&
                             (decision.cooldown == "permission_temporary" || decision.cooldown == "permission")) {
                             if (auto *router = dynamic_cast<BackendRouter *>(gateway_.get())) {
@@ -1499,7 +1646,22 @@ class Service {
                                 }
                             }
                         }
+                        if (is_ambiguous_429 && decision.cooldown == "rate_limit_model" &&
+                            cfg.cooldown.congestion_window_seconds > 0) {
+                            pending_ambiguous_cooldowns.push_back(
+                                {account->id, backend, e.code, e.upstream_status, e.rpc_code, e.quota_scope,
+                                 e.retry_after});
+                            previous = e;
+                            excluded.push_back(account->id);
+                            ambiguous_429_retried = false;
+                            if (last) {
+                                commit_pending_cooldowns();
+                                throw;
+                            }
+                            continue;
+                        }
                         std::int64_t until_reset = 0;
+                        bool daily_exhausted_estimate = false;
                         if (decision.cooldown == "rate_limit_day") {
                             // When the local estimate agrees that the day's
                             // allowance is spent, wait for the reset instead of
@@ -1507,29 +1669,50 @@ class Service {
                             // comes last for the model until the reset.
                             const auto known = tier.empty() ? store_.benefit_tier(account->id) : tier;
                             const auto used = store_.daily_use(account->id, request.model);
-                            if (tiers->exhausted(request.model, known, used.requests, used.tokens))
+                            daily_exhausted_estimate =
+                                tiers->exhausted(request.model, known, used.requests, used.tokens);
+                            if (cfg.cooldown.daily_reset_cooldown_enabled && daily_exhausted_estimate)
                                 until_reset = next_quota_reset(unix_seconds());
                             store_.mark_daily_exhausted(account->id, request.model);
                         }
-                        store_.failure(account->id, request.model, decision.cooldown, e.retry_after, until_reset);
-                        count_cooldown(backend, decision.cooldown);
-                        emit_event("account.state",
-                                   {{"action", "cooldown"},
-                                    {"account_id", account->id},
-                                    {"model", request.model},
-                                    {"kind", decision.cooldown},
-                                    {"code", e.code}});
-                        log({{"event", "account_failure"}, {"request_id", work->usage->id()},
-                             {"account_id", account->id}, {"kind", decision.cooldown}, {"code", e.code}});
+                        const unsigned applied = store_.failure(
+                            account->id, request.model, decision.cooldown, e.retry_after, until_reset, cfg.cooldown);
+                        if (applied > 0 || decision.cooldown == "login_expired") {
+                            count_cooldown(backend, decision.cooldown);
+                            emit_event("account.state",
+                                       {{"action", "cooldown"},
+                                        {"account_id", account->id},
+                                        {"model", request.model},
+                                        {"kind", decision.cooldown},
+                                        {"code", e.code}});
+                        }
+                        log({{"event", "account_failure"},
+                             {"request_id", work->usage->id()},
+                             {"account_id", account->id},
+                             {"kind", decision.cooldown},
+                             {"code", e.code},
+                             {"upstream_status", e.upstream_status},
+                             {"rpc_code", e.rpc_code},
+                             {"quota_scope", e.quota_scope},
+                             {"retry_after", e.retry_after},
+                             {"cooldown_seconds", applied},
+                             {"daily_exhausted_estimate", daily_exhausted_estimate},
+                             {"cooldown_disabled", !cfg.cooldown.enabled}});
                         previous = e;
                         excluded.push_back(account->id);
-                        if (last) throw;
+                        ambiguous_429_retried = false;
+                        if (last) {
+                            commit_pending_cooldowns();
+                            throw;
+                        }
                         // The next account's session replaces this context; the
                         // browser process itself stays up.
                         continue;
                     }
+                    }
                 }
             }
+            commit_pending_cooldowns();
             throw Error(502, "generation_failed", "Generation failed");
         } catch (const Error &e) {
             trace.error = e.code;
