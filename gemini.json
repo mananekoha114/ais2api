@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "https://aistudio.google.com/docs/pricing",
-  "published_at": "2026-12-03T07:12:15Z",
+  "published_at": "2026-12-08T18:19:05Z",
   "currency": "USD",
   "unit": "USD per 1M tokens",
   "service_tier": "standard",
@@ -362,6 +362,22 @@
     },
     "gemini-nano-banana-2.1": {
       "name": "Gemini Nano Banana 2.1",
+      "periods": [
+        {
+          "from": null,
+          "tiers": [
+            {
+              "above_tokens": 0,
+              "input": 1.5,
+              "output": 7.5,
+              "cache_read": null
+            }
+          ]
+        }
+      ]
+    },
+    "gemini-nano-banana-3": {
+      "name": "Gemini Nano Banana 3",
       "periods": [
         {
           "from": null,
