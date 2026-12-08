@@ -1030,6 +1030,11 @@ void SpiderMonkeyGateway::Impl::send(const Request &request, const Account &acco
         state["pending"] = sm::relay_chunk(++transfer.sequence, *bytes);
         return state;
     };
+    io.abort = [&] {
+        transfer.exchange.reset();
+        close_answer();
+        transfer.done = true;
+    };
     io.completed = [&] {
         phase = "generation_complete";
         if (Clock::now() - cookies_saved_at >= 300s) persist_cookies(account);

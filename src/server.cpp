@@ -1244,6 +1244,16 @@ class Service {
                         request, *account,
                         [&](GenerationEvent next) {
                             check_cancel(token);
+                            if (next.kind == GenerationEvent::Kind::stream_diagnostic) {
+                                auto record = std::move(next.data);
+                                record["event"] = "generation_stream_terminal";
+                                record["request_id"] = work->usage->id();
+                                record["account_id"] = account->id;
+                                record["backend"] = backend;
+                                record["round"] = round;
+                                log(std::move(record));
+                                return;
+                            }
                             if (next.kind == GenerationEvent::Kind::continuation_failed) {
                                 count_round();
                                 count_error(backend, string_or(next.data, "error"));

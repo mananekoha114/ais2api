@@ -30,7 +30,7 @@ struct Request {
 };
 struct GenerationEvent {
     enum class Kind { chunk, round_finished, continuation_started, continuation_failed,
-                      continuation_retry_started };
+                      continuation_retry_started, stream_diagnostic };
     Kind kind = Kind::chunk;
     json::object data;
     GenerationEvent(json::object value) : data(std::move(value)) {}

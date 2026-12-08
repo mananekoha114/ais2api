@@ -89,3 +89,14 @@ TEST_CASE("Console uncolored log lines omit ANSI escape sequences", "[console]")
     CHECK(plain.find('\x1b') == std::string::npos);
     CHECK(plain.find("错误") != std::string::npos);
 }
+
+TEST_CASE("Console log lines format generation_stream_terminal events", "[console]") {
+    const std::string_view early_closed =
+        R"({"event":"generation_stream_terminal","request_id":"chatcmpl-1","account_id":"acc_1","backend":"camoufox","round":1,"reason":"PROHIBITED_CONTENT","parser_complete":false,"early_closed":true,"idle_before_terminal_ms":1200,"terminal_to_done_ms":2000})";
+    const std::string_view natural_closed =
+        R"({"event":"generation_stream_terminal","request_id":"chatcmpl-afc7e1e44098","account_id":"acc_1","backend":"camoufox","round":1,"reason":"PROHIBITED_CONTENT","parser_complete":true,"early_closed":false,"idle_before_terminal_ms":350,"terminal_to_done_ms":12})";
+    CHECK(body(early_closed) ==
+          "警告 流式终态提前收尾  PROHIBITED_CONTENT  前等待 1.2s  收尾 2.0s  chatcmpl-1");
+    CHECK(body(natural_closed) ==
+          "提示 内容拦截终态    PROHIBITED_CONTENT  前等待 350ms  收尾 12ms  chatcmpl-afc7e1e4…");
+}

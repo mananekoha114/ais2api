@@ -33,6 +33,12 @@ inline json::object pending(std::string_view bytes, std::int64_t sequence = 1) {
             {"status", 200},
             {"benefitTier", "pro"}};
 }
+inline json::object idle(int status = 200) {
+    return {{"pending", nullptr},
+            {"done", false},
+            {"status", status},
+            {"benefitTier", "pro"}};
+}
 inline json::object done() {
     return {{"pending", nullptr},
             {"done", true},
@@ -93,7 +99,7 @@ struct Script {
     std::vector<Clock::time_point> sent_at;
     std::function<void(std::size_t, const std::function<void()> &)> before_send;
     std::function<void(std::size_t, std::size_t)> before_next;
-    std::size_t starts = 0, current = 0, position = 0, completions = 0;
+    std::size_t starts = 0, current = 0, position = 0, completions = 0, aborts = 0;
 
     browser_detail::GenerationIO io(const Request &request) {
         browser_detail::GenerationIO result;
@@ -119,6 +125,7 @@ struct Script {
                 before_next(current, position);
             return attempts.at(current).at(position++);
         };
+        result.abort = [this] { ++aborts; };
         result.completed = [this] { ++completions; };
         return result;
     }
