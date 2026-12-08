@@ -8,7 +8,7 @@ import { activeRequest, attemptLabel, attemptsSummary, costKinds, costReasons, d
 
 const props = defineProps<{ record: RequestDetail | null; error: string; loading: boolean; accountName: (id: string) => string }>()
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ refresh: [] }>()
+const emit = defineEmits<{ refresh: []; viewLogs: [id: string] }>()
 const timestamp = (ms: number | null) => formatTimestamp(ms == null ? null : ms / 1000)
 const duration = (ms: number | null) => ms == null ? '—' : `${(ms / 1000).toFixed(3)} 秒`
 const settings = computed(() => generationSettings(props.record?.settings ?? {}))
@@ -99,6 +99,7 @@ const endpoint = { chat_completions: 'Chat Completions', responses: 'Responses',
       <p v-if="!record.attempts.length" class="t-secondary">请求尚未进入上游执行。</p>
     </template>
     <template #footer>
+      <button v-if="record" type="button" class="btn" @click="emit('viewLogs', record.id)">查看日志</button>
       <button v-if="record && activeRequest(record.status)" class="btn" :disabled="loading" @click="emit('refresh')">刷新</button>
       <button class="btn accent" @click="open = false">关闭</button>
     </template>

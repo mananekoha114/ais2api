@@ -1,9 +1,57 @@
-import { ApiError, rawRequest } from './client'
-import type { LogPage, RawLogPage } from './types'
+import { ApiError, api, rawRequest } from './client'
+import type { LogLevel, LogPage, RawLogPage } from './types'
 
 export type LogBatch = LogPage | RawLogPage
 
 export const isRaw = (batch: LogBatch): batch is RawLogPage => 'encoding' in batch
+
+export interface LogQueryOptions {
+  source?: string
+  cursor?: string
+  limit?: number
+  tail?: number
+  tail_bytes?: number
+  min_level?: LogLevel
+  events?: string | string[]
+  request_id?: string
+  account_id?: string
+  q?: string
+}
+
+/** Builds query params for `/logs` and `/logs/stream`, enforcing contract mutual exclusions. */
+export function buildLogQuery(options: LogQueryOptions): Record<string, string | number | undefined> {
+  const events = Array.isArray(options.events) ? options.events.filter(Boolean).join(',') : options.events
+  const hasExplicitCursor = options.cursor !== undefined && options.cursor !== '' && options.cursor !== '0'
+  const isJournal = !options.source
+  const useTail = isJournal && !hasExplicitCursor && options.tail !== undefined
+  const useTailBytes = !isJournal && !hasExplicitCursor && options.tail_bytes !== undefined
+  return {
+    source: options.source || undefined,
+    cursor: !useTail && !useTailBytes && options.cursor !== undefined && options.cursor !== '' ? options.cursor : undefined,
+    limit: options.limit,
+    tail: useTail ? options.tail : undefined,
+    tail_bytes: useTailBytes ? options.tail_bytes : undefined,
+    min_level: options.min_level || undefined,
+    events: events || undefined,
+    request_id: options.request_id || undefined,
+    account_id: options.account_id || undefined,
+    q: options.q || undefined,
+  }
+}
+
+export async function readLogs(options: LogQueryOptions & { signal?: AbortSignal } = {}): Promise<LogBatch> {
+  return api.get<LogBatch>('/logs', {
+    query: buildLogQuery(options),
+    signal: options.signal,
+  })
+}
+
+export interface ReadLogStreamOptions extends LogQueryOptions {
+  cursor?: string
+  signal: AbortSignal
+  onOpen?: () => void
+  onBatch: (batch: LogBatch, cursor: string) => void
+}
 
 /**
  * Reads `/logs/stream` with an authenticated fetch (EventSource cannot send an
@@ -11,17 +59,27 @@ export const isRaw = (batch: LogBatch): batch is RawLogPage => 'encoding' in bat
  * input is buffered until a blank line. Resolves with the last handled cursor
  * when the server closes the stream.
  */
-export async function readLogStream(options: {
-  source?: string
-  cursor: string
-  signal: AbortSignal
-  onOpen?: () => void
-  onBatch: (batch: LogBatch, cursor: string) => void
-}): Promise<string> {
-  let cursor = options.cursor
+export async function readLogStream(options: ReadLogStreamOptions): Promise<string> {
+  let cursor = options.cursor ?? ''
+  const hasExplicitCursor = cursor !== '' && cursor !== '0'
+  const isJournal = !options.source
+  const useTail = isJournal && !hasExplicitCursor && options.tail !== undefined
+  const useTailBytes = !isJournal && !hasExplicitCursor && options.tail_bytes !== undefined
+
+  const headers: Record<string, string> = { Accept: 'text/event-stream' }
+  if (!useTail && !useTailBytes && cursor !== '') headers['Last-Event-ID'] = cursor
+
+  const query = buildLogQuery({
+    ...options,
+    cursor: undefined,
+    limit: options.limit ?? 500,
+    tail: useTail ? options.tail : undefined,
+    tail_bytes: useTailBytes ? options.tail_bytes : undefined,
+  })
+
   const response = await rawRequest('GET', '/logs/stream', {
-    query: { source: options.source, limit: 500 },
-    headers: { Accept: 'text/event-stream', 'Last-Event-ID': cursor },
+    query,
+    headers,
     signal: options.signal,
   })
   if (!response.body) throw new ApiError('浏览器不支持流式读取', 0, 'stream_unsupported')

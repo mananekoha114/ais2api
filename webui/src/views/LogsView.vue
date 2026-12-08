@@ -1,29 +1,61 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import FIcon from '../components/FIcon.vue'
 import FInfoBar from '../components/FInfoBar.vue'
 import FToggle from '../components/FToggle.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import { ApiError, api, describeError } from '../api/client'
-import { base64ToBytes, isRaw, readLogStream, type LogBatch } from '../api/logs'
-import type { LogSource } from '../api/types'
+import { base64ToBytes, isRaw, readLogStream, readLogs, type LogBatch } from '../api/logs'
+import type { JournalEntry, LogLevel, LogSource } from '../api/types'
 import { downloadFile } from '../stores/ui'
-import { formatBytes, formatTimestamp } from '../utils/format'
+import { formatTimestamp } from '../utils/format'
+import {
+  CATEGORY_OPTIONS,
+  effectiveLevel,
+  eventCategory,
+  eventLabel,
+  exportJournalJsonl,
+  exportRawLog,
+  formatSourceOption,
+  isRoutineHttpRequest,
+  journalTone,
+  matchesLevelFilter,
+  rawTone,
+  searchableJournalText,
+  summarizeJournal,
+  visibleRawSources,
+  type LevelFilter,
+  type LogCategory,
+  type LogTone,
+} from '../utils/logs'
 
 interface Line {
   n: number
+  cursor?: string
   text: string
   /** Structured journal record; absent for raw sources. */
   record?: Record<string, unknown>
   event?: string
+  label?: string
+  level?: LogLevel
+  category?: Exclude<LogCategory, 'all'>
+  routineHttp?: boolean
+  requestId?: string
+  accountId?: string
+  searchText: string
   time?: number
-  tone?: 'critical' | 'caution' | ''
+  tone: LogTone
 }
 
 const MAX_LINES = 20000
 const RENDER_LIMIT = 1500
-const RAW_TAIL_BYTES = 512 * 1024
+const JOURNAL_TAIL_COUNT = 500
+const RAW_TAIL_BYTES = 262144
+
+const route = useRoute()
+const router = useRouter()
 
 const sources = ref<LogSource[]>([])
 const sourceId = ref('') // '' = structured management journal
@@ -31,6 +63,15 @@ const tailOnly = ref(true)
 const following = ref(true)
 const wrap = ref(true)
 const query = ref('')
+const levelFilter = ref<LevelFilter>('all')
+const category = ref<LogCategory>('all')
+const hideRoutineHttp = ref(true)
+const focusRequestId = ref('')
+const focusAccountId = ref('')
+const focusLoading = ref(false)
+const focusError = ref('')
+const rawTruncatedHead = ref(false)
+
 const state = ref<'idle' | 'connecting' | 'live' | 'retrying' | 'paused'>('idle')
 const error = ref('')
 const notice = ref('')
@@ -40,6 +81,7 @@ const viewport = ref<HTMLElement>()
 
 // Lines live outside Vue's reactivity; `version` is bumped once per frame.
 let lines: Line[] = []
+let focusLines: Line[] = []
 let counter = 0
 const version = ref(0)
 let frame = 0
@@ -52,10 +94,13 @@ const schedule = () => {
 }
 
 let controller: AbortController | null = null
-let cursor = '0'
+let focusController: AbortController | null = null
+let cursor = ''
 let decoder = new TextDecoder()
 let partial = ''
-let dropFirstLine = false
+
+const filteredSources = computed(() => visibleRawSources(sources.value))
+const hasFocus = computed(() => Boolean(focusRequestId.value || focusAccountId.value))
 
 async function loadSources() {
   try {
@@ -65,78 +110,50 @@ async function loadSources() {
   }
 }
 
-// Journal event names emitted by the service, with short descriptions.
-const EVENT_LABELS: Record<string, string> = {
-  listening: '服务开始监听',
-  stopped: '服务已停止',
-  http_request: 'HTTP 请求',
-  config_saved: '配置已保存',
-  maintenance_started: '维护任务开始',
-  maintenance_done: '维护任务完成',
-  maintenance_failed: '维护任务失败',
-  generation: '生成完成',
-  generation_attempt: '生成尝试',
-  generation_parameters_ignored: '已忽略不支持的参数',
-  account_failure: '账号失败并冷却',
-  session_recovery: '会话就地恢复后重试',
-  browser_failure: '浏览器适配失败',
-  cookie_import: 'Cookie 导入',
-  cookie_import_failed: 'Cookie 导入失败',
-  setup_stage: '安装阶段',
-  setup_download: '安装下载',
-  runtime_leftovers_removed: '已清理残留的临时目录',
-  backend_deprecated: '仍在使用已弃用的浏览器后端',
-}
-
-function journalTone(record: Record<string, unknown>): Line['tone'] {
-  const event = String(record.event ?? '')
-  const status = typeof record.status === 'number' ? record.status : 0
-  // Account failures put one account on cooldown; the service keeps working.
-  if (event === 'account_failure') return 'caution'
-  if (/fail|error/.test(event) || status >= 500) return 'critical'
-  if (status >= 400 || /ignored|cooldown|retry|expired|recovery/.test(event)) return 'caution'
-  return ''
-}
-
-function summarize(record: Record<string, unknown>): string {
-  return Object.entries(record)
-    .filter(([key, value]) => !['timestamp', 'event', 'id'].includes(key) && value !== '' && value !== null)
-    .map(([key, value]) => `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`)
-    .join('  ')
+function toJournalLine(entry: JournalEntry): Line {
+  const record = entry.record ?? {}
+  const event = String(record.event ?? 'record')
+  const level = effectiveLevel(record)
+  const text = summarizeJournal(record)
+  return {
+    n: counter++,
+    cursor: entry.cursor,
+    record,
+    event,
+    label: eventLabel(record),
+    level,
+    category: eventCategory(event),
+    routineHttp: isRoutineHttpRequest(record),
+    requestId: typeof record.request_id === 'string' ? record.request_id : undefined,
+    accountId: typeof record.account_id === 'string' ? record.account_id : undefined,
+    searchText: searchableJournalText(record, text),
+    time: typeof record.timestamp === 'number' ? record.timestamp : undefined,
+    text,
+    tone: journalTone(record),
+  }
 }
 
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g
-function rawTone(text: string): Line['tone'] {
-  if (/\b(error|fatal|fail(ed|ure)?)\b/i.test(text)) return 'critical'
-  if (/\bwarn(ing)?\b/i.test(text)) return 'caution'
-  return ''
-}
 
 function append(batch: LogBatch) {
   if (isRaw(batch)) {
+    if (batch.truncated_head) rawTruncatedHead.value = true
     if (!batch.data) return
     partial += decoder.decode(base64ToBytes(batch.data), { stream: true })
     const parts = partial.split('\n')
     partial = parts.pop() ?? ''
     for (let text of parts) {
-      if (dropFirstLine) {
-        dropFirstLine = false
-        continue
-      }
       text = text.replace(/\r$/, '').replace(ANSI, '')
-      lines.push({ n: counter++, text, tone: rawTone(text) })
+      lines.push({
+        n: counter++,
+        text,
+        searchText: text.toLowerCase(),
+        tone: rawTone(text),
+      })
     }
   } else {
     for (const entry of batch.entries) {
-      const record = entry.record ?? {}
-      lines.push({
-        n: counter++,
-        record,
-        event: String(record.event ?? 'record'),
-        time: typeof record.timestamp === 'number' ? record.timestamp : undefined,
-        text: summarize(record),
-        tone: journalTone(record),
-      })
+      lines.push(toJournalLine(entry))
     }
   }
   if (lines.length > MAX_LINES) lines = lines.slice(lines.length - MAX_LINES)
@@ -145,19 +162,11 @@ function append(batch: LogBatch) {
 
 function resetBuffer() {
   lines = []
-  counter = 0
   partial = ''
   decoder = new TextDecoder()
+  rawTruncatedHead.value = false
   expanded.value = null
   version.value++
-}
-
-function startCursor(): string {
-  if (!sourceId.value || !tailOnly.value) return '0'
-  const bytes = sources.value.find((s) => s.id === sourceId.value)?.bytes ?? 0
-  const start = Math.max(0, bytes - RAW_TAIL_BYTES)
-  dropFirstLine = start > 0
-  return String(start)
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -165,6 +174,21 @@ const sleep = (ms: number, signal: AbortSignal) =>
     const t = setTimeout(resolve, ms)
     signal.addEventListener('abort', () => (clearTimeout(t), resolve()))
   })
+
+function streamStartOptions() {
+  const hasResumeCursor = cursor !== '' && cursor !== '0'
+  if (!sourceId.value) {
+    return {
+      cursor: hasResumeCursor ? cursor : '0',
+      tail: hasResumeCursor ? undefined : JOURNAL_TAIL_COUNT,
+    }
+  }
+  return {
+    source: sourceId.value,
+    cursor: hasResumeCursor ? cursor : tailOnly.value ? undefined : '0',
+    tail_bytes: !hasResumeCursor && tailOnly.value ? RAW_TAIL_BYTES : undefined,
+  }
+}
 
 async function follow() {
   controller?.abort()
@@ -175,9 +199,10 @@ async function follow() {
   while (!local.signal.aborted) {
     state.value = 'connecting'
     try {
+      const start = streamStartOptions()
       cursor = await readLogStream({
-        source: sourceId.value || undefined,
-        cursor,
+        ...start,
+        limit: 500,
         signal: local.signal,
         onOpen: () => {
           state.value = 'live'
@@ -194,8 +219,7 @@ async function follow() {
       if (e instanceof ApiError && e.reason === 'log_truncated') {
         notice.value = '日志文件已被截断或轮换，已从头重新读取。'
         resetBuffer()
-        cursor = '0'
-        dropFirstLine = false
+        cursor = ''
         continue
       }
       if (e instanceof ApiError && (e.status === 401 || e.status === 404)) {
@@ -222,7 +246,7 @@ function restart() {
   stop(false)
   resetBuffer()
   notice.value = ''
-  cursor = startCursor()
+  cursor = ''
   if (following.value) follow()
   else readOnce()
 }
@@ -235,7 +259,12 @@ async function readOnce() {
   state.value = 'connecting'
   try {
     for (;;) {
-      const batch = await api.get<LogBatch>('/logs', { query: { source: sourceId.value || undefined, cursor, limit: 500 }, signal: local.signal })
+      const start = streamStartOptions()
+      const batch = await readLogs({
+        ...start,
+        limit: 500,
+        signal: local.signal,
+      })
       append(batch)
       cursor = batch.next_cursor
       if (!batch.has_more || local.signal.aborted) break
@@ -249,29 +278,188 @@ async function readOnce() {
   }
 }
 
+function singleQuery(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim()
+  return ''
+}
+
+function syncFocusToRoute(reqId: string, accId: string) {
+  const currentReq = singleQuery(route.query.request_id)
+  const currentAcc = singleQuery(route.query.account_id)
+  if (currentReq === reqId && currentAcc === accId) return
+  const nextQuery: LocationQueryRaw = { ...route.query }
+  if (reqId) nextQuery.request_id = reqId
+  else delete nextQuery.request_id
+  if (accId) nextQuery.account_id = accId
+  else delete nextQuery.account_id
+  void router.replace({ query: nextQuery }).catch(() => {})
+}
+
+async function fetchFocusHistory(reqId: string, accId: string) {
+  focusController?.abort()
+  if (!reqId && !accId) {
+    focusController = null
+    focusLines = []
+    focusLoading.value = false
+    focusError.value = ''
+    version.value++
+    return
+  }
+  const local = new AbortController()
+  focusController = local
+  focusLoading.value = true
+  focusError.value = ''
+  focusLines = []
+  version.value++
+  try {
+    const batch = await readLogs({
+      request_id: reqId || undefined,
+      account_id: accId || undefined,
+      tail: JOURNAL_TAIL_COUNT,
+      signal: local.signal,
+    })
+    if (local.signal.aborted) return
+    if (!isRaw(batch)) {
+      focusLines = batch.entries.map(toJournalLine)
+      version.value++
+    }
+  } catch (e) {
+    if (!local.signal.aborted) focusError.value = describeError(e)
+  } finally {
+    if (focusController === local) focusLoading.value = false
+  }
+}
+
+function applyFocus(reqId: string, accId: string, syncRoute = true) {
+  const cleanReq = reqId.trim()
+  const cleanAcc = accId.trim()
+  if (!cleanReq && !cleanAcc) {
+    clearFocus(syncRoute)
+    return
+  }
+  const changed = focusRequestId.value !== cleanReq || focusAccountId.value !== cleanAcc
+  focusRequestId.value = cleanReq
+  focusAccountId.value = cleanAcc
+  if (sourceId.value) sourceId.value = ''
+  if (syncRoute) syncFocusToRoute(cleanReq, cleanAcc)
+  if (changed || (!focusLines.length && !focusLoading.value)) {
+    void fetchFocusHistory(cleanReq, cleanAcc)
+  }
+}
+
+function focusRequest(id: string) {
+  applyFocus(id, '', true)
+}
+
+function focusAccount(id: string) {
+  applyFocus('', id, true)
+}
+
+function clearFocus(syncRoute = true) {
+  focusController?.abort()
+  focusController = null
+  focusRequestId.value = ''
+  focusAccountId.value = ''
+  focusLoading.value = false
+  focusError.value = ''
+  focusLines = []
+  if (syncRoute) syncFocusToRoute('', '')
+  version.value++
+}
+
 watch(following, (value) => {
   if (value) follow()
   else stop()
 })
 watch([sourceId, tailOnly], restart)
+watch(
+  () => [singleQuery(route.query.request_id), singleQuery(route.query.account_id)] as const,
+  ([reqId, accId]) => {
+    if (reqId === focusRequestId.value && accId === focusAccountId.value) return
+    applyFocus(reqId, accId, false)
+  },
+)
 
 onMounted(async () => {
+  const initialReq = singleQuery(route.query.request_id)
+  const initialAcc = singleQuery(route.query.account_id)
+  if (initialReq || initialAcc) {
+    applyFocus(initialReq, initialAcc, false)
+  }
   await loadSources()
   restart()
 })
+
 onBeforeUnmount(() => {
   stop(false)
+  focusController?.abort()
+  focusController = null
   cancelAnimationFrame(frame)
 })
 
-// ---------- Rendering ----------
-const visible = computed(() => {
+// ---------- Filtering & Rendering ----------
+
+function activeDataset(): Line[] {
+  if (!sourceId.value && hasFocus.value) {
+    const req = focusRequestId.value
+    const acc = focusAccountId.value
+    const merged: Line[] = []
+    const seen = new Set<string>()
+    const keyOf = (line: Line) => line.cursor || (typeof line.record?.id === 'string' && line.record.id ? `id:${line.record.id}` : '')
+    const matchesFocus = (line: Line) => (!req || line.requestId === req) && (!acc || line.accountId === acc)
+    for (const line of focusLines) {
+      if (!matchesFocus(line)) continue
+      const key = keyOf(line)
+      if (key) seen.add(key)
+      merged.push(line)
+    }
+    for (const line of lines) {
+      if (!matchesFocus(line)) continue
+      const key = keyOf(line)
+      if (key && seen.has(key)) continue
+      if (key) seen.add(key)
+      merged.push(line)
+    }
+    return merged
+  }
+  return lines
+}
+
+const baseLines = computed(() => {
   void version.value
+  const dataset = activeDataset()
+  if (sourceId.value) return dataset
+  return dataset.filter((line) => {
+    if (hideRoutineHttp.value && !focusRequestId.value && line.routineHttp) return false
+    if (category.value !== 'all' && line.category !== category.value) return false
+    return true
+  })
+})
+
+const levelCounts = computed(() => {
+  let warn = 0
+  let err = 0
+  for (const line of baseLines.value) {
+    if (line.level === 'error' || (!line.level && line.tone === 'critical')) err++
+    else if (line.level === 'warn' || (!line.level && line.tone === 'caution')) warn++
+  }
+  return { warn, error: err, warnAndError: warn + err }
+})
+
+const visible = computed(() => {
   const q = query.value.trim().toLowerCase()
-  const matched = q
-    ? lines.filter((l) => l.text.toLowerCase().includes(q) || l.event?.toLowerCase().includes(q) || (l.event && EVENT_LABELS[l.event]?.includes(q)))
-    : lines
+  const matched = baseLines.value.filter((line) => {
+    if (!matchesLevelFilter(line.level, line.tone, levelFilter.value)) return false
+    if (q && !line.searchText.includes(q)) return false
+    return true
+  })
   return { total: matched.length, rows: matched.slice(-RENDER_LIMIT) }
+})
+
+const hasBuffer = computed(() => {
+  void version.value
+  return activeDataset().length > 0
 })
 
 function onScroll() {
@@ -301,14 +489,26 @@ const stateLabel = computed(
     })[state.value],
 )
 
-function download() {
+function download(redacted: boolean) {
   const isJournal = !sourceId.value
-  const body = lines.map((l) => (isJournal ? JSON.stringify(l.record) : l.text)).join('\n') + '\n'
-  downloadFile(`ais2api-${sourceId.value || 'journal'}-${new Date().toISOString().replace(/[:.]/g, '-')}.${isJournal ? 'jsonl' : 'log'}`, body, 'text/plain')
+  const dataset = activeDataset()
+  const body = isJournal
+    ? exportJournalJsonl(
+        dataset.map((l) => l.record ?? {}),
+        redacted,
+      )
+    : exportRawLog(
+        dataset.map((l) => l.text),
+        redacted,
+      )
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const suffix = redacted ? '-redacted' : ''
+  downloadFile(`ais2api-${sourceId.value || 'journal'}${suffix}-${stamp}.${isJournal ? 'jsonl' : 'log'}`, body, 'text/plain')
 }
 
 function clearView() {
   lines = []
+  focusLines = []
   expanded.value = null
   version.value++
 }
@@ -316,9 +516,14 @@ function clearView() {
 
 <template>
   <div class="logs-page">
-    <PageHeader title="日志" subtitle="完整历史与实时推送，支持断线续读。日志不会被自动截断。">
-      <button class="btn" :disabled="!version" @click="download"><FIcon name="arrow_download" />下载</button>
-      <button class="btn subtle" @click="clearView"><FIcon name="eraser" />清屏</button>
+    <PageHeader title="日志" subtitle="结构化事件与实时推送，支持按级别、分类与请求链路筛选。">
+      <button type="button" class="btn" :disabled="!hasBuffer" @click="download(true)">
+        <FIcon name="shield" />脱敏导出
+      </button>
+      <button type="button" class="btn" :disabled="!hasBuffer" @click="download(false)">
+        <FIcon name="arrow_download" />原始导出
+      </button>
+      <button type="button" class="btn subtle" @click="clearView"><FIcon name="eraser" />清屏</button>
     </PageHeader>
 
     <div class="stack" style="--gap: 12px">
@@ -326,34 +531,100 @@ function clearView() {
       <FInfoBar v-if="notice" severity="warning" :message="notice" closable @close="notice = ''" />
 
       <div class="toolbar card">
-        <div class="field source">
-          <label for="log-source" class="sr-only">日志源</label>
-          <select id="log-source" v-model="sourceId" class="select">
-            <option value="">结构化日志（管理 journal）</option>
-            <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.id }} · {{ formatBytes(s.bytes) }}</option>
-          </select>
+        <div class="toolbar-row">
+          <div class="field source">
+            <label for="log-source" class="sr-only">日志源</label>
+            <select id="log-source" v-model="sourceId" class="select">
+              <option value="">结构化日志（管理 journal）</option>
+              <option v-for="s in filteredSources" :key="s.id" :value="s.id">{{ formatSourceOption(s) }}</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            class="btn subtle icon-only"
+            title="刷新日志源列表"
+            aria-label="刷新日志源列表"
+            @click="loadSources"
+          >
+            <FIcon name="arrow_clockwise" />
+          </button>
+          <div class="input-group filter">
+            <span class="lead"><FIcon name="filter" /></span>
+            <input v-model="query" class="input has-lead" type="search" placeholder="搜索事件、模型、请求 ID 或账号 ID" aria-label="过滤日志" />
+          </div>
+          <div class="row toggles">
+            <FToggle v-model="following" on-text="跟踪" off-text="跟踪" label="实时跟踪" />
+            <FToggle v-model="wrap" on-text="换行" off-text="换行" label="自动换行" />
+            <FToggle v-if="sourceId" v-model="tailOnly" on-text="仅末尾" off-text="全部" label="仅读取末尾 256 KiB" />
+          </div>
+          <span class="state badge" :class="stateLabel.tone">
+            <ProgressRing v-if="state === 'connecting' || state === 'retrying'" :size="12" />
+            <span v-else class="dot" :class="stateLabel.tone" />
+            {{ stateLabel.text }}
+          </span>
         </div>
-        <button class="btn subtle icon-only" title="刷新日志源列表" aria-label="刷新日志源列表" @click="loadSources"><FIcon name="arrow_clockwise" /></button>
-        <div class="input-group filter">
-          <span class="lead"><FIcon name="filter" /></span>
-          <input v-model="query" class="input has-lead" type="search" placeholder="过滤" aria-label="过滤日志" />
+
+        <div class="toolbar-row filters-row">
+          <div class="segmented level-pills" role="group" aria-label="日志级别筛选">
+            <button type="button" :aria-pressed="levelFilter === 'all'" @click="levelFilter = 'all'">全部</button>
+            <button type="button" :aria-pressed="levelFilter === 'warn'" @click="levelFilter = 'warn'">
+              警告+错误
+              <span class="pill-count" :class="{ caution: levelCounts.warnAndError > 0 }">{{ levelCounts.warnAndError }}</span>
+            </button>
+            <button type="button" :aria-pressed="levelFilter === 'error'" @click="levelFilter = 'error'">
+              仅错误
+              <span class="pill-count" :class="{ critical: levelCounts.error > 0 }">{{ levelCounts.error }}</span>
+            </button>
+          </div>
+
+          <span class="level-summary t-caption t-secondary" aria-label="警告与错误计数">
+            警告 {{ levelCounts.warn }} · 错误 {{ levelCounts.error }}
+          </span>
+
+          <div v-if="!sourceId" class="segmented category-pills" role="group" aria-label="事件分类筛选">
+            <button
+              v-for="item in CATEGORY_OPTIONS"
+              :key="item.value"
+              type="button"
+              :aria-pressed="category === item.value"
+              @click="category = item.value"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+
+          <FToggle
+            v-if="!sourceId"
+            v-model="hideRoutineHttp"
+            class="http-toggle"
+            on-text="隐藏常规 HTTP"
+            off-text="显示全部 HTTP"
+            label="隐藏状态码小于 400 的常规 http_request"
+          />
         </div>
-        <div class="row toggles">
-          <FToggle v-model="following" on-text="跟踪" off-text="跟踪" label="实时跟踪" />
-          <FToggle v-model="wrap" on-text="换行" off-text="换行" label="自动换行" />
-          <FToggle v-if="sourceId" v-model="tailOnly" on-text="仅末尾" off-text="全部" label="仅读取末尾 512 KiB" />
-        </div>
-        <span class="state badge" :class="stateLabel.tone">
-          <ProgressRing v-if="state === 'connecting' || state === 'retrying'" :size="12" />
-          <span v-else class="dot" :class="stateLabel.tone" />
-          {{ stateLabel.text }}
+      </div>
+
+      <div v-if="hasFocus" class="focus-banner card" role="status">
+        <FIcon name="search" />
+        <span class="focus-text">
+          <template v-if="focusRequestId">正在追踪请求 <code class="mono">{{ focusRequestId }}</code></template>
+          <template v-if="focusRequestId && focusAccountId"> · </template>
+          <template v-if="focusAccountId">仅看账号 <code class="mono">{{ focusAccountId }}</code></template>
         </span>
+        <ProgressRing v-if="focusLoading" :size="14" label="正在查询匹配历史…" />
+        <span v-else-if="focusError" class="t-caption focus-error">历史查询失败：{{ focusError }}</span>
+        <button type="button" class="btn subtle clear-focus" @click="clearFocus()">
+          <FIcon name="filter_dismiss" />清除聚焦
+        </button>
       </div>
 
       <div class="viewer card" :class="{ wrap }">
         <div ref="viewport" class="viewport" role="log" aria-live="off" tabindex="0" @scroll.passive="onScroll">
+          <p v-if="sourceId && rawTruncatedHead" class="truncated t-caption t-secondary">
+            已从日志末尾 256 KiB 开始读取。关闭“仅末尾”可读取完整文件。
+          </p>
           <p v-if="visible.total > visible.rows.length" class="truncated t-caption t-secondary">
-            仅显示最近 {{ visible.rows.length }} 条（共 {{ visible.total }} 条匹配）。下载可获取浏览器内的全部缓冲。
+            仅显示最近 {{ visible.rows.length }} 条（共 {{ visible.total }} 条匹配）。导出可获取当前缓冲内的全部日志。
           </p>
           <template v-if="!sourceId">
             <div
@@ -365,19 +636,39 @@ function clearView() {
             >
               <span class="time">{{ formatTimestamp(line.time) }}</span>
               <span class="event">{{ line.event }}</span>
-              <span v-if="line.event && EVENT_LABELS[line.event]" class="event-label">{{ EVENT_LABELS[line.event] }}</span>
+              <span v-if="line.label" class="event-label">{{ line.label }}</span>
               <span class="text">{{ line.text }}</span>
-              <pre v-if="expanded === line.n" class="detail" @click.stop>{{ JSON.stringify(line.record, null, 2) }}</pre>
+              <div v-if="expanded === line.n" class="detail-box" @click.stop>
+                <div v-if="line.requestId || line.accountId" class="detail-actions">
+                  <button
+                    v-if="line.requestId"
+                    type="button"
+                    class="btn subtle"
+                    @click="focusRequest(line.requestId)"
+                  >
+                    <FIcon name="search" />追踪此请求
+                  </button>
+                  <button
+                    v-if="line.accountId"
+                    type="button"
+                    class="btn subtle"
+                    @click="focusAccount(line.accountId)"
+                  >
+                    <FIcon name="people" />仅看此账号
+                  </button>
+                </div>
+                <pre class="detail">{{ JSON.stringify(line.record, null, 2) }}</pre>
+              </div>
             </div>
           </template>
           <template v-else>
             <div v-for="line in visible.rows" :key="line.n" class="line raw" :class="line.tone">{{ line.text || ' ' }}</div>
           </template>
-          <p v-if="!visible.rows.length && state !== 'connecting'" class="empty t-secondary">
-            {{ query ? '没有匹配的日志' : '暂无日志' }}
+          <p v-if="!visible.rows.length && state !== 'connecting' && !focusLoading" class="empty t-secondary">
+            {{ query || levelFilter !== 'all' || category !== 'all' || hasFocus ? '没有匹配的日志' : '暂无日志' }}
           </p>
         </div>
-        <button v-if="!atBottom" class="btn accent jump" @click="scrollToEnd"><FIcon name="arrow_down" />最新</button>
+        <button v-if="!atBottom" type="button" class="btn accent jump" @click="scrollToEnd"><FIcon name="arrow_down" />最新</button>
       </div>
     </div>
   </div>
@@ -386,18 +677,27 @@ function clearView() {
 <style scoped>
 .toolbar {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.toolbar-row {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  padding: 8px 12px;
+}
+.filters-row {
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
 }
 .source {
   flex: 1 1 240px;
-  max-width: 360px;
+  max-width: 380px;
 }
 .filter {
-  flex: 1 1 180px;
-  max-width: 280px;
+  flex: 1 1 200px;
+  max-width: 320px;
 }
 .toggles {
   gap: 16px;
@@ -406,12 +706,52 @@ function clearView() {
 .state {
   margin-left: auto;
 }
+.pill-count {
+  display: inline-block;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.pill-count.caution {
+  color: var(--caution);
+  font-weight: 600;
+}
+.pill-count.critical {
+  color: var(--critical);
+  font-weight: 600;
+}
+.level-summary {
+  font-variant-numeric: tabular-nums;
+}
+.category-pills {
+  flex-wrap: wrap;
+}
+.http-toggle {
+  margin-left: auto;
+}
+.focus-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-color: var(--accent);
+}
+.focus-text {
+  font-size: 13px;
+}
+.focus-error {
+  color: var(--critical);
+}
+.clear-focus {
+  margin-left: auto;
+}
 .viewer {
   position: relative;
   overflow: hidden;
 }
 .viewport {
-  height: calc(100dvh - 330px);
+  height: calc(100dvh - 370px);
   min-height: 320px;
   overflow: auto;
   padding: 8px 0;
@@ -468,8 +808,19 @@ function clearView() {
 .journal.open {
   background: var(--subtle-secondary);
 }
-.detail {
+.detail-box {
   margin: 6px 0 8px;
+  cursor: default;
+}
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-family: var(--font-text);
+}
+.detail {
+  margin: 0;
   padding: 8px 12px;
   white-space: pre-wrap;
   border-radius: var(--radius-control);
@@ -494,12 +845,15 @@ function clearView() {
 }
 @media (max-width: 640px) {
   .viewport {
-    height: calc(100dvh - 380px);
+    height: calc(100dvh - 420px);
     font-size: 12px;
   }
   .source,
   .filter {
     max-width: none;
+  }
+  .http-toggle {
+    margin-left: 0;
   }
   .journal .time {
     display: block;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import EmptyState from '../components/EmptyState.vue'
 import FDialog from '../components/FDialog.vue'
 import FIcon from '../components/FIcon.vue'
@@ -30,6 +31,7 @@ import {
 import { formatRelative, formatTimestamp, isIndefinite } from '../utils/format'
 import { usePolling } from '../utils/media'
 
+const router = useRouter()
 const rotation = ref<Rotation | null>(null)
 const loading = ref(true)
 const loadError = ref('')
@@ -202,6 +204,10 @@ async function submitRename() {
   await run(a.id, '重命名', () => api.patch(`/accounts/${enc(a.id)}`, { name: renameValue.value.trim() }), '名称已更新')
 }
 
+function viewLogs(a: Account) {
+  void router.push({ path: '/logs', query: { account_id: a.id } })
+}
+
 function menuFor(a: Account): MenuItem[] {
   return [
     { label: '重命名', icon: 'edit', action: () => openRename(a) },
@@ -351,6 +357,9 @@ function menuFor(a: Account): MenuItem[] {
                 @click="activate(account)"
               >
                 <FIcon name="star" />设为首选
+              </button>
+              <button type="button" class="btn subtle view-logs" aria-label="查看日志" title="查看此账号日志" @click="viewLogs(account)">
+                <FIcon name="document_text" />查看日志
               </button>
               <button
                 v-if="account.failures?.length || account.daily_usage?.length"
@@ -596,7 +605,8 @@ caption {
   }
 }
 @media (max-width: 400px) {
-  .prefer {
+  .prefer,
+  .view-logs {
     padding: 0;
     width: 40px;
     font-size: 0;

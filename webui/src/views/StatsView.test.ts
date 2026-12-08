@@ -24,7 +24,13 @@ const requestCalls = () => backend.get.mock.calls.filter(([path]) => path === '/
 const trendCalls = () => backend.get.mock.calls.filter(([path]) => path === '/usage/timeseries')
 const button = (text: string) => wrapper!.findAll('button').find(item => item.text() === text)!
 async function show(url = '/stats') {
-  router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/stats', component: StatsView }] })
+  router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/stats', component: StatsView },
+      { path: '/logs', component: { template: '<div />' } },
+    ],
+  })
   await router.push(url); await router.isReady()
   wrapper = mount(StatsView, { global: { plugins: [router], stubs: { Teleport: true } } })
   await flushPromises(); return wrapper
@@ -139,4 +145,17 @@ it('keeps the rest of the page when the trend fails', async () => {
   expect(view.text()).toContain('Not found')
   expect(view.findAllComponents(StatTile)).toHaveLength(4)
   expect(view.text()).toContain('$0.00012')
+})
+it('navigates to /logs?request_id=<id> from request rows and request details', async () => {
+  const view = await show('/stats?tab=requests')
+  await button('查看日志').trigger('click'); await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/logs')
+  expect(router.currentRoute.value.query).toEqual({ request_id: 'request-one' })
+
+  await router.push('/stats?tab=requests'); await flushPromises()
+  await view.get('.request-link').trigger('click'); await flushPromises()
+  const detailLogBtn = view.findComponent(RequestDetails).findAll('button').find(item => item.text() === '查看日志')!
+  await detailLogBtn.trigger('click'); await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/logs')
+  expect(router.currentRoute.value.query).toEqual({ request_id: 'request-one' })
 })
