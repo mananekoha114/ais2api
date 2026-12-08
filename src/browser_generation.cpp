@@ -77,7 +77,7 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
             try {
                 WireStreamParser parser(limits.object_bytes);
                 std::uint64_t sequence = 0, unacknowledged = 0;
-                bool received_bytes = false;
+                bool received_bytes = false, parsed_any_chunk = false;
                 std::string error_prefix;
                 constexpr std::size_t error_prefix_limit = 16384;
                 std::optional<Error> parse_failure;
@@ -140,25 +140,41 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                         const auto bytes = decode64(string_or(pending->as_object(), "bytes"));
                         if (bytes.empty())
                             incompatible("Empty browser relay credit");
-                        if (error_prefix.size() < error_prefix_limit)
-                            error_prefix.append(
-                                bytes.substr(0, error_prefix_limit - error_prefix.size()));
-                        if (auto error = rpc_text_error(error_prefix, retry_after))
-                            throw classified(*error);
+                        if (!parsed_any_chunk) {
+                            if (error_prefix.size() < error_prefix_limit)
+                                error_prefix.append(
+                                    bytes.substr(0, error_prefix_limit - error_prefix.size()));
+                            if (auto error = rpc_text_error(error_prefix, retry_after))
+                                throw classified(*error);
+                        }
                         try {
                             if (!parse_failure)
-                                parser.feed(bytes, [&](json::value chunk) {
-                                    check_cancel(cancel);
-                                    if (auto error = rpc_error(chunk, retry_after))
-                                        throw classified(*error);
-                                    auto event = decode_chunk(chunk);
-                                    if (!event.empty())
-                                        continuation.push(std::move(event), sink);
-                                    check_cancel(cancel);
-                                });
+                                parser.feed(
+                                    bytes,
+                                    [&](json::value chunk) {
+                                        check_cancel(cancel);
+                                        if (auto error = rpc_error(chunk, retry_after))
+                                            throw classified(*error);
+                                        auto event = decode_chunk(chunk);
+                                        parsed_any_chunk = true;
+                                        if (!event.empty())
+                                            continuation.push(std::move(event), sink);
+                                        check_cancel(cancel);
+                                    },
+                                    [&](json::value status_tuple) {
+                                        check_cancel(cancel);
+                                        if (auto error = rpc_error(status_tuple, retry_after))
+                                            throw classified(*error);
+                                        if (status_tuple.as_array()[0].as_int64() != 0)
+                                            throw Error(
+                                                502, "invalid_upstream",
+                                                "Upstream returned unrecognized RPC status trailer");
+                                        check_cancel(cancel);
+                                    });
                         } catch (const Error &error) {
-                            if (error.code != "invalid_upstream" &&
-                                error.code != "truncated_upstream")
+                            if (parsed_any_chunk ||
+                                (error.code != "invalid_upstream" &&
+                                 error.code != "truncated_upstream"))
                                 throw;
                             parse_failure = error;
                         }
@@ -189,8 +205,9 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                                             : "upstream_error",
                                         "Browser generation transport failed");
                         }
-                        if (auto rpc = rpc_text_error(error_prefix, retry_after))
-                            throw classified(*rpc);
+                        if (!parsed_any_chunk)
+                            if (auto rpc = rpc_text_error(error_prefix, retry_after))
+                                throw classified(*rpc);
                         if (parse_failure)
                             throw *parse_failure;
                         parser.finish();

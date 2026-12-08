@@ -627,3 +627,123 @@ TEST_CASE("Response header timeout bounds header wait independently of body dead
         CHECK(code == "generation_timeout");
     }
 }
+
+TEST_CASE("Mid-stream RPC status trailer fails immediately without waiting for EOF",
+          "[browser][protocol]") {
+    SECTION("internal error trailer after >16 KiB chunk throws upstream_internal before EOF") {
+        const auto r = request(true);
+        const std::string large_text(20000, 'a');
+        const auto chunk = gf::reply(large_text, 100, 0);
+        const std::string part1 = ")]}'\n[[" + json::serialize(chunk) + "]";
+        const std::string part2 = R"(,[13,"Internal error encountered."])";
+
+        std::size_t next_calls = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [&](std::string_view checkpoint) {
+            return json::serialize(
+                encode_request(r, {}, "!synthetic-snapshot", "UTC", checkpoint));
+        };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next = [&](std::uint64_t) -> json::value {
+            ++next_calls;
+            if (next_calls == 1)
+                return gf::pending(part1, 1);
+            if (next_calls == 2)
+                return gf::pending(part2, 2);
+            FAIL("run_generation waited for EOF after receiving mid-stream RPC status trailer");
+            return gf::done();
+        };
+
+        std::vector<GenerationEvent> events;
+        int status = 0;
+        std::string code;
+        try {
+            browser_detail::run_generation(
+                r, Limits{}, true, io,
+                [&](GenerationEvent event) { events.push_back(std::move(event)); }, {});
+        } catch (const Error &error) {
+            status = error.status;
+            code = error.code;
+        }
+        CHECK(status == 500);
+        CHECK(code == "upstream_internal");
+        CHECK(next_calls == 2);
+        CHECK(events.size() == 1);
+    }
+
+    SECTION("gRPC code 0 trailer is ignored while unrecognized non-zero trailer fails immediately") {
+        const auto r = request(true);
+        const auto chunk = gf::reply("hello", 5, 1);
+        const std::string ok_stream =
+            ")]}'\n[[" + json::serialize(chunk) + R"(],[0,"OK"]])";
+        gf::Script ok_script;
+        ok_script.attempts.push_back({gf::pending(ok_stream, 1), gf::done()});
+        std::vector<GenerationEvent> ok_events;
+        CHECK(run(ok_script, r, ok_events).empty());
+        CHECK(ok_events.size() >= 1);
+
+        const std::string unknown_part1 = ")]}'\n[[" + json::serialize(chunk) + "]";
+        const std::string unknown_part2 = R"(,[99,"Unknown status"])";
+        std::size_t next_calls = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [&](std::string_view checkpoint) {
+            return json::serialize(
+                encode_request(r, {}, "!synthetic-snapshot", "UTC", checkpoint));
+        };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next = [&](std::uint64_t) -> json::value {
+            ++next_calls;
+            if (next_calls == 1)
+                return gf::pending(unknown_part1, 1);
+            if (next_calls == 2)
+                return gf::pending(unknown_part2, 2);
+            FAIL("run_generation waited for EOF after unrecognized mid-stream RPC status trailer");
+            return gf::done();
+        };
+        int status = 0;
+        std::string code;
+        try {
+            browser_detail::run_generation(r, Limits{}, true, io, [](GenerationEvent) {}, {});
+        } catch (const Error &error) {
+            status = error.status;
+            code = error.code;
+        }
+        CHECK(status == 502);
+        CHECK(code == "invalid_upstream");
+        CHECK(next_calls == 2);
+    }
+
+    SECTION("malformed stream bytes after a parsed chunk throw invalid_upstream before EOF") {
+        const auto r = request(true);
+        const auto chunk = gf::reply("hello", 5, 0);
+        const std::string part1 = ")]}'\n[[" + json::serialize(chunk) + "]";
+        const std::string part2 = ",[1,2]";
+        std::size_t next_calls = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [&](std::string_view checkpoint) {
+            return json::serialize(
+                encode_request(r, {}, "!synthetic-snapshot", "UTC", checkpoint));
+        };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next = [&](std::uint64_t) -> json::value {
+            ++next_calls;
+            if (next_calls == 1)
+                return gf::pending(part1, 1);
+            if (next_calls == 2)
+                return gf::pending(part2, 2);
+            FAIL("run_generation deferred mid-stream parse_failure until EOF");
+            return gf::done();
+        };
+        int status = 0;
+        std::string code;
+        try {
+            browser_detail::run_generation(r, Limits{}, true, io, [](GenerationEvent) {}, {});
+        } catch (const Error &error) {
+            status = error.status;
+            code = error.code;
+        }
+        CHECK(status == 502);
+        CHECK(code == "invalid_upstream");
+        CHECK(next_calls == 2);
+    }
+}

@@ -249,6 +249,45 @@ TEST_CASE("content-less grounding chunks cannot masquerade as RPC errors", "[gro
     CHECK(wrapped->status == 429);
 }
 
+TEST_CASE("outer envelopes with trailing RPC status tuples classify without breaking candidate guards",
+          "[browser][grounding]") {
+    const std::string chunk_text =
+        R"([[[[null,"hello"],"model"],1],null,[10,5,15],null,null,null,null,"resp-1"])";
+    const std::string internal_envelope =
+        ")]}'\n[[" + chunk_text + R"(],[13,"Internal error encountered."]])";
+    auto internal = browser_detail::rpc_text_error(internal_envelope, 12);
+    REQUIRE(internal.has_value());
+    CHECK(internal->status == 500);
+    CHECK(internal->code == "upstream_internal");
+    CHECK(internal->retry_after == 12);
+
+    const std::string quota_envelope =
+        ")]}'\n[[" + chunk_text +
+        R"(],[8,"Resource exhausted",[{"quotaId":"GenerateRequestsPerMinutePerModel"}]])";
+    const std::string quota_envelope_closed = quota_envelope + "]";
+    auto quota = browser_detail::rpc_text_error(quota_envelope_closed, 45);
+    REQUIRE(quota.has_value());
+    CHECK(quota->status == 429);
+    CHECK(quota->code == "rate_limit");
+    CHECK(quota->quota_scope == "minute");
+    CHECK(quota->retry_after == 45);
+
+    // PromptFeedback sibling ([blockReason, safetyRatings|null, blockReasonMessage?])
+    // must never be misclassified as an RPC status tuple.
+    const std::string prompt_feedback_chunk =
+        R"([[[[null,"partial"],"model"],null],[4,null,"Blocked by safety"],[10,2,12]])";
+    const std::string prompt_feedback_ratings =
+        R"([[[[null,"partial"],"model"],null],[4,[[1,2]],"Blocked by safety"],[10,2,12]])";
+    CHECK_FALSE(browser_detail::rpc_text_error(prompt_feedback_chunk));
+    CHECK_FALSE(browser_detail::rpc_text_error(prompt_feedback_ratings));
+
+    // A status-looking tuple buried inside a candidate's tool arguments remains ignored even
+    // when wrapped in an outer stream envelope.
+    const std::string tool_arg_envelope =
+        R"([[[[[[[null,null,null,null,null,null,["tool",{"tuple":[16,"user value"]}]]],"model"]]]]])";
+    CHECK_FALSE(browser_detail::rpc_text_error(tool_arg_envelope));
+}
+
 TEST_CASE("RPC recovery metadata distinguishes route glitches quota windows and ordinary errors", "[upstream-policy]") {
     auto route = browser_detail::rpc_text_error(R"([[5,"Ambiguous request for service '' and method '/GenerativeService.GenerateContent'"]])");
     REQUIRE(route); CHECK(route->status == 404); CHECK(route->code == "transient_rpc_route");

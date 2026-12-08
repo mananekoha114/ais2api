@@ -2685,7 +2685,8 @@ WireStreamParser::WireStreamParser(std::size_t max_object_bytes) : limit_(max_ob
     if (limit_ == 0)
         invalid("Wire parser limit must be positive");
 }
-void WireStreamParser::feed(std::string_view bytes, const std::function<void(json::value)> &emit) {
+void WireStreamParser::feed(std::string_view bytes, const std::function<void(json::value)> &emit,
+                            const std::function<void(json::value)> &emit_status) {
     for (char ch : bytes) {
         if (!prefix_done_) {
             if (preamble_.empty() && std::isspace(static_cast<unsigned char>(ch)))
@@ -2734,6 +2735,18 @@ void WireStreamParser::feed(std::string_view bytes, const std::function<void(jso
                     throw Error(502, "invalid_upstream", "Missing stream array value");
                 preamble_.pop_back();
                 --depth_;
+                continue;
+            }
+            if (emit_status && depth_ == 2 && !preamble_.empty() && preamble_.back() == 'v' &&
+                ch >= '0' && ch <= '9') {
+                if (limit_ < 2)
+                    throw Error(502, "upstream_too_large",
+                                "Wire chunk exceeds configured object limit");
+                collecting_depth_ = 2;
+                collecting_status_ = true;
+                preamble_.pop_back();
+                buffer_.assign(1, '[');
+                buffer_.push_back(ch);
                 continue;
             }
             if (ch != '[' || preamble_.empty() || preamble_.back() == 'c')
@@ -2788,17 +2801,31 @@ void WireStreamParser::feed(std::string_view bytes, const std::function<void(jso
                 auto value = json::parse(buffer_, ec);
                 if (ec || !value.is_array())
                     throw Error(502, "invalid_upstream", "Malformed wire JSON chunk");
-                buffer_.clear();
-                collecting_depth_ = 0;
-                emit(std::move(value));
+                if (collecting_status_) {
+                    const auto &array = value.as_array();
+                    if (array.size() < 2 || array.size() > 3 || !array[0].is_int64() ||
+                        !array[1].is_string() || array[1].as_string().empty())
+                        throw Error(502, "invalid_upstream", "Malformed wire status trailer");
+                    buffer_.clear();
+                    collecting_depth_ = 0;
+                    collecting_status_ = false;
+                    emit_status(std::move(value));
+                } else {
+                    buffer_.clear();
+                    collecting_depth_ = 0;
+                    emit(std::move(value));
+                }
             }
         } else if (!collecting_depth_ && ch != ',' && !std::isspace(static_cast<unsigned char>(ch)))
             throw Error(502, "invalid_upstream", "Unexpected token outside wire chunk");
     }
 }
+bool WireStreamParser::complete() const {
+    return prefix_done_ && started_ && depth_ == 0 && !quoted_ && !escaped_ && !collecting_depth_ &&
+           !collecting_status_ && buffer_.empty();
+}
 void WireStreamParser::finish() {
-    if (!prefix_done_ || !started_ || depth_ != 0 || quoted_ || escaped_ || collecting_depth_ ||
-        !buffer_.empty())
+    if (!complete())
         throw Error(502, "truncated_upstream", "Upstream stream ended inside JSON data");
 }
 std::size_t WireStreamParser::buffered_bytes() const { return buffer_.size() + preamble_.size(); }

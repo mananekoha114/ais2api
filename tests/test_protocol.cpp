@@ -342,6 +342,129 @@ TEST_CASE("Wire parser emits complete chunks before the enclosing response ends"
     REQUIRE(received.size() == 2);
 }
 
+TEST_CASE("Wire parser tracks completion byte-by-byte and emits depth-2 RPC status trailers",
+          "[protocol]") {
+    const auto chunk = response_wire(one(json::array{nullptr, "hello"}), 1);
+    const std::string normal = ")]}'\n[[" + json::serialize(chunk) + "]]\n";
+    {
+        WireStreamParser parser;
+        std::size_t chunks = 0;
+        const std::size_t close_pos = normal.rfind(']');
+        for (std::size_t i = 0; i < normal.size(); ++i) {
+            parser.feed(std::string_view(&normal[i], 1), [&](json::value) { ++chunks; });
+            if (i < close_pos)
+                REQUIRE_FALSE(parser.complete());
+            else
+                REQUIRE(parser.complete());
+        }
+        REQUIRE(chunks == 1);
+        REQUIRE_NOTHROW(parser.finish());
+    }
+
+    const std::string internal_trailer =
+        ")]}'\n[[" + json::serialize(chunk) + "],[13,\"Internal error encountered.\"]]";
+    for (std::size_t split = 0; split <= internal_trailer.size(); ++split) {
+        WireStreamParser parser(4096);
+        std::vector<json::value> chunks, statuses;
+        auto emit_chunk = [&](json::value v) { chunks.push_back(std::move(v)); };
+        auto emit_status = [&](json::value v) { statuses.push_back(std::move(v)); };
+        parser.feed(std::string_view(internal_trailer).substr(0, split), emit_chunk, emit_status);
+        parser.feed(std::string_view(internal_trailer).substr(split), emit_chunk, emit_status);
+        REQUIRE(parser.complete());
+        REQUIRE_NOTHROW(parser.finish());
+        REQUIRE(chunks.size() == 1);
+        REQUIRE(chunks[0] == chunk);
+        REQUIRE(statuses.size() == 1);
+        REQUIRE(statuses[0] == json::array{13, "Internal error encountered."});
+        REQUIRE(parser.buffered_bytes() == 0);
+    }
+
+    {
+        // Status trailer emits before the outer array closes.
+        const std::string unclosed =
+            ")]}'\n[[" + json::serialize(chunk) + "],[13,\"Internal error encountered.\"]";
+        WireStreamParser parser;
+        std::vector<json::value> chunks, statuses;
+        parser.feed(unclosed, [&](json::value v) { chunks.push_back(std::move(v)); },
+                    [&](json::value v) { statuses.push_back(std::move(v)); });
+        REQUIRE(chunks.size() == 1);
+        REQUIRE(statuses.size() == 1);
+        CHECK_FALSE(parser.complete());
+    }
+
+    {
+        // Status with details array and gRPC OK [0, "OK"].
+        const std::string quota_wire =
+            ")]}'\n[[" + json::serialize(chunk) +
+            "],[8,\"Resource exhausted\",[{\"quotaId\":\"GenerateRequestsPerMinutePerModel\"}]]]";
+        WireStreamParser parser;
+        std::vector<json::value> statuses;
+        parser.feed(quota_wire, [](json::value) {},
+                    [&](json::value v) { statuses.push_back(std::move(v)); });
+        REQUIRE(parser.complete());
+        REQUIRE(statuses.size() == 1);
+        REQUIRE(statuses[0].as_array().size() == 3);
+        CHECK(statuses[0].as_array()[0].as_int64() == 8);
+
+        const std::string ok_wire = ")]}'\n[[" + json::serialize(chunk) + "],[0,\"OK\"]]";
+        WireStreamParser ok_parser;
+        std::vector<json::value> ok_statuses;
+        ok_parser.feed(ok_wire, [](json::value) {},
+                       [&](json::value v) { ok_statuses.push_back(std::move(v)); });
+        REQUIRE(ok_parser.complete());
+        REQUIRE(ok_statuses.size() == 1);
+        CHECK(ok_statuses[0].as_array()[0].as_int64() == 0);
+    }
+
+    {
+        // Unset emit_status keeps prior behavior (rejects depth-2 status tuple).
+        WireStreamParser legacy;
+        std::string code;
+        try {
+            legacy.feed(internal_trailer, [](json::value) {});
+        } catch (const Error &error) {
+            code = error.code;
+        }
+        CHECK(code == "invalid_upstream");
+    }
+
+    {
+        // Malformed depth-2 arrays still fail with invalid_upstream even when emit_status is set.
+        const std::vector<std::string> malformed_inputs = {
+            "[[1,2]]",
+            "[[1,\"\"]]",
+            "[[1,\"msg\",[],null]]",
+            "[[1.5,\"msg\"]]",
+            "[[1]]",
+        };
+        for (const auto &bad : malformed_inputs) {
+            WireStreamParser parser;
+            std::string code;
+            try {
+                parser.feed(bad, [](json::value) {}, [](json::value) {});
+            } catch (const Error &error) {
+                code = error.code;
+            }
+            INFO("input=" << bad);
+            CHECK(code == "invalid_upstream");
+            CHECK_FALSE(parser.complete());
+        }
+    }
+
+    {
+        // Status trailer respects the object byte limit.
+        const std::string big_status = "[[13,\"Internal error encountered.\"]]";
+        WireStreamParser bounded(12);
+        std::string code;
+        try {
+            bounded.feed(big_status, [](json::value) {}, [](json::value) {});
+        } catch (const Error &error) {
+            code = error.code;
+        }
+        CHECK(code == "upstream_too_large");
+    }
+}
+
 TEST_CASE("Content gate ignores metadata and merge preserves part boundaries", "[protocol]") {
     json::object aggregate;
     json::object metadata{{"responseId", "id"},
