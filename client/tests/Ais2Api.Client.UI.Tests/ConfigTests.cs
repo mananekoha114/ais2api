@@ -44,12 +44,25 @@ public sealed class ConfigTests
         Assert.Equal(240, config.StreamIdleSeconds);
         Assert.Equal(3, config.MaxAttempts);
         Assert.Equal(1, config.MaxContinuationRetries);
+        Assert.True(config.CooldownEnabled);
+        Assert.Equal(60, config.CooldownRateLimitMinuteSeconds);
+        Assert.Equal(20, config.CooldownRateLimitModelSeconds);
+        Assert.Equal(60, config.CooldownRateLimitDaySeconds);
+        Assert.True(config.CooldownDailyResetEnabled);
+        Assert.Equal(300, config.CooldownPermissionSeconds);
+        Assert.Equal(300, config.CooldownAuthSeconds);
+        Assert.True(config.CooldownRespectRetryAfter);
+        Assert.Equal(20, config.CooldownProbeIntervalSeconds);
+        Assert.Equal(30, config.CooldownCongestionWindowSeconds);
 
         // A gateway leaving the fields out falls back to the same values.
         config.ApplyConfigView(new ConfigViewDto { Config = new GatewayConfigDto { DataDir = "/srv/demo" } });
         Assert.Equal(GatewayConfigDefaults.QueueSize, config.QueueSize);
         Assert.Equal(GatewayConfigDefaults.RelayBytes, config.RelayBytes);
         Assert.Equal(GatewayConfigDefaults.CookieImportTimeoutSeconds, config.CookieImportTimeoutSeconds);
+        Assert.Equal(GatewayConfigDefaults.CooldownEnabled, config.CooldownEnabled);
+        Assert.Equal(GatewayConfigDefaults.CooldownRateLimitModelSeconds, config.CooldownRateLimitModelSeconds);
+        Assert.Equal(GatewayConfigDefaults.CooldownCongestionWindowSeconds, config.CooldownCongestionWindowSeconds);
         Assert.False(config.HasValidationIssues);
         Assert.Equal("= 1.00 MiB", config.RelayBytesText);
     }
@@ -66,6 +79,10 @@ public sealed class ConfigTests
         config.RelayBytes = 2UL * 1024 * 1024;
         config.QueueSeconds = 45;
         config.StreamIdleSeconds = 300;
+        config.CooldownEnabled = false;
+        config.CooldownRateLimitModelSeconds = 15;
+        config.CooldownProbeIntervalSeconds = 10;
+        config.CooldownCongestionWindowSeconds = 45;
         await config.SaveAsync();
 
         Assert.False(config.HasError, config.ErrorMessage);
@@ -74,6 +91,11 @@ public sealed class ConfigTests
         Assert.Equal(2UL * 1024 * 1024, saved.Limits.RelayBytes);
         Assert.Equal(45, saved.Limits.QueueSeconds);
         Assert.Equal(300, saved.Limits.StreamIdleSeconds);
+        Assert.NotNull(saved.Cooldown);
+        Assert.False(saved.Cooldown!.Enabled);
+        Assert.Equal(15, saved.Cooldown.RateLimitModelSeconds);
+        Assert.Equal(10, saved.Cooldown.ProbeIntervalSeconds);
+        Assert.Equal(45, saved.Cooldown.CongestionWindowSeconds);
     }
 
     [Fact]
@@ -112,6 +134,11 @@ public sealed class ConfigTests
         config.RelayBytes = GatewayConfigDefaults.RelayBytes;
         Assert.False(config.HasValidationIssues);
         Assert.Null(config.FieldErrors["limits_relay_bytes"]);
+
+        config.CooldownCongestionWindowSeconds = 301;
+        Assert.Equal("必须在 0–300 之间。", config.FieldErrors["cooldown_congestion_window_seconds"]);
+        config.CooldownCongestionWindowSeconds = GatewayConfigDefaults.CooldownCongestionWindowSeconds;
+        Assert.Null(config.FieldErrors["cooldown_congestion_window_seconds"]);
 
         // Messages follow the client language.
         config.Port = 0;

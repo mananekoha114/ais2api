@@ -17,7 +17,7 @@
 
 ### 自动升级与格式
 
-加载已有配置时，程序会补齐缺失的字段（包括 `limits` 内的子项），并统一为两空格缩进、每个字段一行的格式；已有的值与相对路径保持不变。配置无效或版本不受支持时拒绝启动，并且不改写文件。格式已经是最新时不会重写。配置版本号目前固定为 `1`。
+加载已有配置时，程序会补齐缺失的字段（包括 `limits` 与 `cooldown` 内的子项），并统一为两空格缩进、每个字段一行的格式；已有的值与相对路径保持不变。配置无效或版本不受支持时拒绝启动，并且不改写文件。格式已经是最新时不会重写。配置版本号目前固定为 `1`。
 
 ## 字段一览
 
@@ -79,6 +79,23 @@
 | `max_attempts` | 3（1–16） | 热更新 | 单个请求在没有输出任何内容前的最大尝试次数。 |
 | `max_continuation_retries` | 1（1–16） | 热更新 | 整条回答共用的续接额外补试次数，由 `continuation_retry_enabled` 控制是否启用。 |
 
+### 账号冷却 `cooldown`
+
+控制账号冷却开关、各类冷却时长、上游退避解析、全员临时冷却探针与上游拥塞检测。全部字段均为**热更新**，无需重启，管理 API PATCH 按子项局部合并（与 `limits` 相同）。
+
+| 字段 | 类型与默认值 | 生效方式 | 说明 |
+|---|---|---|---|
+| `enabled` | 布尔，`true` | 热更新 | 账号冷却总开关。关闭后立即停止写入并跳过所有临时/配额/权限/鉴权/条款冷却；保留手动禁用（`disabled`）、已过期（`expired`）、订阅等级过滤与单次请求内防重复切号。 |
+| `rate_limit_minute_seconds` | 0–86400，`60` | 热更新 | 分钟级 429 冷却基数（秒）；`0` 表示不冷却。不计入每日 `quota_counters`。 |
+| `rate_limit_model_seconds` | 0–86400，`20` | 热更新 | 模糊模型级 429 冷却基数（秒）；`0` 表示不冷却。按连续失败 `1x / 2x / 4x`（默认 `20 / 40 / 80` 秒，上限 86400 秒）退避，与每日 `quota_counters` 隔离，单次成功或上次冷却过期超 600 秒即清零。 |
+| `rate_limit_day_seconds` | 0–86400，`60` | 热更新 | 每日额度 429 在本地估算未耗尽时的阶梯基数（秒）；`0` 表示不冷却。唯一递增每日 `quota_counters` 的类型，按 `1x / 1x / 5x / 5x / 10x`（默认 `60 / 60 / 300 / 300 / 600` 秒，上限 86400 秒）递进。 |
+| `daily_reset_cooldown_enabled` | 布尔，`true` | 热更新 | 收到每日额度 429 且本地日用量估算也已耗尽时，是否直接冷却至下一次太平洋时间零点重置。 |
+| `permission_seconds` | 0–86400，`300` | 热更新 | 重建会话（及 `auto` 后端切换）后仍遇 403 时的模型冷却时长（秒）；`0` 表示不冷却。 |
+| `auth_seconds` | 0–86400，`300` | 热更新 | 重建会话后仍遇 401 / 身份未确认或 `identity_mismatch` 时的全账号 `auth` 冷却时长（秒）；`0` 表示不冷却。 |
+| `respect_retry_after` | 布尔，`true` | 热更新 | 是否采纳上游 HTTP `Retry-After`（整数秒与 HTTP-date）及 RPC `google.rpc.RetryInfo.retryDelay`。开启时，短提示可把 `rate_limit_minute` / `rate_limit_model` 缩短至最低 5 秒（最长 1 天），其余类型仅延长不缩短；5xx / `upstream_capacity` 重试按 `0.5–15` 秒钳位采用。 |
+| `probe_interval_seconds` | 0–3600，`20` | 热更新 | 全员处于临时冷却（`rate_limit_model`、`rate_limit_minute`、`permission_temporary`）时的受控探针间隔（秒）；`0` 表示关闭。到期后按最早到期优先放行 1 个账号自愈，绝不绕过 `rate_limit_day`、`terms_required`、`expired` 或 `disabled`。 |
+| `congestion_window_seconds` | 0–300，`30` | 热更新 | 检测 503/429 混出及多账号模糊 429 拥塞的模型级滑动窗口（秒）；`0` 表示关闭。命中拥塞时跳过或撤销待定模糊冷却，并在多账号拥塞时短路停止连坐切号。 |
+
 ## 环境变量与命令行参数
 
 | 字段 | 环境变量 | 命令行参数 |
@@ -107,10 +124,13 @@
 | `configured_models` | `AIS2API_CONFIGURED_MODELS`（JSON） | — |
 | `limits` | `AIS2API_LIMITS`（JSON 对象） | — |
 | `limits.*` 各项 | `AIS2API_REQUEST_BYTES`、`AIS2API_OBJECT_BYTES`、`AIS2API_RELAY_BYTES`、`AIS2API_QUEUE_SIZE`、`AIS2API_QUEUE_SECONDS`、`AIS2API_RESPONSE_HEADER_SECONDS`、`AIS2API_GENERATION_SECONDS`、`AIS2API_STREAM_IDLE_SECONDS`、`AIS2API_MAX_ATTEMPTS` | `--request-bytes`、`--object-bytes`、`--relay-bytes`、`--queue-size`、`--queue-seconds`、`--response-header-seconds`、`--generation-seconds`、`--stream-idle-seconds`、`--max-attempts` |
+| `cooldown` | `AIS2API_COOLDOWN`（JSON 对象） | — |
+| `cooldown.*` 各项 | `AIS2API_COOLDOWN_ENABLED`、`AIS2API_COOLDOWN_MINUTE_SECONDS`、`AIS2API_COOLDOWN_MODEL_SECONDS`、`AIS2API_COOLDOWN_DAY_SECONDS`、`AIS2API_COOLDOWN_DAILY_RESET_ENABLED`、`AIS2API_COOLDOWN_PERMISSION_SECONDS`、`AIS2API_COOLDOWN_AUTH_SECONDS`、`AIS2API_COOLDOWN_RESPECT_RETRY_AFTER`、`AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS`、`AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS` | — |
 
 说明：
 
 - 布尔与数字类环境变量按 JSON 解析，例如 `AIS2API_HEADLESS=false`、`AIS2API_PORT=18452`。
+- 单个 `AIS2API_COOLDOWN_*` 标量环境变量的优先级高于整块 `AIS2API_COOLDOWN` JSON 对象（与 `AIS2API_LIMITS` 一致）。
 - `AIS2API_MODEL_ALIASES` 不以 `{` 开头时，按参考项目 `MODEL_MAPPING` 的写法解析：逗号分隔，每项按最后一个 `:` 分成别名与模型，例如 `fast:gemini-4-argon(low),web:gemini-3.8-flash-search`；同一别名写了多次时以第一项为准。
 - `api_key` 与 `cookie_import_key` 没有对应的环境变量或命令行参数，只能写在配置文件中（或通过管理 API / WebUI 修改）。
 - 控制台输出格式另由 `AIS2API_CONSOLE_FORMAT`（`auto` / `text` / `json`）和 `NO_COLOR` 控制，见 [命令行](cli.md#输出格式)。
@@ -181,7 +201,22 @@
 
 请求 `deep` 时使用 `gemini-4-hydrogen` 和 `XHIGH` 思考等级；请求 `deep(low)` 时改用 `LOW`。`model_defaults` 的键是实际模型 id，不带后缀。
 
-通过管理 API 修改时，`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models` 与 `admin_origins` 会整体替换；要删除某个别名，提交不含它的完整对象即可。`limits` 则按子项合并。
+通过管理 API 修改时，`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models` 与 `admin_origins` 会整体替换；要删除某个别名，提交不含它的完整对象即可。`limits` 与 `cooldown` 则按子项合并。
+
+### 调整或关闭账号冷却
+
+```json
+{
+  "cooldown": {
+    "enabled": true,
+    "rate_limit_model_seconds": 15,
+    "probe_interval_seconds": 15,
+    "congestion_window_seconds": 30
+  }
+}
+```
+
+需要将冷却彻底关闭时，仅把 `cooldown.enabled` 设为 `false` 即可热生效（无需重启，也无需手动清除已有冷却）；重新开启后恢复按剩余到期时间过滤。
 
 ## 安全提示
 

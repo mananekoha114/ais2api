@@ -252,6 +252,62 @@
         </c:SettingsCard>
       </StackPanel>
 
+      <!-- Account cooldown -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionCooldown}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="timer" Header="{x:Static l:Tr.CooldownEnabledHeader}" Description="{x:Static l:Tr.CooldownEnabledDescription}">
+          <ToggleSwitch IsChecked="{Binding CooldownEnabled}" AutomationProperties.Name="{x:Static l:Tr.CooldownEnabledHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="clock" Header="{x:Static l:Tr.CooldownRateLimitMinuteHeader}" Description="{x:Static l:Tr.CooldownRateLimitMinuteDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_rate_limit_minute_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding CooldownRateLimitMinuteSeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownRateLimitMinuteHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="pause" Header="{x:Static l:Tr.CooldownRateLimitModelHeader}" Description="{x:Static l:Tr.CooldownRateLimitModelDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_rate_limit_model_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding CooldownRateLimitModelSeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownRateLimitModelHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="history" Header="{x:Static l:Tr.CooldownRateLimitDayHeader}" Description="{x:Static l:Tr.CooldownRateLimitDayDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_rate_limit_day_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding CooldownRateLimitDaySeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownRateLimitDayHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_reset" Header="{x:Static l:Tr.CooldownDailyResetHeader}" Description="{x:Static l:Tr.CooldownDailyResetDescription}" IsEnabled="{Binding CooldownEnabled}">
+          <ToggleSwitch IsChecked="{Binding CooldownDailyResetEnabled}" AutomationProperties.Name="{x:Static l:Tr.CooldownDailyResetHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="shield" Header="{x:Static l:Tr.CooldownPermissionHeader}" Description="{x:Static l:Tr.CooldownPermissionDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_permission_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding CooldownPermissionSeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownPermissionHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="lock_closed" Header="{x:Static l:Tr.CooldownAuthHeader}" Description="{x:Static l:Tr.CooldownAuthDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_auth_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding CooldownAuthSeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownAuthHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_clockwise" Header="{x:Static l:Tr.CooldownRespectRetryAfterHeader}" Description="{x:Static l:Tr.CooldownRespectRetryAfterDescription}" IsEnabled="{Binding CooldownEnabled}">
+          <ToggleSwitch IsChecked="{Binding CooldownRespectRetryAfter}" AutomationProperties.Name="{x:Static l:Tr.CooldownRespectRetryAfterHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="pulse" Header="{x:Static l:Tr.CooldownProbeIntervalHeader}" Description="{x:Static l:Tr.CooldownProbeIntervalDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_probe_interval_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="3600" Value="{Binding CooldownProbeIntervalSeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownProbeIntervalHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_sync" Header="{x:Static l:Tr.CooldownCongestionWindowHeader}" Description="{x:Static l:Tr.CooldownCongestionWindowDescription}" IsEnabled="{Binding CooldownEnabled}" ErrorText="{Binding FieldErrors[cooldown_congestion_window_seconds]}">
+          <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+            <NumericUpDown Classes="number" Minimum="0" Maximum="300" Value="{Binding CooldownCongestionWindowSeconds}" AutomationProperties.Name="{x:Static l:Tr.CooldownCongestionWindowHeader}" />
+            <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+          </StackPanel>
+        </c:SettingsCard>
+      </StackPanel>
+
       <!-- Transfer limits -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionTransfer}" />
       <StackPanel Spacing="4">

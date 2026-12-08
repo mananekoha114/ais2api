@@ -132,7 +132,7 @@ fetch 与 XHR 两种捕获方式都支持。页面内部结构变化时报告 `b
 - 不支持 BYOB 的实现会明确失败。
 - 取消、响应头等待时限、生成总时限和流式空闲时限都会中止进行中的上游请求（页面 fetch 或 SpiderMonkey HTTP 传输）；BiDi 操作也有超时和取消检查。SpiderMonkey 与 Camoufox 共用三阶段时限：每轮等待上游 `GenerateContent` 响应头受 `limits.response_header_seconds`（默认 120 秒，热更新）约束，超时返回 `504 upstream_timeout`；收到响应头后，流式请求仅受 `limits.stream_idle_seconds` 空闲时限约束（超时返回 `504 stream_idle_timeout`），只要数据持续到达就可以超过 `response_header_seconds` 与 `generation_seconds`；非流式请求受 `limits.generation_seconds` 总时限约束（从首轮收到响应头开始计时并覆盖后续续接轮次，不受 `stream_idle_seconds` 截断，超时返回 `504 generation_timeout`）。
 - 正常快速收到 EOF 时保留自然关流，不主动中止连接；若外层 JSON 数组已闭合（`]]`）但上游挂起不发 EOF，最多再等待 1 秒后主动中止上游流并正常结束；若已收到不可续接的内容拦截终态（如 `PROHIBITED_CONTENT`、`SAFETY`、`promptFeedback.blockReason`）但尚未闭合外层数组或未收到 EOF，则在立即透传该终态后最多再等待 2 秒吸纳紧随其后的用量与结束帧，超时仍挂起时主动中止上游流并以该拦截终态收尾（不覆盖为 `truncated_upstream` 或 `stream_idle_timeout`），同时记录不含正文隐私的 `generation_stream_terminal` 阶段耗时日志。
-- 状态码为 200 但内容为 `google.rpc.Status` 错误信封的响应会在解码数据块前分类：`RESOURCE_EXHAUSTED`、`PERMISSION_DENIED`、`UNAUTHENTICATED` 分别映射为 429、403、401。流中途出现深度为 2 的 RPC 状态尾帧（`[code, "message", details?]`）同样会在收到时立即分类抛出，不等待 HTTP EOF。
+- 状态码为 200 但内容为 `google.rpc.Status` 错误信封的响应会在解码数据块前分类：`RESOURCE_EXHAUSTED`、`PERMISSION_DENIED`、`UNAUTHENTICATED`、`UNAVAILABLE` 分别映射为 429、403、401、503（其中 429 / gRPC Code 8 若携带明确的上游容量/过载信号且无分钟或每日配额窗，会归一为 `503 upstream_capacity`）。流中途出现深度为 2 的 RPC 状态尾帧（`[code, "message", details?]`）同样会在收到时立即分类抛出，不等待 HTTP EOF。
 - 内联媒体和非流式响应有独立的对象上限，但这并不意味着 C++ 能精确限制整个 Camoufox 进程的内存占用。
 
 ## 失败重试与冷却
@@ -144,27 +144,35 @@ fetch 与 XHR 两种捕获方式都支持。页面内部结构变化时报告 `b
 | 可识别的 GenerateContent 路由 404 | 在原账号已验证的上下文中重建请求体和快照后重试。 |
 | 首次尝试返回空的 204 | 清除模板后在原账号重试一次（不占用下面的“重建/重启”机会）；再次 204 则返回错误。 |
 | 普通 404 和其他客户端错误、地区限制、生成/空闲超时 | 直接返回，不影响账号状态。 |
-| 上游 5xx（含响应头等待超时 `upstream_timeout`）、传输不完整 | 短暂等待（0.5 秒、1 秒……）后在原账号重试，不冷却。 |
-| 403（BotGuard 快照过期或不匹配也表现为 PERMISSION_DENIED） | 先就地重建该账号的页面会话（新上下文、Cookie、页面、BotGuard 与请求模板，浏览器进程保留）再重试原账号。再次 403 时，若为 `auto` 账号且另一 Firefox 后端已就绪，则临时切换至另一后端 6 小时并立刻再试一次原账号；否则让该模型冷却 5 分钟；等级未知时的 403 直接返回，不冷却；页面确认的等级按额度表不能使用该模型时，只把该账号排除在本次请求之外，不重建、不冷却。 |
-| RPC UNAUTHENTICATED、身份未确认、签名失败 | 同样先重建一次；再次失败则整个账号进入 5 分钟 `auth` 冷却。 |
-| AI Studio 条款对话框（`terms_required`） | 欢迎对话框自动继续，不算失败。其他条款对话框先重建一次；仍出现则整个账号冷却 1 小时，认证放行不适用。 |
-| Cookie 背后是另一个 Google 账号（`identity_mismatch`） | 直接进入 5 分钟 `auth` 冷却。 |
-| 在全新会话上仍跳转登录页，或账号没有 Cookie | 标记账号已过期。 |
+| 上游容量不足（`503 upstream_capacity`）、上游 5xx（含响应头等待超时 `upstream_timeout`）、传输不完整 | 在原账号以带 ±20% 抖动的指数退避（基础 `1s / 2s / 4s / 8s`；开启 `cooldown.respect_retry_after` 且上游给出退避建议时钳位至 `0.5s–15s` 采用）重试，**不冷却账号**。显式携带容量/过载信号（如 `MODEL_CAPACITY_EXHAUSTED`、`high demand`、`overloaded`、`no capacity` 等且无分钟/每日配额窗）的 HTTP 429 / gRPC Code 8 也会归一为此类。 |
+| 明确的配额限流 429（含分钟/每日配额窗、`QuotaFailure` 等明确配额证据，或本地日估算已用完） | 按 `cooldown.*` 规则计算冷却时长（开启 `cooldown.enabled` 且对应秒数大于 0 时写入冷却），然后切换下一账号。 |
+| 不透明模糊 429（无明确配额证据且本地日估算未耗尽） | 受模型级拥塞保护：窗口内已有 503/容量不足混出时同号短退避重试不冷却；已有其他账号模糊 429 时立即短路停止连坐切号；未命中拥塞时在额度允许或无其他候选账号的情况下先同号短缓冲重试 1 次，仍失败再暂存待定冷却并切号（若最终仍失败，对外保持 `429 rate_limit` 语义）。 |
+| 403（BotGuard 快照过期或不匹配也表现为 PERMISSION_DENIED） | 先就地重建该账号的页面会话（新上下文、Cookie、页面、BotGuard 与请求模板，浏览器进程保留）再重试原账号。再次 403 时，若为 `auto` 账号且另一 Firefox 后端已就绪，则临时切换至另一后端 6 小时并立刻再试一次原账号；否则按 `cooldown.permission_seconds`（默认 300 秒）冷却该模型；等级未知时的 403 直接返回，不冷却；页面确认的等级按额度表不能使用该模型时，只把该账号排除在本次请求之外，不重建、不冷却。 |
+| RPC UNAUTHENTICATED、身份未确认、签名失败 | 同样先重建一次；再次失败则整个账号按 `cooldown.auth_seconds`（默认 300 秒）进入 `auth` 冷却。 |
+| AI Studio 条款对话框（`terms_required`） | 欢迎对话框自动继续，不算失败。其他条款对话框先重建一次；仍出现则整个账号冷却 1 小时（受 `cooldown.enabled` 控制），认证放行与临时冷却探针均不绕过已生效的条款冷却。 |
+| Cookie 背后是另一个 Google 账号（`identity_mismatch`） | 直接按 `cooldown.auth_seconds`（默认 300 秒）进入 `auth` 冷却。 |
+| 在全新会话上仍跳转登录页，或账号没有 Cookie | 标记账号已过期（不受 `cooldown.enabled` 影响）。 |
 | 浏览器不兼容、断开、BiDi 超时、启动失败 | 重启浏览器一次后重试原账号，不冷却。 |
 | 代理错误（`proxy_failed`） | 直接失败，不冷却账号。 |
-| 无法连接 Google（`network_failed`） | 按 5xx 处理，在原账号重试。 |
+| 无法连接 Google（`network_failed`） | 按 5xx 处理，在原账号重试，不冷却。 |
 
 补充规则：
 
 - 每个请求最多进行一次会话重建或浏览器重启。切换到其他账号总是开启新会话；只有下一个账号的指纹与当前进程不同时才重启浏览器。
 - 响应必须带有非 unspecified 的候选结束原因或有效的输入级拦截原因（`promptFeedback.blockReason`），并且传输帧完整；仅含未拦截安全评级的 `promptFeedback` 不算终态，仍按 `incomplete_upstream` 处理。输入或候选内容拦截属于终态，不触发重试也不冷却账号；已经输出给客户端的内容在失败后不会重新生成。
-- **配额冷却**按模型计算：分钟级限额至少等待 60 秒且不增加每日计数；其他 429 依次等待 60/60/300/300/600 秒，计数在太平洋时间午夜重置，成功后保留递增计数。`Retry-After` 可以把等待延长到最多 1 天。每日额度 429 会把该模型当日标记为已用完；本地用量估算也已用完时，直接冷却到下一次太平洋时间零点（见 [今日用量估算](quotas.md#今日用量估算)）。
+- **配额冷却分层**：均按模型（不区分大小写）独立计算，具体秒数与开关均可在 `cooldown` 中热更新调整（见 [配置参考](configuration.md#账号冷却-cooldown)）：
+  - **分钟级限额**（`rate_limit_minute`）：默认冷却 60 秒（`cooldown.rate_limit_minute_seconds`），不触碰每日 `quota_counters`。
+  - **模型级模糊限额**（`rate_limit_model`）：按连续失败 `1x / 2x / 4x` 阶梯退避（基数 `cooldown.rate_limit_model_seconds`，默认 `20 / 40 / 80` 秒，上限 86400 秒），与每日 `quota_counters` 彻底隔离；上次冷却过期超过 600 秒或该账号在该模型上单次生成成功时立即清零并移除活跃冷却。
+  - **每日限额**（`rate_limit_day`）：唯一递增每日 `quota_counters` 的类型，计数在太平洋时间午夜重置。本地用量估算未用完时按 `1x / 1x / 5x / 5x / 10x` 阶梯冷却（基数 `cooldown.rate_limit_day_seconds`，默认 `60 / 60 / 300 / 300 / 600` 秒，上限 86400 秒）；每日额度 429 同时会把该模型当日标记为已用完，当本地估算也已用完且 `cooldown.daily_reset_cooldown_enabled` 开启时，直接冷却至下一次太平洋时间零点（见 [今日用量估算](quotas.md#今日用量估算)）。
+- **上游退避提示解析**（`cooldown.respect_retry_after`，默认开启）：Camoufox 与 SpiderMonkey 双后端统一解析 HTTP `Retry-After`（整数秒与 RFC 9110 HTTP-date），缺失时继续解析 RPC `google.rpc.RetryInfo.retryDelay` 及响应文本中的退避提示。开启时，`rate_limit_minute` 与 `rate_limit_model` 可被短提示缩短至最低 5 秒（长提示最长 1 天）；`rate_limit_day`、`permission_temporary` 与 `auth` 在本地基数上只延长至最长 1 天。关闭时忽略上游提示，严格按本地配置时长执行。
+- **模型级拥塞保护与延迟提交**（`cooldown.congestion_window_seconds`，默认 30 秒，`0` 为关闭）：按小写模型名维护滑动窗口，自动识别 **503/429 混出**（`mixed_503_429`）与 **多账号模糊 429**（`multi_account_429`）两类上游拥塞。模糊 429 切号时不会立即写库，而是先暂存为本次请求的待定冷却：若后续尝试遇到 `503`/`upstream_capacity` 或另一账号也返回模糊 429，会立刻丢弃待定冷却、免除误冷却并在 `multi_account_429` 时直接短路停止连坐切换；若下一账号成功或以非拥塞原因结束，再提交轻量 `rate_limit_model` 冷却。同一模型连续 2 次生成成功后立即清空拥塞窗口。
+- **关闭冷却与单项禁用**：将 `cooldown.enabled` 设为 `false` 后立即热生效，所有临时/配额/权限/鉴权/条款冷却既不再写入，选号时也会跳过已有未到期冷却；手动禁用（`disabled`）、已确认过期（`expired`）、订阅等级过滤与单次请求内的防重复切号保持不变。将单个类型的 `*_seconds` 设为 `0` 可仅关闭该类型的冷却。
 - 替换凭据不会清除未到期的配额冷却。显式的全局冷却和管理端的重置操作保持原有含义。
-- 非 200 响应只保留状态码、解析出的 `Retry-After` 和最多 8 KiB 的错误文本；格式错误的流分类最多保留 16 KiB 前缀。这些错误文本不会写入日志或返回给客户端。
+- 非 200 响应只保留状态码、解析出的 `Retry-After` / `RetryInfo` 和最多 8 KiB 的错误文本；格式错误的流分类最多保留 16 KiB 前缀。这些原始错误文本不会写入日志或返回给客户端。
 
 ## 账号调度
 
-为请求选择账号时，先排除订阅等级已知、但按额度表不能使用该模型的账号，然后按以下顺序：
+为请求选择账号时，先排除订阅等级已知、但按额度表不能使用该模型的账号（`cooldown.enabled` 为 `false` 时跳过冷却过滤，但仍保留禁用、过期与等级过滤），然后按以下顺序：
 
 1. **今日额度未用完**的账号排在已用完的前面（每日额度 429 或本地估算达到上限；只排后，不拒绝）。
 2. **当前账号**：最近一次生成成功的账号，也就是浏览器中驻留的会话。
@@ -177,7 +185,11 @@ fetch 与 XHR 两种捕获方式都支持。页面内部结构变化时报告 `b
 
 因此交替请求不同模型不会频繁换号；只有当前账号对某模型处于冷却时才切换，切换后的账号成为新的当前账号，**不会自动切回首选账号**（与参考项目一致）。设为首选和轮换操作会同时设置当前账号，立即生效。
 
-当所有账号都只因 `auth` 冷却而不可用时，生成请求会放行其中一个账号尝试一次，以便在 Cookie 恢复后自动恢复服务；同一冷却周期内每个账号最多放行一次，失败只延长冷却。配额、权限、已过期和已禁用的账号不会被放行。生成成功会清除该账号的 `auth` 冷却。就绪检查和模型发现不会消耗放行机会。
+全员冷却时的受控放行探针：
+
+- **`auth` 冷却探针**：当所有账号都只因 `auth` 冷却而不可用时，生成请求会放行其中一个账号尝试一次，以便在 Cookie 恢复后自动恢复服务；同一冷却周期内每个账号最多放行一次，失败只延长冷却，生成成功会清除该账号的 `auth` 冷却。
+- **临时冷却受控探针**（`cooldown.probe_interval_seconds`，默认 20 秒，`0` 为关闭）：当所有满足等级资格的账号都被临时冷却（`rate_limit_model`、`rate_limit_minute`、`permission_temporary` 且无全局 `*` 冷却）挡住时，距上次冷却更新或上次探针满 `probe_interval_seconds` 后，按最早到期优先放行 1 个账号尝试自愈（记录 `cooldown_probe` 事件）。生成成功会立即清除该模型活跃冷却并归零阶梯；探针**绝不绕过**已确认的 `rate_limit_day`、`terms_required`、`expired` 或 `disabled`。
+- 就绪检查和模型发现不会消耗放行机会。
 
 ## 探测与模型发现
 

@@ -98,7 +98,7 @@ public:
     bool has_model_catalog(std::string_view account_id);
     ModelCatalog save_models(std::string_view account_id, json::array models);
     json::object rotation_status(const std::optional<Config>& config = std::nullopt);
-    std::string rotate_account();
+    std::string rotate_account(bool respect_cooldown = true);
     void clear_cooldown(std::string_view id, std::string_view model = {});
     void reset_stats();
     BrowserFingerprint fingerprint(std::string_view id);
@@ -133,23 +133,25 @@ public:
     // identities drawn from the same seed apart between installations.
     std::string identity_secret();
     // With `auth_probe`, when no account is available, one account blocked only
-    // by an `auth` cooldown is admitted for a single attempt per cooldown period.
-    // With `policy`, accounts whose recorded tier cannot use `model` are left
-    // out and lower tiers are preferred when the resident and preferred
-    // accounts cannot serve (see TierPolicy). Accounts whose daily allowance
-    // for `model` is spent, by a daily 429 or by the policy's estimate, come
-    // after all others but are not refused.
+    // by an `auth` cooldown is admitted for a single attempt per cooldown period,
+    // and when `cooldown.probe_interval_seconds > 0` one account blocked only by
+    // a temporary model cooldown is admitted periodically. When
+    // `!cooldown.enabled`, active cooldowns are ignored (while disabled,
+    // expired, and tier filters still apply).
     std::optional<Account> choose(std::string_view model, const std::vector<std::string>& excluded = {},
-                                  bool auth_probe = false, const TierPolicy* policy = nullptr);
+                                  bool auth_probe = false, const TierPolicy* policy = nullptr,
+                                  const CooldownConfig& cooldown = {}, std::string* probed_kind = nullptr);
     // Every enabled, unexpired account has a recorded tier that `policy`
     // refuses for `model` (and there is at least one such account).
     bool tier_blocked(std::string_view model, const TierPolicy& policy);
-    // `retry_seconds` (an upstream Retry-After) can extend the cooldown by up
-    // to a day; `until` (Unix seconds) is a deadline the cooldown lasts at
-    // least until, such as the next daily quota reset, which can be 25 hours
-    // away on the day Pacific time falls back.
-    void failure(std::string_view account, std::string_view model, std::string_view kind, unsigned retry_seconds = 0,
-                 std::int64_t until = 0);
+    // Records an account failure according to `policy` and returns the cooldown
+    // duration applied in seconds (0 when no cooldown was written).
+    // `retry_seconds` (an upstream Retry-After / RetryInfo) is honored when
+    // `policy.respect_retry_after` is true; `until` (Unix seconds) is a deadline
+    // the cooldown lasts at least until, such as the next daily quota reset.
+    unsigned failure(std::string_view account, std::string_view model, std::string_view kind,
+                     unsigned retry_seconds = 0, std::int64_t until = 0,
+                     const CooldownConfig& policy = {});
     // Daily quota estimate per account and model (ignoring case, stored
     // lowercase), kept for the Pacific quota day of `at` (0: now) and pruned
     // after a week. reset_account() clears it;

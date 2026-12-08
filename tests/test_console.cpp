@@ -100,3 +100,25 @@ TEST_CASE("Console log lines format generation_stream_terminal events", "[consol
     CHECK(body(natural_closed) ==
           "提示 内容拦截终态    PROHIBITED_CONTENT  前等待 350ms  收尾 12ms  chatcmpl-afc7e1e4…");
 }
+
+TEST_CASE("Console log lines format cooldown, congestion, retry, and probe events", "[console][cooldown]") {
+    const std::string failure_cd =
+        R"({"event":"account_failure","request_id":"chatcmpl-1","account_id":"acc_1","kind":"rate_limit_model","code":"rate_limit","cooldown_seconds":20,"cooldown_disabled":false})";
+    CHECK(body(failure_cd) == "警告 账号暂不可用    chatcmpl-1  账号 acc_1  模型限额  rate_limit  冷却 20 秒");
+
+    const std::string failure_off =
+        R"({"event":"account_failure","request_id":"chatcmpl-1","account_id":"acc_1","kind":"rate_limit_minute","code":"rate_limit","cooldown_seconds":0,"cooldown_disabled":true})";
+    CHECK(body(failure_off) == "警告 账号暂不可用    chatcmpl-1  账号 acc_1  每分钟限额  rate_limit  冷却已关闭");
+
+    const std::string congestion =
+        R"({"event":"upstream_congestion","request_id":"chatcmpl-1","reason":"mixed_503_429","code":"upstream_error","reverted_accounts":2})";
+    CHECK(body(congestion) == "警告 上游模型拥塞    chatcmpl-1  503/429 混出  upstream_error  免冷却 2 个账号");
+
+    const std::string probe =
+        R"({"event":"cooldown_probe","request_id":"chatcmpl-1","account_id":"acc_1","kind":"rate_limit_model"})";
+    CHECK(body(probe) == "提示 冷却探针放行    chatcmpl-1  账号 acc_1  模型限额");
+
+    const std::string retry =
+        R"({"event":"upstream_retry","request_id":"chatcmpl-1","account_id":"acc_1","code":"upstream_capacity","delay_ms":1200})";
+    CHECK(body(retry) == "警告 上游退避重试    chatcmpl-1  账号 acc_1  upstream_capacity  等待 1.2s");
+}

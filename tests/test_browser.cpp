@@ -363,3 +363,136 @@ TEST_CASE("cookie injection drops volatile conflicting cookies but never the who
     // A state made only of these cookies is injected unchanged.
     CHECK(browser_detail::injected_cookies(json::array{stored[1], stored[3]}).size() == 2);
 }
+
+TEST_CASE("RPC error parser distinguishes capacity overload, explicit quota, RetryInfo, and HTTP-date Retry-After",
+          "[upstream-policy][cooldown]") {
+    // 1. JSON status string mappings UNAVAILABLE -> 14 (503) and INTERNAL -> 13 (500)
+    {
+        const std::string unavail_wire =
+            R"({"error":{"status":"UNAVAILABLE","message":"Service temporarily unavailable"}})";
+        auto err = browser_detail::rpc_text_error(unavail_wire);
+        REQUIRE(err);
+        CHECK(err->status == 503);
+        CHECK(err->code == "upstream_error");
+        CHECK(err->rpc_code == 14);
+
+        const std::string internal_wire =
+            R"({"error":{"status":"INTERNAL","message":"Internal error encountered."}})";
+        auto err2 = browser_detail::rpc_text_error(internal_wire);
+        REQUIRE(err2);
+        CHECK(err2->status == 500);
+        CHECK(err2->code == "upstream_internal");
+        CHECK(err2->rpc_code == 13);
+    }
+
+    // 2. Explicit capacity / overload signals on 429 / gRPC 8 -> 503 upstream_capacity
+    for (const std::string &msg : std::vector<std::string>{
+             "MODEL_CAPACITY_EXHAUSTED for this region",
+             "The model is currently experiencing high demand. Please try again later.",
+             "No capacity available right now",
+             "Server is overloaded"}) {
+        const auto err = browser_detail::rpc_status_error(8, 0, msg);
+        REQUIRE(err);
+        CHECK(err->status == 503);
+        CHECK(err->code == "upstream_capacity");
+        CHECK(err->quota_scope == "capacity");
+        CHECK(err->rpc_code == 8);
+        CHECK_FALSE(err->explicit_quota_failure);
+        CHECK(std::string(err->what()).find(msg) == std::string::npos);
+    }
+
+    // 3. Structured capacity signal in details promotes 429 to 503 upstream_capacity
+    {
+        const std::string wire =
+            R"({"error":{"code":8,"message":"Resource exhausted","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_CAPACITY_EXHAUSTED"}]}})";
+        auto err = browser_detail::rpc_text_error(wire);
+        REQUIRE(err);
+        CHECK(err->status == 503);
+        CHECK(err->code == "upstream_capacity");
+        CHECK(err->quota_scope == "capacity");
+        CHECK_FALSE(err->explicit_quota_failure);
+    }
+
+    // 4. Expanded minute/day and structured QuotaFailure markers
+    {
+        const std::string per_min =
+            R"({"error":{"code":429,"message":"Too many requests_per_minute"}})";
+        auto e1 = browser_detail::rpc_text_error(per_min);
+        REQUIRE(e1);
+        CHECK(e1->quota_scope == "minute");
+        CHECK(e1->explicit_quota_failure);
+
+        const std::string daily =
+            R"({"error":{"code":429,"message":"Daily limit reached"}})";
+        auto e2 = browser_detail::rpc_text_error(daily);
+        REQUIRE(e2);
+        CHECK(e2->quota_scope == "day");
+        CHECK(e2->explicit_quota_failure);
+
+        const std::string quota_failure =
+            R"({"error":{"code":8,"message":"Resource exhausted","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/requests"}]}]}})";
+        auto e3 = browser_detail::rpc_text_error(quota_failure);
+        REQUIRE(e3);
+        CHECK(e3->status == 429);
+        CHECK(e3->quota_scope == "unknown");
+        CHECK(e3->explicit_quota_failure);
+
+        // Opaque generic 429 stays ambiguous (explicit_quota_failure == false).
+        const std::string opaque =
+            R"([[[8,"Resource has been exhausted (e.g. check quota)."]]])";
+        auto e4 = browser_detail::rpc_text_error(opaque);
+        REQUIRE(e4);
+        CHECK(e4->status == 429);
+        CHECK(e4->code == "rate_limit");
+        CHECK(e4->quota_scope == "unknown");
+        CHECK_FALSE(e4->explicit_quota_failure);
+    }
+
+    // 5. RetryInfo (JSON and JSPB) and prose fallback when HTTP Retry-After is 0
+    {
+        const std::string json_retry =
+            R"({"error":{"code":429,"message":"Please wait","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"18.5s"}]}})";
+        auto e1 = browser_detail::rpc_text_error(json_retry, 0);
+        REQUIRE(e1);
+        CHECK(e1->retry_after == 19);
+        CHECK(e1->retry_after_from_body);
+        // HTTP Retry-After takes precedence over body RetryInfo.
+        auto e1_http = browser_detail::rpc_text_error(json_retry, 7);
+        REQUIRE(e1_http);
+        CHECK(e1_http->retry_after == 7);
+        CHECK_FALSE(e1_http->retry_after_from_body);
+
+        const std::string jspb_retry =
+            R"([[8,"Resource exhausted",[["type.googleapis.com/google.rpc.RetryInfo",[12,250000000]]]]])";
+        auto e2 = browser_detail::rpc_text_error(jspb_retry, 0);
+        REQUIRE(e2);
+        CHECK(e2->retry_after == 13);
+        CHECK(e2->retry_after_from_body);
+
+        const std::string prose_retry =
+            R"({"error":{"code":429,"message":"Rate limit hit. Please retry in 14.2s."}})";
+        auto e3 = browser_detail::rpc_text_error(prose_retry, 0);
+        REQUIRE(e3);
+        CHECK(e3->retry_after == 15);
+        CHECK(e3->retry_after_from_body);
+
+        const std::string prose_after =
+            R"({"error":{"code":429,"message":"Please retry after 9 seconds"}})";
+        auto e4 = browser_detail::rpc_text_error(prose_after, 0);
+        REQUIRE(e4);
+        CHECK(e4->retry_after == 9);
+        CHECK(e4->retry_after_from_body);
+    }
+
+    // 6. SpiderMonkey Retry-After header parsing: trimmed integers and RFC 9110 IMF-fixdate (UTC)
+    {
+        CHECK(browser_detail::parse_retry_after_header(" 42 ", 1000) == 42);
+        CHECK(browser_detail::parse_retry_after_header("999999", 1000) == 86400);
+        CHECK(browser_detail::parse_retry_after_header("not-a-date", 1000) == 0);
+        // Sun, 06 Nov 1994 08:49:37 GMT == Unix 784111777
+        CHECK(browser_detail::parse_retry_after_header("Sun, 06 Nov 1994 08:49:37 GMT", 784111700) == 77);
+        CHECK(browser_detail::parse_retry_after_header("  Sun, 06 Nov 1994 08:49:37 GMT  ", 784111777) == 0);
+        CHECK(browser_detail::parse_retry_after_header("Sun, 06 Nov 1994 08:49:37 GMT", 784111800) == 0);
+        CHECK(browser_detail::parse_retry_after_header("Sun, 06 Nov 1994 08:49:37 GMT", 784000000) == 86400);
+    }
+}

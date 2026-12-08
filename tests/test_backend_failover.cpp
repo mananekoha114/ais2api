@@ -948,3 +948,143 @@ TEST_CASE("Tier skips never hide another account's failure or a cooling account 
     CHECK(response.result_int() == 403);
     CHECK(response.body().find("tier_insufficient") != std::string::npos);
 }
+
+TEST_CASE("Congestion correlation protects accounts from mixed 503/429 and multi-account opaque 429",
+          "[cooldown][congestion][failover]") {
+    auto has_active_cooldown = [](Store &store, const std::string &id, std::string_view model) {
+        const auto now = unix_seconds();
+        for (const auto &account : store.account_status()) {
+            if (string_or(account.as_object(), "id") != id) continue;
+            for (const auto &failure : account.as_object().at("failures").as_array()) {
+                const auto &f = failure.as_object();
+                if (string_or(f, "model") == model && f.at("until").as_int64() > now)
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    SECTION("503 followed by opaque 429 retries same account without cooling") {
+        FailoverServer server(3, [](std::string_view, const Config &) { return true; }, "windows-x64");
+        auto &store = *server.router_store;
+        const auto first = server.first_id;
+        server.state->behavior = [](std::string_view, const Account &, const Request &, unsigned call) {
+            if (call == 1) throw Error(503, "upstream_error", "Service unavailable");
+            if (call == 2) throw Error(429, "rate_limit", "Resource exhausted");
+            // 3rd call succeeds on the same account.
+        };
+        auto response = server.generate_chat("gemini-2.5-pro");
+        CHECK(response.result_int() == 200);
+        CHECK_FALSE(has_active_cooldown(store, first, "gemini-2.5-pro"));
+        std::lock_guard lock(server.state->mutex);
+        REQUIRE(server.state->attempts.size() == 3);
+        CHECK(server.state->attempts[0].account_id == first);
+        CHECK(server.state->attempts[1].account_id == first);
+        CHECK(server.state->attempts[2].account_id == first);
+    }
+
+    SECTION("Account A opaque 429 then Account B 503 discards pending cooldown on A") {
+        FailoverServer server(2, [](std::string_view, const Config &) { return true; }, "windows-x64");
+        auto &store = *server.router_store;
+        const auto first = server.first_id, second = server.second_id;
+        server.state->behavior = [first](std::string_view, const Account &account, const Request &, unsigned) {
+            if (account.id == first) throw Error(429, "rate_limit", "Resource exhausted");
+            throw Error(503, "upstream_error", "Service overloaded");
+        };
+        auto response = server.generate_chat("gemini-2.5-pro");
+        CHECK(response.result_int() == 503);
+        CHECK_FALSE(has_active_cooldown(store, first, "gemini-2.5-pro"));
+        CHECK_FALSE(has_active_cooldown(store, second, "gemini-2.5-pro"));
+    }
+
+    SECTION("Account A opaque 429 then Account B opaque 429 short-circuits and cools neither") {
+        FailoverServer server(4, [](std::string_view, const Config &) { return true; }, "windows-x64");
+        auto &store = *server.router_store;
+        const auto first = server.first_id, second = server.second_id;
+        const auto third = import_account(store, "third-account", "Third");
+        adopt_backends(store, server.config);
+        server.state->behavior = [](std::string_view, const Account &, const Request &, unsigned) {
+            throw Error(429, "rate_limit", "Resource exhausted");
+        };
+        auto response = server.generate_chat("gemini-2.5-pro");
+        CHECK(response.result_int() == 429);
+        CHECK_FALSE(has_active_cooldown(store, first, "gemini-2.5-pro"));
+        CHECK_FALSE(has_active_cooldown(store, second, "gemini-2.5-pro"));
+        CHECK_FALSE(has_active_cooldown(store, third, "gemini-2.5-pro"));
+        std::lock_guard lock(server.state->mutex);
+        REQUIRE(server.state->attempts.size() == 3);
+        CHECK(server.state->attempts[0].account_id == first);
+        CHECK(server.state->attempts[1].account_id == first);
+        CHECK(server.state->attempts[2].account_id == second);
+    }
+
+    SECTION("Single account with max_attempts=1 still commits rate_limit_model on opaque 429") {
+        FailoverServer server(1, [](std::string_view, const Config &) { return true; }, "windows-x64");
+        auto &store = *server.router_store;
+        const auto first = server.first_id, second = server.second_id;
+        store.remove_account(second);
+        server.state->behavior = [](std::string_view, const Account &, const Request &, unsigned) {
+            throw Error(429, "rate_limit", "Resource exhausted");
+        };
+        auto response = server.generate_chat("gemini-2.5-pro");
+        CHECK(response.result_int() == 429);
+        CHECK(has_active_cooldown(store, first, "gemini-2.5-pro"));
+        std::lock_guard lock(server.state->mutex);
+        REQUIRE(server.state->attempts.size() == 1);
+        CHECK(server.state->attempts[0].account_id == first);
+    }
+
+    SECTION("Account A opaque 429 then Account B 200 commits lightweight cooldown on A") {
+        FailoverServer server(2, [](std::string_view, const Config &) { return true; }, "windows-x64");
+        auto &store = *server.router_store;
+        const auto first = server.first_id, second = server.second_id;
+        server.state->behavior = [first](std::string_view, const Account &account, const Request &, unsigned) {
+            if (account.id == first) throw Error(429, "rate_limit", "Resource exhausted");
+        };
+        auto response = server.generate_chat("gemini-2.5-pro");
+        CHECK(response.result_int() == 200);
+        CHECK(has_active_cooldown(store, first, "gemini-2.5-pro"));
+        CHECK_FALSE(has_active_cooldown(store, second, "gemini-2.5-pro"));
+    }
+}
+
+TEST_CASE("Cooldown disable hot-reload and temporary-cooldown probe self-healing work end-to-end",
+          "[cooldown][failover]") {
+    FailoverServer server(2, [](std::string_view, const Config &) { return true; }, "windows-x64");
+    auto &store = *server.router_store;
+    const auto first = server.first_id, second = server.second_id;
+
+    // Put both accounts into temporary model cooldown.
+    store.failure(first, "gemini-2.5-pro", "rate_limit_model", 120);
+    store.failure(second, "gemini-2.5-pro", "rate_limit_model", 60);
+
+    // Hot-reload cooldown.enabled = false: immediate bypass without restarting or clearing cooldowns.
+    const auto disable_res = local_call(
+        server.config,
+        {{"command", "config.patch"}, {"patch", json::object{{"cooldown", json::object{{"enabled", false}}}}}});
+    CHECK_FALSE(bool_or(disable_res, "restart_required"));
+    server.state->behavior = [](std::string_view, const Account &, const Request &, unsigned) {
+        Error e(429, "rate_limit", "Per minute limit");
+        e.quota_scope = "minute";
+        e.explicit_quota_failure = true;
+        throw e;
+    };
+    auto r1 = server.generate_chat("gemini-2.5-pro");
+    CHECK(r1.result_int() == 429);
+    // Re-enable cooldown with 1-second probe interval; both accounts are still cooling -> wait 1.1s -> probe admits
+    // soonest-expiring account (second) and 200 self-heals it.
+    (void)local_call(
+        server.config,
+        {{"command", "config.patch"},
+         {"patch", json::object{{"cooldown", json::object{{"enabled", true}, {"probe_interval_seconds", 1}}}}}});
+    std::this_thread::sleep_for(1200ms);
+    server.state->behavior = [](std::string_view, const Account &, const Request &, unsigned) {};
+    auto r2 = server.generate_chat("gemini-2.5-pro");
+    CHECK(r2.result_int() == 200);
+    // After self-healing, second is immediately selectable without probing.
+    std::string probed_kind;
+    auto chosen = store.choose("gemini-2.5-pro", {}, true, nullptr, CooldownConfig{}, &probed_kind);
+    REQUIRE(chosen);
+    CHECK(chosen->id == second);
+    CHECK(probed_kind.empty());
+}

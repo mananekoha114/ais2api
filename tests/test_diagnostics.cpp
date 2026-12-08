@@ -322,3 +322,90 @@ TEST_CASE("generation_stream_terminal keeps only allowlisted timing fields in ti
     CHECK_FALSE(entry.contains("account_id"));
     CHECK_FALSE(entry.contains("request_id"));
 }
+
+TEST_CASE("cooldown, retry, congestion, and probe events keep only safe allowlisted diagnostic fields",
+          "[diagnostics][cooldown]") {
+    auto sources = planted();
+    sources.timeline = {
+        json::object{{"event", "account_failure"},
+                     {"timestamp", 30},
+                     {"request_id", "req-planted-cd"},
+                     {"account_id", "acc_secretid0001"},
+                     {"kind", "rate_limit_model"},
+                     {"code", "rate_limit"},
+                     {"upstream_status", 429},
+                     {"rpc_code", 8},
+                     {"quota_scope", "unknown"},
+                     {"retry_after", 12},
+                     {"cooldown_seconds", 12},
+                     {"daily_exhausted_estimate", false},
+                     {"cooldown_disabled", false},
+                     {"raw_body", "planted secret upstream body"}},
+        json::object{{"event", "upstream_retry"},
+                     {"timestamp", 31},
+                     {"request_id", "req-planted-cd"},
+                     {"account_id", "acc_secretid0001"},
+                     {"code", "upstream_capacity"},
+                     {"upstream_status", 429},
+                     {"rpc_code", 8},
+                     {"quota_scope", "capacity"},
+                     {"retry_after", 3},
+                     {"delay_ms", 2950},
+                     {"congestion", true},
+                     {"detail", "planted raw detail"}},
+        json::object{{"event", "upstream_congestion"},
+                     {"timestamp", 32},
+                     {"request_id", "req-planted-cd"},
+                     {"reason", "mixed_503_429"},
+                     {"code", "upstream_error"},
+                     {"reverted_accounts", 1},
+                     {"window_seconds", 30},
+                     {"message", "planted upstream error text"}},
+        json::object{{"event", "cooldown_probe"},
+                     {"timestamp", 33},
+                     {"request_id", "req-planted-cd"},
+                     {"account_id", "acc_secretid0001"},
+                     {"kind", "rate_limit_model"},
+                     {"cookie", "planted-cookie"}}};
+    const auto report = safe_report(sources);
+    const auto text = json::serialize(report);
+    for (auto secret : {"planted", "Planted", "acc_secretid", "req-planted"}) {
+        INFO(secret);
+        CHECK(text.find(secret) == std::string::npos);
+    }
+    const auto &timeline = report.at("timeline").as_array();
+    REQUIRE(timeline.size() == 4);
+    CHECK(timeline[0].as_object().at("upstream_status") == 429);
+    CHECK(timeline[0].as_object().at("rpc_code") == 8);
+    CHECK(timeline[0].as_object().at("cooldown_seconds") == 12);
+    CHECK(timeline[0].as_object().at("cooldown_disabled") == false);
+    CHECK_FALSE(timeline[0].as_object().contains("raw_body"));
+
+    CHECK(timeline[1].as_object().at("event") == "upstream_retry");
+    CHECK(timeline[1].as_object().at("delay_ms") == 2950);
+    CHECK(timeline[1].as_object().at("congestion") == true);
+    CHECK_FALSE(timeline[1].as_object().contains("detail"));
+
+    CHECK(timeline[2].as_object().at("event") == "upstream_congestion");
+    CHECK(timeline[2].as_object().at("reason") == "mixed_503_429");
+    CHECK(timeline[2].as_object().at("reverted_accounts") == 1);
+    CHECK(timeline[2].as_object().at("window_seconds") == 30);
+    CHECK_FALSE(timeline[2].as_object().contains("message"));
+
+    CHECK(timeline[3].as_object().at("event") == "cooldown_probe");
+    CHECK(timeline[3].as_object().at("kind") == "rate_limit_model");
+    CHECK_FALSE(timeline[3].as_object().contains("cookie"));
+
+    // upstream_congestion is also included in recent_failure_records.
+    Directory dir;
+    logs::Journal journal(dir.path);
+    journal.append(json::object{{"event", "upstream_congestion"},
+                                {"timestamp", 40},
+                                {"reason", "multi_account_429"},
+                                {"code", "rate_limit"},
+                                {"reverted_accounts", 1},
+                                {"window_seconds", 30}});
+    const auto failures = recent_failure_records(journal, 10);
+    REQUIRE(failures.size() == 1);
+    CHECK(failures[0].as_object().at("event") == "upstream_congestion");
+}

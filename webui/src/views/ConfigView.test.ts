@@ -40,7 +40,12 @@ beforeEach(() => {
   }
   backend.get.mockReset().mockImplementation(async () => ({ config, restart_required: false, config_file: 'config.json' }))
   backend.patch.mockReset().mockImplementation(async (_path: string, patch: Config) => {
-    config = { ...config, ...patch, limits: { ...config.limits, ...patch.limits } }
+    config = {
+      ...config,
+      ...patch,
+      limits: { ...config.limits, ...patch.limits },
+      ...(patch.cooldown ? { cooldown: { ...config.cooldown, ...patch.cooldown } } : {}),
+    }
     return { saved: true, applied: true, restart_required: false }
   })
   backend.post.mockReset().mockResolvedValue({ valid: true, restart_required: false })
@@ -185,4 +190,152 @@ it('confirms before disabling admin_http_enabled and sends confirm_remote_lockou
     admin_http_enabled: false,
     confirm_remote_lockout: true,
   })
+})
+
+it('renders cooldown defaults cleanly when omitted by an older server', async () => {
+  const view = await show()
+  expect(view.text()).toContain('账号冷却')
+  const cooldownToggle = view.get<HTMLInputElement>('input[aria-label="启用账号冷却"]')
+  const dailyResetToggle = view.get<HTMLInputElement>('input[aria-label="日额度耗尽直冷至重置"]')
+  const retryAfterToggle = view.get<HTMLInputElement>('input[aria-label="尊重上游 Retry-After"]')
+  expect(cooldownToggle.element.checked).toBe(true)
+  expect(dailyResetToggle.element.checked).toBe(true)
+  expect(retryAfterToggle.element.checked).toBe(true)
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.rate_limit_minute_seconds"]').element.value).toBe('60')
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.rate_limit_model_seconds"]').element.value).toBe('20')
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.rate_limit_day_seconds"]').element.value).toBe('60')
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.permission_seconds"]').element.value).toBe('300')
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.auth_seconds"]').element.value).toBe('300')
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.probe_interval_seconds"]').element.value).toBe('20')
+  expect(view.get<HTMLInputElement>('input[id="f-cooldown.congestion_window_seconds"]').element.value).toBe('30')
+  expect(view.find('.save-bar').exists()).toBe(false)
+})
+
+it('disables cooldown sub-controls while preserving values and sends a partial patch', async () => {
+  config.cooldown = {
+    enabled: true,
+    rate_limit_minute_seconds: 60,
+    rate_limit_model_seconds: 25,
+    rate_limit_day_seconds: 60,
+    daily_reset_cooldown_enabled: true,
+    permission_seconds: 300,
+    auth_seconds: 300,
+    respect_retry_after: false,
+    probe_interval_seconds: 20,
+    congestion_window_seconds: 30,
+  }
+  const view = await show()
+  const cooldownToggle = () => view.get<HTMLInputElement>('input[aria-label="启用账号冷却"]')
+  const dailyResetToggle = () => view.get<HTMLInputElement>('input[aria-label="日额度耗尽直冷至重置"]')
+  const retryAfterToggle = () => view.get<HTMLInputElement>('input[aria-label="尊重上游 Retry-After"]')
+  const modelSeconds = () => view.get<HTMLInputElement>('input[id="f-cooldown.rate_limit_model_seconds"]')
+  const probeSeconds = () => view.get<HTMLInputElement>('input[id="f-cooldown.probe_interval_seconds"]')
+
+  expect(retryAfterToggle().element.checked).toBe(false)
+  expect(modelSeconds().element.value).toBe('25')
+  expect(dailyResetToggle().element.disabled).toBe(false)
+  expect(modelSeconds().element.disabled).toBe(false)
+
+  await cooldownToggle().setValue(false)
+  expect(dailyResetToggle().element.disabled).toBe(true)
+  expect(retryAfterToggle().element.disabled).toBe(true)
+  expect(modelSeconds().element.disabled).toBe(true)
+  expect(probeSeconds().element.disabled).toBe(true)
+  expect(modelSeconds().element.value).toBe('25')
+  expect(retryAfterToggle().element.checked).toBe(false)
+  expect(view.get('.save-bar').text()).toContain('1 项未保存的更改')
+
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    cooldown: { enabled: false },
+  })
+
+  await cooldownToggle().setValue(true)
+  expect(dailyResetToggle().element.disabled).toBe(false)
+  expect(modelSeconds().element.disabled).toBe(false)
+  expect(modelSeconds().element.value).toBe('25')
+  expect(retryAfterToggle().element.checked).toBe(false)
+})
+
+it('validates cooldown ranges, counts individual changes, and patches modified fields', async () => {
+  const view = await show()
+  const minuteSeconds = () => view.get<HTMLInputElement>('input[id="f-cooldown.rate_limit_minute_seconds"]')
+  const probeSeconds = () => view.get<HTMLInputElement>('input[id="f-cooldown.probe_interval_seconds"]')
+  const congestionWindow = () => view.get<HTMLInputElement>('input[id="f-cooldown.congestion_window_seconds"]')
+
+  for (const invalid of ['-1', '86401', '1.5', '']) {
+    await minuteSeconds().setValue(invalid)
+    expect(minuteSeconds().attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+  await minuteSeconds().setValue('0')
+  expect(minuteSeconds().attributes('aria-invalid')).toBeUndefined()
+
+  await probeSeconds().setValue('3601')
+  expect(probeSeconds().attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await probeSeconds().setValue('45')
+  expect(probeSeconds().attributes('aria-invalid')).toBeUndefined()
+
+  await congestionWindow().setValue('301')
+  expect(congestionWindow().attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await congestionWindow().setValue('0')
+  expect(congestionWindow().attributes('aria-invalid')).toBeUndefined()
+
+  expect(saveButton().element.disabled).toBe(false)
+  expect(view.get('.save-bar').text()).toContain('3 项未保存的更改')
+
+  const validate = view.findAll('button').find((button) => button.text() === '校验')!
+  await validate.trigger('click')
+  await flushPromises()
+  expect(backend.post).toHaveBeenCalledWith('/config/validate', {
+    cooldown: {
+      rate_limit_minute_seconds: 0,
+      probe_interval_seconds: 45,
+      congestion_window_seconds: 0,
+    },
+  })
+  expect(view.text()).toContain('校验通过，保存后立即生效')
+
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    cooldown: {
+      rate_limit_minute_seconds: 0,
+      probe_interval_seconds: 45,
+      congestion_window_seconds: 0,
+    },
+  })
+})
+
+it('includes changed cooldown fields in pendingDiff when a restart is pending', async () => {
+  const saved: Config = {
+    ...config,
+    port: 18452,
+    cooldown: {
+      enabled: true,
+      rate_limit_minute_seconds: 90,
+      rate_limit_model_seconds: 20,
+      rate_limit_day_seconds: 60,
+      daily_reset_cooldown_enabled: true,
+      permission_seconds: 300,
+      auth_seconds: 300,
+      respect_retry_after: false,
+      probe_interval_seconds: 20,
+      congestion_window_seconds: 30,
+    },
+  }
+  backend.get.mockResolvedValue({
+    config,
+    saved_config: saved,
+    restart_required: true,
+    config_file: 'config.json',
+  })
+  const view = await show()
+  expect(view.text()).toContain('有已保存但尚未生效的配置')
+  expect(view.text()).toContain('端口')
+  expect(view.text()).toContain('每分钟限流冷却')
+  expect(view.text()).toContain('尊重上游 Retry-After')
 })

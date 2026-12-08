@@ -237,6 +237,77 @@
         }
       }
     },
+    "cooldown": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Hot-reloadable account cooldown, congestion correlation, and temporary-cooldown probe settings. Takes effect for the next generation without restarting.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable temporary account cooldowns. When false, temporary cooldowns are neither written nor enforced during account selection, while disabled, expired, and tier filters remain active."
+        },
+        "rate_limit_minute_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 60,
+          "description": "Base cooldown duration in seconds for per-minute quota 429s (0 disables cooldown for this kind)."
+        },
+        "rate_limit_model_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 20,
+          "description": "Base cooldown duration in seconds for model-scoped or opaque 429s; escalates 1x/2x/4x on consecutive failures and resets on success (0 disables cooldown for this kind)."
+        },
+        "rate_limit_day_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 60,
+          "description": "Base cooldown duration in seconds for daily quota 429s when the local estimate is not exhausted; escalates 1x/1x/5x/5x/10x (0 disables cooldown for this kind)."
+        },
+        "daily_reset_cooldown_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, a daily quota 429 whose local usage estimate is already spent cools the account until the next Pacific midnight reset."
+        },
+        "permission_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 300,
+          "description": "Cooldown duration in seconds for temporary permission denials (0 disables cooldown for this kind)."
+        },
+        "auth_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 300,
+          "description": "Account-wide cooldown duration in seconds for transient authentication errors (0 disables cooldown for this kind)."
+        },
+        "respect_retry_after": {
+          "type": "boolean",
+          "default": true,
+          "description": "Honor upstream HTTP Retry-After and google.rpc.RetryInfo delays when computing retry pauses and cooldown durations."
+        },
+        "probe_interval_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600,
+          "default": 20,
+          "description": "Minimum interval in seconds between controlled recovery probes when all usable accounts are in temporary model cooldown (0 disables temporary-cooldown probes)."
+        },
+        "congestion_window_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300,
+          "default": 30,
+          "description": "Sliding window in seconds for detecting upstream model congestion from mixed 503/429 or multi-account opaque 429s (0 disables congestion suppression)."
+        }
+      }
+    },
     "admin_key": {
       "type": "string",
       "default": "",

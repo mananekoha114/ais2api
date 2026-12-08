@@ -495,20 +495,25 @@ std::string resolve_location(std::string_view base, std::string_view location) {
 }
 
 std::optional<Error> page_rpc_failure(std::string_view method, long status, std::string_view body) {
+    auto attach_status = [&](Error error) {
+        if (status > 0 && error.upstream_status == 0)
+            error.upstream_status = static_cast<int>(status);
+        return error;
+    };
     if (const auto parsed = parse_response(body); parsed && parsed->is_array()) {
         const auto &fields = parsed->as_array();
         if (fields.size() >= 2 && fields[0].is_int64() && fields[1].is_string()) {
             const auto message = lowercase(fields[1].as_string());
             if (message.find("region not supported") != std::string::npos)
-                return Error(403, "region_blocked", "AI Studio is unavailable in the account's region");
+                return attach_status(Error(403, "region_blocked", "AI Studio is unavailable in the account's region"));
             if (message.find("account not supported") != std::string::npos)
-                return Error(403, "account_unsupported", "AI Studio does not support this account");
+                return attach_status(Error(403, "account_unsupported", "AI Studio does not support this account"));
         }
     }
     if (status == 200) return std::nullopt;
-    if (auto rpc = browser_detail::rpc_text_error(body)) return rpc;
-    if (auto http = browser_detail::rpc_status_error(status, 0, body)) return http;
-    return Error(502, "upstream_error", std::string(method) + " returned HTTP " + std::to_string(status));
+    if (auto rpc = browser_detail::rpc_text_error(body)) return attach_status(*rpc);
+    if (auto http = browser_detail::rpc_status_error(status, 0, body)) return attach_status(*http);
+    return attach_status(Error(502, "upstream_error", std::string(method) + " returned HTTP " + std::to_string(status)));
 }
 
 std::string count_tokens_body(std::string_view model, std::string_view prompt) {

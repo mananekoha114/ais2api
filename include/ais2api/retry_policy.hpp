@@ -6,6 +6,7 @@
 
 #pragma once
 #include "common.hpp"
+#include <algorithm>
 
 namespace ais2api {
 // How the scheduler reacts to one failed generation attempt that has not yet
@@ -29,13 +30,20 @@ struct FailureDecision {
     std::chrono::milliseconds delay{0};
 };
 
+struct RetryContext {
+    bool model_congested = false;
+    bool ambiguous_429_retried = false;
+    bool allow_same_account_429_retry = false;
+    bool respect_retry_after = true;
+};
+
 // `attempt` is zero-based. `recovered` is true once this request already used
 // its single in-place session rebuild or browser restart; a repeated failure
 // after that recovery is treated as evidence about the account.
 // `template_refreshed` is true once this request already discarded a stale
 // request template after `upstream_no_content`.
 inline FailureDecision classify_failure(const Error& error, unsigned attempt, bool recovered,
-                                        bool template_refreshed = false) {
+                                        bool template_refreshed, const RetryContext& ctx) {
     using enum FailureAction;
     const auto& code = error.code;
     // Caller, configuration and environment problems are not account faults.
@@ -49,10 +57,41 @@ inline FailureDecision classify_failure(const Error& error, unsigned attempt, bo
     // reply may come from a stale request template: capture a new one.
     if (code == "transient_rpc_route") return {retry_same};
     if (code == "upstream_no_content") return {!template_refreshed ? refresh_template : fail};
+    auto overload_delay = [&]() {
+        std::chrono::milliseconds delay(1000u << std::min(attempt, 3u));
+        if (ctx.respect_retry_after && error.retry_after > 0) {
+            delay = std::clamp(
+                std::chrono::milliseconds(static_cast<std::int64_t>(error.retry_after) * 1000),
+                std::chrono::milliseconds(500), std::chrono::milliseconds(15000));
+        }
+        return delay;
+    };
+    if (code == "upstream_capacity")
+        return {retry_same, {}, overload_delay()};
     if (error.status == 429) {
-        return {cool_and_switch, error.quota_scope == "minute" ? "rate_limit_minute"
-                                 : error.quota_scope == "day"  ? "rate_limit_day"
-                                                               : "rate_limit_model"};
+        if (error.quota_scope == "minute") return {cool_and_switch, "rate_limit_minute"};
+        if (error.quota_scope == "day") return {cool_and_switch, "rate_limit_day"};
+        if (!error.explicit_quota_failure) {
+            if (ctx.model_congested) {
+                std::chrono::milliseconds delay(std::min<unsigned>(3000u, 1000u * (attempt + 1)));
+                if (ctx.respect_retry_after && error.retry_after > 0) {
+                    delay = std::clamp(
+                        std::chrono::milliseconds(static_cast<std::int64_t>(error.retry_after) * 1000),
+                        std::chrono::milliseconds(1000), std::chrono::milliseconds(5000));
+                }
+                return {retry_same, {}, delay};
+            }
+            if (ctx.allow_same_account_429_retry && !ctx.ambiguous_429_retried) {
+                std::chrono::milliseconds delay(1000);
+                if (ctx.respect_retry_after && error.retry_after > 0) {
+                    delay = std::clamp(
+                        std::chrono::milliseconds(static_cast<std::int64_t>(error.retry_after) * 1000),
+                        std::chrono::milliseconds(1000), std::chrono::milliseconds(5000));
+                }
+                return {retry_same, {}, delay};
+            }
+        }
+        return {cool_and_switch, "rate_limit_model"};
     }
     // Expired or mismatched BotGuard state is reported as PERMISSION_DENIED, so
     // a 403 first rebuilds the page session. An unknown benefit tier may also be
@@ -80,10 +119,15 @@ inline FailureDecision classify_failure(const Error& error, unsigned attempt, bo
         code == "browser_launch")
         return {recovered ? fail : restart_browser};
     // Upstream server errors and incomplete transport say nothing about the
-    // account: retry the same session after a short pause. Other client-side
+    // account: retry the same session after a growing pause. Other client-side
     // statuses (404 model missing, 409, ...) are returned unchanged.
     if (error.status >= 500 && error.status <= 599)
-        return {retry_same, {}, std::chrono::milliseconds(500 * (attempt + 1))};
+        return {retry_same, {}, overload_delay()};
     return {fail};
+}
+
+inline FailureDecision classify_failure(const Error& error, unsigned attempt, bool recovered,
+                                        bool template_refreshed = false) {
+    return classify_failure(error, attempt, recovered, template_refreshed, RetryContext{});
 }
 } // namespace ais2api

@@ -72,12 +72,29 @@ public sealed class ValidationAndPathsTests
                 MaxAttempts = 4,
                 MaxContinuationRetries = 3,
             },
+            Cooldown = new CooldownConfigDto
+            {
+                Enabled = true,
+                RateLimitMinuteSeconds = 60,
+                RateLimitModelSeconds = 20,
+                RateLimitDaySeconds = 60,
+                DailyResetCooldownEnabled = true,
+                PermissionSeconds = 300,
+                AuthSeconds = 300,
+                RespectRetryAfter = true,
+                ProbeIntervalSeconds = 20,
+                CongestionWindowSeconds = 30,
+            },
         };
 
         Assert.True(ConfigValidator.Validate(baseline).IsValid);
 
-        // admin_http_enabled change is hot-reloadable (no restart required).
+        // admin_http_enabled and cooldown changes are hot-reloadable (no restart required).
         Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with { AdminHttpEnabled = false }));
+        Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with
+        {
+            Cooldown = baseline.Cooldown! with { Enabled = false, RateLimitModelSeconds = 0, CongestionWindowSeconds = 60 },
+        }));
         // Port change requires restart.
         Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { Port = 18452 }));
 
@@ -91,6 +108,16 @@ public sealed class ValidationAndPathsTests
             BrowserIdleSeconds = 5,
             NonstreamKeepaliveSeconds = 121,
             Limits = baseline.Limits! with { RequestBytes = 64UL * 1024UL * 1024UL + 1, RelayBytes = 64UL * 1024UL * 1024UL },
+            Cooldown = new CooldownConfigDto
+            {
+                RateLimitMinuteSeconds = -1,
+                RateLimitModelSeconds = 86401,
+                RateLimitDaySeconds = -5,
+                PermissionSeconds = 90000,
+                AuthSeconds = -1,
+                ProbeIntervalSeconds = 3601,
+                CongestionWindowSeconds = 301,
+            },
         };
         ConfigValidationResult result = ConfigValidator.Validate(bad);
         Assert.False(result.IsValid);
@@ -102,6 +129,13 @@ public sealed class ValidationAndPathsTests
         Assert.Contains(result.Issues, i => i.Field == "nonstream_keepalive_seconds");
         Assert.Contains(result.Issues, i => i.Field == "limits.request_bytes");
         Assert.Contains(result.Issues, i => i.Field == "limits.relay_bytes");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.rate_limit_minute_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.rate_limit_model_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.rate_limit_day_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.permission_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.auth_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.probe_interval_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.congestion_window_seconds");
     }
 
     [Fact]

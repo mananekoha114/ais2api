@@ -421,3 +421,70 @@ TEST_CASE("response_header_seconds defaults, persists, validates, overrides via 
     CHECK(openapi_field.at("maximum") == 4294967295LL);
     CHECK(openapi_field.at("default") == 120);
 }
+
+TEST_CASE("cooldown config defaults, partial PATCH, env precedence, validation, and hot-reload",
+          "[config][admin][cooldown]") {
+    CompatibilityEnvironment json_env("AIS2API_COOLDOWN");
+    CompatibilityEnvironment enabled_env("AIS2API_COOLDOWN_ENABLED");
+    CompatibilityEnvironment model_env("AIS2API_COOLDOWN_MODEL_SECONDS");
+    CompatibilityEnvironment probe_env("AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS");
+    AdminDirectory dir;
+    auto cfg = Config::load(dir.path / "config.json");
+
+    // Defaults
+    CHECK(cfg.cooldown.enabled == true);
+    CHECK(cfg.cooldown.rate_limit_minute_seconds == 60);
+    CHECK(cfg.cooldown.rate_limit_model_seconds == 20);
+    CHECK(cfg.cooldown.rate_limit_day_seconds == 60);
+    CHECK(cfg.cooldown.daily_reset_cooldown_enabled == true);
+    CHECK(cfg.cooldown.permission_seconds == 300);
+    CHECK(cfg.cooldown.auth_seconds == 300);
+    CHECK(cfg.cooldown.respect_retry_after == true);
+    CHECK(cfg.cooldown.probe_interval_seconds == 20);
+    CHECK(cfg.cooldown.congestion_window_seconds == 30);
+
+    // Recursive partial PATCH & hot-reload (restart_required == false)
+    auto patched = cfg.patched({{"cooldown", json::object{{"enabled", false}, {"rate_limit_model_seconds", 45}}}});
+    CHECK(patched.cooldown.enabled == false);
+    CHECK(patched.cooldown.rate_limit_model_seconds == 45);
+    CHECK(patched.cooldown.rate_limit_minute_seconds == 60);
+    CHECK(patched.cooldown.congestion_window_seconds == 30);
+    CHECK_FALSE(restart_required(cfg, patched));
+    patched.save();
+    auto reloaded = Config::load(cfg.config_file);
+    CHECK(reloaded.cooldown.enabled == false);
+    CHECK(reloaded.cooldown.rate_limit_model_seconds == 45);
+
+    // Zero values are accepted for all cooldown numeric fields.
+    auto zeros = cfg.patched({{"cooldown", json::object{{"rate_limit_minute_seconds", 0},
+                                                        {"rate_limit_model_seconds", 0},
+                                                        {"rate_limit_day_seconds", 0},
+                                                        {"permission_seconds", 0},
+                                                        {"auth_seconds", 0},
+                                                        {"probe_interval_seconds", 0},
+                                                        {"congestion_window_seconds", 0}}}});
+    CHECK(zeros.cooldown.rate_limit_model_seconds == 0);
+    CHECK(zeros.cooldown.probe_interval_seconds == 0);
+    CHECK(zeros.cooldown.congestion_window_seconds == 0);
+
+    // Invalid types / ranges / unknown keys are rejected.
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"unknown_field", 1}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"enabled", "yes"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"rate_limit_model_seconds", 86401}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"probe_interval_seconds", 3601}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"congestion_window_seconds", 301}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"auth_seconds", -1}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", "bad"}}), Error);
+
+    // Environment precedence: AIS2API_COOLDOWN JSON overridden by individual scalar env vars.
+    const std::string cd_json =
+        R"({"enabled":false,"rate_limit_model_seconds":50,"probe_interval_seconds":10})";
+    json_env.set(cd_json.c_str());
+    enabled_env.set("true");
+    model_env.set("12");
+    probe_env.set("35");
+    auto from_env = Config::load(cfg.config_file);
+    CHECK(from_env.cooldown.enabled == true);
+    CHECK(from_env.cooldown.rate_limit_model_seconds == 12);
+    CHECK(from_env.cooldown.probe_interval_seconds == 35);
+}

@@ -236,9 +236,17 @@ public sealed class FormattersTests
 
         Assert.Equal("服务开始监听", GatewayFormatters.EventLabel("listening"));
         Assert.Equal("仍在使用已弃用的浏览器后端", GatewayFormatters.EventLabel("backend_deprecated"));
+        Assert.Equal("上游模型拥塞，已免除误冷却", GatewayFormatters.EventLabel("upstream_congestion"));
+        Assert.Equal("上游退避重试", GatewayFormatters.EventLabel("upstream_retry"));
+        Assert.Equal("冷却探针放行", GatewayFormatters.EventLabel("cooldown_probe"));
+        Assert.Equal("上游容量不足", GatewayFormatters.CooldownReason("upstream_capacity"));
+        Assert.Equal("上游容量不足", GatewayFormatters.DescribeError(503, "upstream_capacity", ""));
 
         var jAccFail = ParseDict("""{"event":"account_failure","status":500}""");
         Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(jAccFail));
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(ParseDict("""{"event":"upstream_congestion"}""")));
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(ParseDict("""{"event":"upstream_retry"}""")));
+        Assert.Equal(SemanticTone.Caution, GatewayFormatters.JournalTone(ParseDict("""{"event":"cooldown_probe"}""")));
 
         var jErr = ParseDict("""{"timestamp":1800000000,"event":"browser_failure","id":"req-1","code":"code7","empty":"","nil":null,"status":502}""");
         Assert.Equal(SemanticTone.Critical, GatewayFormatters.JournalTone(jErr));
@@ -489,6 +497,11 @@ public sealed class FormattersTests
         };
         Assert.Equal("1 model cooling down", GatewayFormatters.GetAccountState(account, now).Text);
         Assert.Equal("Rate limited", GatewayFormatters.CooldownReason("rate_limit"));
+        Assert.Equal("Upstream capacity exhausted", GatewayFormatters.CooldownReason("upstream_capacity"));
+        Assert.Equal("Upstream capacity exhausted", GatewayFormatters.DescribeError(503, "upstream_capacity", ""));
+        Assert.Equal("Upstream model congestion; skipped cooldown", GatewayFormatters.EventLabel("upstream_congestion"));
+        Assert.Equal("Upstream backoff retry", GatewayFormatters.EventLabel("upstream_retry"));
+        Assert.Equal("Cooldown probe admitted", GatewayFormatters.EventLabel("cooldown_probe"));
         Assert.Equal("Unknown plan", GatewayFormatters.GetTierBadge(account).Text);
         DailyQuotaSummary quota = GatewayFormatters.GetDailyQuotaSummary(account);
         Assert.Equal("1 model used up", quota.Text);

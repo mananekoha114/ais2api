@@ -47,6 +47,26 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
         CHECK(acp_limits.contains(key));
     }
 
+    // 2b. Verify cooldown sub-properties stay in sync across config.schema.json, OpenAPI, and ACP v2
+    const auto config_schema =
+        json::parse(read_file(root / "schemas" / "config.schema.json", 1 << 20)).as_object();
+    const auto &config_cooldown =
+        config_schema.at("properties").at("cooldown").at("properties").as_object();
+    const auto &openapi_cooldown = openapi_config_props.at("cooldown").at("properties").as_object();
+    const auto &acp_cooldown = acp_config_props.at("cooldown").at("properties").as_object();
+    CHECK(config_cooldown.size() == 10);
+    CHECK(openapi_cooldown.size() == 10);
+    CHECK(acp_cooldown.size() == 10);
+    for (const auto &entry : config_cooldown) {
+        const std::string key(entry.key());
+        CAPTURE(key);
+        REQUIRE(openapi_cooldown.contains(key));
+        REQUIRE(acp_cooldown.contains(key));
+        CHECK(openapi_cooldown.at(key).at("type") == entry.value().at("type"));
+        CHECK(acp_cooldown.at(key).at("type") == entry.value().at("type"));
+        CHECK(openapi_cooldown.at(key).at("default") == entry.value().at("default"));
+    }
+
     // 3. Verify ACP wire constants match C++ header constants byte-for-byte
     const auto &wire = acp_schema.at("x-acp-wire").as_object();
     const auto &magic = wire.at("magic").as_array();

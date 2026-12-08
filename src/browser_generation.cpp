@@ -130,6 +130,8 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                             activity = now;
                     }
                     auto classified = [&](Error error) {
+                        if (status > 0 && error.upstream_status == 0)
+                            error.upstream_status = static_cast<int>(status);
                         if (error.status == 403 && !known_benefit(state))
                             error.code = "benefit_tier_unconfirmed";
                         return error;

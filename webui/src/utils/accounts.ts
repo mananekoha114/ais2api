@@ -41,6 +41,7 @@ const cooldownKinds: Record<string, string> = {
   rate_limit_minute: '每分钟额度',
   rate_limit_day: '每日额度',
   rate_limit_model: '模型额度',
+  upstream_capacity: '上游容量不足',
 }
 
 const backendNames: Record<string, string> = {

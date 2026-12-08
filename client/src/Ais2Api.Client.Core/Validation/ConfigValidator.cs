@@ -184,6 +184,44 @@ public static class ConfigValidator
             }
         }
 
+        if (config.Cooldown is CooldownConfigDto cooldown)
+        {
+            if (cooldown.RateLimitMinuteSeconds is int rlMinute && (rlMinute < 0 || rlMinute > 86400))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.rate_limit_minute_seconds", Range(0, 86400)));
+            }
+
+            if (cooldown.RateLimitModelSeconds is int rlModel && (rlModel < 0 || rlModel > 86400))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.rate_limit_model_seconds", Range(0, 86400)));
+            }
+
+            if (cooldown.RateLimitDaySeconds is int rlDay && (rlDay < 0 || rlDay > 86400))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.rate_limit_day_seconds", Range(0, 86400)));
+            }
+
+            if (cooldown.PermissionSeconds is int permSec && (permSec < 0 || permSec > 86400))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.permission_seconds", Range(0, 86400)));
+            }
+
+            if (cooldown.AuthSeconds is int authSec && (authSec < 0 || authSec > 86400))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.auth_seconds", Range(0, 86400)));
+            }
+
+            if (cooldown.ProbeIntervalSeconds is int probeSec && (probeSec < 0 || probeSec > 3600))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.probe_interval_seconds", Range(0, 3600)));
+            }
+
+            if (cooldown.CongestionWindowSeconds is int congSec && (congSec < 0 || congSec > 300))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.congestion_window_seconds", Range(0, 300)));
+            }
+        }
+
         return new ConfigValidationResult(issues);
     }
 

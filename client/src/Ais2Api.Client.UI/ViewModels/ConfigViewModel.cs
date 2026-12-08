@@ -68,6 +68,10 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         nameof(NonstreamKeepaliveSeconds), nameof(RequestRetentionDays), nameof(RequestBytes), nameof(ObjectBytes),
         nameof(RelayBytes), nameof(QueueSize), nameof(QueueSeconds), nameof(ResponseHeaderSeconds),
         nameof(GenerationSeconds), nameof(StreamIdleSeconds), nameof(MaxAttempts), nameof(MaxContinuationRetries),
+        nameof(CooldownEnabled), nameof(CooldownRateLimitMinuteSeconds), nameof(CooldownRateLimitModelSeconds),
+        nameof(CooldownRateLimitDaySeconds), nameof(CooldownDailyResetEnabled), nameof(CooldownPermissionSeconds),
+        nameof(CooldownAuthSeconds), nameof(CooldownRespectRetryAfter), nameof(CooldownProbeIntervalSeconds),
+        nameof(CooldownCongestionWindowSeconds),
         nameof(ModelAliasesJson), nameof(ConfiguredModelsJson), nameof(TierQuotasJson),
     };
 
@@ -118,6 +122,18 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     [ObservableProperty] private int _generationSeconds = GatewayConfigDefaults.GenerationSeconds;
     [ObservableProperty] private int _streamIdleSeconds = GatewayConfigDefaults.StreamIdleSeconds;
     [ObservableProperty] private int _maxAttempts = GatewayConfigDefaults.MaxAttempts;
+
+    // Account cooldown
+    [ObservableProperty] private bool _cooldownEnabled = GatewayConfigDefaults.CooldownEnabled;
+    [ObservableProperty] private int _cooldownRateLimitMinuteSeconds = GatewayConfigDefaults.CooldownRateLimitMinuteSeconds;
+    [ObservableProperty] private int _cooldownRateLimitModelSeconds = GatewayConfigDefaults.CooldownRateLimitModelSeconds;
+    [ObservableProperty] private int _cooldownRateLimitDaySeconds = GatewayConfigDefaults.CooldownRateLimitDaySeconds;
+    [ObservableProperty] private bool _cooldownDailyResetEnabled = GatewayConfigDefaults.CooldownDailyResetEnabled;
+    [ObservableProperty] private int _cooldownPermissionSeconds = GatewayConfigDefaults.CooldownPermissionSeconds;
+    [ObservableProperty] private int _cooldownAuthSeconds = GatewayConfigDefaults.CooldownAuthSeconds;
+    [ObservableProperty] private bool _cooldownRespectRetryAfter = GatewayConfigDefaults.CooldownRespectRetryAfter;
+    [ObservableProperty] private int _cooldownProbeIntervalSeconds = GatewayConfigDefaults.CooldownProbeIntervalSeconds;
+    [ObservableProperty] private int _cooldownCongestionWindowSeconds = GatewayConfigDefaults.CooldownCongestionWindowSeconds;
 
     // Transfer limits
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RequestBytesText))] private ulong _requestBytes = GatewayConfigDefaults.RequestBytes;
@@ -240,6 +256,18 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         MaxAttempts = l.MaxAttempts ?? GatewayConfigDefaults.MaxAttempts;
         MaxContinuationRetries = l.MaxContinuationRetries ?? GatewayConfigDefaults.MaxContinuationRetries;
 
+        CooldownConfigDto cd = c.Cooldown ?? new CooldownConfigDto();
+        CooldownEnabled = cd.Enabled ?? GatewayConfigDefaults.CooldownEnabled;
+        CooldownRateLimitMinuteSeconds = cd.RateLimitMinuteSeconds ?? GatewayConfigDefaults.CooldownRateLimitMinuteSeconds;
+        CooldownRateLimitModelSeconds = cd.RateLimitModelSeconds ?? GatewayConfigDefaults.CooldownRateLimitModelSeconds;
+        CooldownRateLimitDaySeconds = cd.RateLimitDaySeconds ?? GatewayConfigDefaults.CooldownRateLimitDaySeconds;
+        CooldownDailyResetEnabled = cd.DailyResetCooldownEnabled ?? GatewayConfigDefaults.CooldownDailyResetEnabled;
+        CooldownPermissionSeconds = cd.PermissionSeconds ?? GatewayConfigDefaults.CooldownPermissionSeconds;
+        CooldownAuthSeconds = cd.AuthSeconds ?? GatewayConfigDefaults.CooldownAuthSeconds;
+        CooldownRespectRetryAfter = cd.RespectRetryAfter ?? GatewayConfigDefaults.CooldownRespectRetryAfter;
+        CooldownProbeIntervalSeconds = cd.ProbeIntervalSeconds ?? GatewayConfigDefaults.CooldownProbeIntervalSeconds;
+        CooldownCongestionWindowSeconds = cd.CongestionWindowSeconds ?? GatewayConfigDefaults.CooldownCongestionWindowSeconds;
+
         ModelAliasesJson = c.ModelAliases is not null
             ? JsonSerializer.Serialize(c.ModelAliases, UiJsonContext.Default.DictionaryStringString)
             : "{}";
@@ -299,6 +327,19 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
                 StreamIdleSeconds = StreamIdleSeconds,
                 MaxAttempts = MaxAttempts,
                 MaxContinuationRetries = MaxContinuationRetries,
+            },
+            Cooldown = new CooldownConfigDto
+            {
+                Enabled = CooldownEnabled,
+                RateLimitMinuteSeconds = CooldownRateLimitMinuteSeconds,
+                RateLimitModelSeconds = CooldownRateLimitModelSeconds,
+                RateLimitDaySeconds = CooldownRateLimitDaySeconds,
+                DailyResetCooldownEnabled = CooldownDailyResetEnabled,
+                PermissionSeconds = CooldownPermissionSeconds,
+                AuthSeconds = CooldownAuthSeconds,
+                RespectRetryAfter = CooldownRespectRetryAfter,
+                ProbeIntervalSeconds = CooldownProbeIntervalSeconds,
+                CongestionWindowSeconds = CooldownCongestionWindowSeconds,
             },
         };
     }

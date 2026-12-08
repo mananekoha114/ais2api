@@ -482,12 +482,21 @@ void init_state(sqlite3 *db) {
       while (columns.row()) if (columns.str(1) == "cooldown_until") quota_deadline = true; }
     if (!quota_deadline) exec(db, "ALTER TABLE quota_counters ADD COLUMN cooldown_until INTEGER NOT NULL DEFAULT 0");
     // `kind` records the Store::failure kind; `probed` marks an auth
-    // cooldown whose single probe attempt was already admitted.
-    bool failure_kind = false, failure_probed = false;
+    // cooldown whose single probe attempt was already admitted; `updated_at`
+    // and `last_probe` pace temporary-cooldown probes.
+    bool failure_kind = false, failure_probed = false, failure_updated_at = false, failure_last_probe = false;
     { Statement columns(db, "PRAGMA table_info(failures)");
-      while (columns.row()) { failure_kind |= columns.str(1) == "kind"; failure_probed |= columns.str(1) == "probed"; } }
+      while (columns.row()) {
+          const auto name = columns.str(1);
+          failure_kind |= name == "kind";
+          failure_probed |= name == "probed";
+          failure_updated_at |= name == "updated_at";
+          failure_last_probe |= name == "last_probe";
+      } }
     if (!failure_kind) exec(db, "ALTER TABLE failures ADD COLUMN kind TEXT NOT NULL DEFAULT ''");
     if (!failure_probed) exec(db, "ALTER TABLE failures ADD COLUMN probed INTEGER NOT NULL DEFAULT 0");
+    if (!failure_updated_at) exec(db, "ALTER TABLE failures ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
+    if (!failure_last_probe) exec(db, "ALTER TABLE failures ADD COLUMN last_probe INTEGER NOT NULL DEFAULT 0");
     // Every account owns a permanent browser fingerprint; accounts
     // from older stores receive one the first time the store opens.
     exec(db, "CREATE TABLE IF NOT EXISTS fingerprints(account TEXT PRIMARY KEY REFERENCES "
@@ -827,7 +836,10 @@ void Store::reset_account(std::string_view id) {
     });
 }
 std::optional<Account> Store::choose(std::string_view model, const std::vector<std::string> &excluded,
-                                     bool auth_probe, const TierPolicy *policy) {
+                                     bool auth_probe, const TierPolicy *policy,
+                                     const CooldownConfig &cooldown, std::string *probed_kind) {
+    if (probed_kind)
+        probed_kind->clear();
     return impl_->run([&]() -> std::optional<Account> {
         const auto now = unix_seconds();
         // Accounts whose daily allowance for the model is spent come last.
@@ -848,7 +860,7 @@ std::optional<Account> Store::choose(std::string_view model, const std::vector<s
             Statement s(impl_->db,
                         ("SELECT a.id,a.name,a.email,a.auth_user,a.state,a.disabled,"
                          "a.id=(SELECT v FROM settings WHERE k='current'),a.id=(SELECT v FROM settings WHERE k='selected'),"
-                         "a.id=(SELECT account FROM sticky WHERE model=?3),"
+                         "a.id=(SELECT account FROM sticky WHERE lower(model)=lower(?3)),"
                          "COALESCE((SELECT tier FROM account_tiers t WHERE t.account=a.id),''),"
                          "COALESCE(u.requests,0),COALESCE(u.tokens,0),COALESCE(u.exhausted,0) FROM accounts a "
                          "LEFT JOIN daily_usage u ON u.account=a.id AND u.model=lower(?3) AND u.day=?4 WHERE " +
@@ -882,24 +894,68 @@ std::optional<Account> Store::choose(std::string_view model, const std::vector<s
             if (best == candidates.end()) return {};
             return std::move(best->account);
         };
+        if (!cooldown.enabled) {
+            return pick("a.disabled=0 AND a.expired=0");
+        }
         if (auto a = pick("a.disabled=0 AND a.expired=0 AND NOT EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND "
-                          "(f.model=?1 OR f.model='*') AND f.until>?2)"))
+                          "(lower(f.model)=lower(?1) OR f.model='*') AND f.until>?2)"))
             return a;
         if (!auth_probe) return {};
         // Every account is cooling down. An auth cooldown alone may be stale
         // (the session problem resolved itself), so admit one account blocked
-        // only by it for a single attempt per cooldown; quota, permission,
-        // expiry and disabled states are never bypassed.
-        auto a = pick("a.disabled=0 AND a.expired=0 AND EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND "
-                      "f.model='*' AND f.kind='auth' AND f.probed=0 AND f.until>?2) AND NOT EXISTS(SELECT 1 FROM failures f "
-                      "WHERE f.account=a.id AND (f.model=?1 OR f.model='*') AND f.until>?2 AND NOT "
-                      "(f.model='*' AND f.kind='auth' AND f.probed=0))");
-        if (a) {
+        // only by it for a single attempt per cooldown.
+        if (auto a = pick("a.disabled=0 AND a.expired=0 AND EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND "
+                          "f.model='*' AND f.kind='auth' AND f.probed=0 AND f.until>?2) AND NOT EXISTS(SELECT 1 FROM failures f "
+                          "WHERE f.account=a.id AND (lower(f.model)=lower(?1) OR f.model='*') AND f.until>?2 AND NOT "
+                          "(f.model='*' AND f.kind='auth' AND f.probed=0))")) {
             Statement probed(impl_->db, "UPDATE failures SET probed=1 WHERE account=? AND model='*' AND kind='auth'");
             probed.text(1, a->id);
             probed.row();
+            if (probed_kind)
+                *probed_kind = "auth";
+            return a;
         }
-        return a;
+        if (cooldown.probe_interval_seconds == 0) return {};
+        // Controlled temporary-cooldown probe: admit one account blocked only by
+        // a temporary model cooldown whose probe interval has elapsed, preferring
+        // the soonest-expiring cooldown. Daily quota, terms, permanent permission,
+        // expiry and disabled states are never bypassed.
+        Statement probe_stmt(
+            impl_->db,
+            "SELECT a.id,a.name,a.email,a.auth_user,a.state,a.disabled,"
+            "COALESCE((SELECT tier FROM account_tiers t WHERE t.account=a.id),''),"
+            "f.kind,f.until "
+            "FROM accounts a "
+            "JOIN failures f ON f.account=a.id AND lower(f.model)=lower(?1) AND f.until>?2 "
+            "WHERE a.disabled=0 AND a.expired=0 "
+            "AND f.kind IN ('rate_limit_model','rate_limit_minute','permission_temporary') "
+            "AND (?2 - MAX(f.updated_at, f.last_probe)) >= ?3 "
+            "AND NOT EXISTS(SELECT 1 FROM failures g WHERE g.account=a.id AND g.model='*' AND g.until>?2) "
+            "AND NOT EXISTS(SELECT 1 FROM failures b WHERE b.account=a.id AND lower(b.model)=lower(?1) AND b.until>?2 "
+            "  AND b.kind NOT IN ('rate_limit_model','rate_limit_minute','permission_temporary')) "
+            "ORDER BY f.until ASC, a.rowid ASC");
+        probe_stmt.text(1, model);
+        probe_stmt.integer(2, now);
+        probe_stmt.integer(3, static_cast<std::int64_t>(cooldown.probe_interval_seconds));
+        while (probe_stmt.row()) {
+            auto a = decode(probe_stmt);
+            if (std::find(excluded.begin(), excluded.end(), a.id) != excluded.end())
+                continue;
+            const auto tier = probe_stmt.str(6);
+            if (policy && policy->excludes(model, tier))
+                continue;
+            const auto kind = probe_stmt.str(7);
+            Statement mark(impl_->db,
+                           "UPDATE failures SET last_probe=?1 WHERE account=?2 AND lower(model)=lower(?3) AND until>?1");
+            mark.integer(1, now);
+            mark.text(2, a.id);
+            mark.text(3, model);
+            mark.row();
+            if (probed_kind)
+                *probed_kind = kind;
+            return a;
+        }
+        return {};
     });
 }
 bool Store::tier_blocked(std::string_view model, const TierPolicy &policy) {
@@ -971,22 +1027,29 @@ json::object Store::rotation_status(const std::optional<Config> &config) {
         json::object out{{"preferred_account_id", nullptr}, {"next_account_id", nullptr}};
         Statement selected(impl_->db, "SELECT a.id FROM accounts a JOIN settings s ON s.v=a.id WHERE s.k='selected'");
         if (selected.row()) out["preferred_account_id"] = selected.str(0);
-        Statement next(impl_->db,
-            "SELECT a.id FROM accounts a WHERE a.disabled=0 AND a.expired=0 AND NOT EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND f.model='*' AND f.until>?) ORDER BY (a.id=(SELECT v FROM settings WHERE k='current')) DESC,(a.id=(SELECT v FROM settings WHERE k='selected')) DESC,a.rowid LIMIT 1");
-        next.integer(1, unix_seconds());
+        const bool respect_cooldown = !config || config->cooldown.enabled;
+        Statement next(
+            impl_->db,
+            respect_cooldown
+                ? "SELECT a.id FROM accounts a WHERE a.disabled=0 AND a.expired=0 AND NOT EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND f.model='*' AND f.until>?) ORDER BY (a.id=(SELECT v FROM settings WHERE k='current')) DESC,(a.id=(SELECT v FROM settings WHERE k='selected')) DESC,a.rowid LIMIT 1"
+                : "SELECT a.id FROM accounts a WHERE a.disabled=0 AND a.expired=0 ORDER BY (a.id=(SELECT v FROM settings WHERE k='current')) DESC,(a.id=(SELECT v FROM settings WHERE k='selected')) DESC,a.rowid LIMIT 1");
+        if (respect_cooldown) next.integer(1, unix_seconds());
         if (next.row()) out["next_account_id"] = next.str(0);
         return out;
     });
     result["accounts"] = account_status(config);
     return result;
 }
-std::string Store::rotate_account() {
+std::string Store::rotate_account(bool respect_cooldown) {
     return impl_->run([&] {
         exec(impl_->db, "BEGIN IMMEDIATE");
         try {
-            Statement next(impl_->db,
-                "SELECT a.id FROM accounts a WHERE a.disabled=0 AND a.expired=0 AND NOT EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND f.model='*' AND f.until>?) ORDER BY (a.rowid<=COALESCE((SELECT p.rowid FROM accounts p JOIN settings s ON s.v=p.id WHERE s.k='selected'),0)),a.rowid LIMIT 1");
-            next.integer(1, unix_seconds());
+            Statement next(
+                impl_->db,
+                respect_cooldown
+                    ? "SELECT a.id FROM accounts a WHERE a.disabled=0 AND a.expired=0 AND NOT EXISTS(SELECT 1 FROM failures f WHERE f.account=a.id AND f.model='*' AND f.until>?) ORDER BY (a.rowid<=COALESCE((SELECT p.rowid FROM accounts p JOIN settings s ON s.v=p.id WHERE s.k='selected'),0)),a.rowid LIMIT 1"
+                    : "SELECT a.id FROM accounts a WHERE a.disabled=0 AND a.expired=0 ORDER BY (a.rowid<=COALESCE((SELECT p.rowid FROM accounts p JOIN settings s ON s.v=p.id WHERE s.k='selected'),0)),a.rowid LIMIT 1");
+            if (respect_cooldown) next.integer(1, unix_seconds());
             if (!next.row()) throw Error(503, "no_available_account", "No globally available account");
             auto id = next.str(0);
             Statement selected(impl_->db, "INSERT INTO settings(k,v) VALUES('selected',?1),('current',?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v");
@@ -1008,11 +1071,11 @@ void Store::clear_cooldown(std::string_view id, std::string_view model) {
             Statement exists(impl_->db, "SELECT 1 FROM accounts WHERE id=?");
             exists.text(1, id);
             if (!exists.row()) throw Error(404, "account_not_found", "Account not found");
-            Statement clear(impl_->db, model.empty() ? "DELETE FROM failures WHERE account=?" : "DELETE FROM failures WHERE account=? AND model=?");
+            Statement clear(impl_->db, model.empty() ? "DELETE FROM failures WHERE account=?" : "DELETE FROM failures WHERE account=? AND lower(model)=lower(?)");
             clear.text(1, id);
             if (!model.empty()) clear.text(2, model);
             clear.row();
-            Statement quota(impl_->db, model.empty() ? "DELETE FROM quota_counters WHERE account=?" : "DELETE FROM quota_counters WHERE account=? AND model=?");
+            Statement quota(impl_->db, model.empty() ? "DELETE FROM quota_counters WHERE account=?" : "DELETE FROM quota_counters WHERE account=? AND lower(model)=lower(?)");
             quota.text(1, id);
             if (!model.empty()) quota.text(2, model);
             quota.row();
@@ -1075,78 +1138,164 @@ json::object Store::backend_events() {
                             {"backends", std::move(backends)}};
     });
 }
-void Store::failure(std::string_view id, std::string_view model, std::string_view kind,
-                    unsigned retry, std::int64_t until_at) {
-    impl_->run([&] {
+unsigned Store::failure(std::string_view id, std::string_view model, std::string_view kind,
+                        unsigned retry, std::int64_t until_at, const CooldownConfig &policy) {
+    return impl_->run([&]() -> unsigned {
         exec(impl_->db, "BEGIN IMMEDIATE");
         try {
+            unsigned applied = 0;
             if (kind == "login" || kind == "expired" || kind == "login_expired" ||
                 kind == "authentication") {
                 Statement s(impl_->db, "UPDATE accounts SET expired=1 WHERE id=?");
                 s.text(1, id);
                 s.row();
-            } else {
+            } else if (policy.enabled) {
                 // Authentication trouble and pending AI Studio terms affect
                 // every model of the account.
                 std::string m = (kind == "429" || kind == "rate_limit" || kind == "auth" || kind == "terms_required")
                     ? "*" : std::string(model);
                 Statement prior(impl_->db,
-                                "SELECT count FROM failures WHERE account=? AND model=?");
+                                "SELECT count,until,kind FROM failures WHERE account=? AND model=?");
                 prior.text(1, id);
                 prior.text(2, m);
-                int count = prior.row() ? sqlite3_column_int(prior.p, 0) : 0;
-                const bool minute = kind == "rate_limit_minute";
-                const bool quota_error = minute || kind == "rate_limit_day" || kind == "rate_limit_model";
-                unsigned base_delay = std::min<unsigned>(600, 60u << std::clamp(count, 0, 4));
+                const bool has_prior = prior.row();
+                int count = has_prior ? sqlite3_column_int(prior.p, 0) : 0;
+                const std::int64_t prior_until = has_prior ? sqlite3_column_int64(prior.p, 1) : 0;
+                const std::string prior_kind = has_prior ? prior.str(2) : std::string{};
+                const bool is_minute = kind == "rate_limit_minute";
+                const bool is_model = kind == "rate_limit_model";
+                const bool is_day = kind == "rate_limit_day";
+                const bool is_perm_temp = kind == "permission_temporary";
+                const bool is_auth = kind == "auth";
+                const bool is_terms = kind == "terms_required";
+                const bool is_perm_forever = kind == "permission" || kind == "403";
                 const auto current_time = unix_seconds();
                 const auto day = browser_detail::pacific_quota_day(current_time);
+                unsigned base_delay = 0;
+                int next_count = count;
                 int quota_count = 0;
                 std::int64_t quota_deadline = 0;
-                if (quota_error) {
-                    Statement prior_quota(impl_->db, "SELECT count,day,cooldown_until FROM quota_counters WHERE account=? AND model=?");
-                    prior_quota.text(1, id); prior_quota.text(2, m);
-                    if (prior_quota.row()) {
-                        quota_deadline = sqlite3_column_int64(prior_quota.p, 2);
-                        if (sqlite3_column_int64(prior_quota.p, 1) == day)
-                            quota_count = sqlite3_column_int(prior_quota.p, 0);
+                bool skip_cooldown = false;
+                if (is_day) {
+                    if (policy.rate_limit_day_seconds == 0) {
+                        skip_cooldown = true;
+                    } else {
+                        Statement prior_quota(impl_->db,
+                                              "SELECT count,day,cooldown_until FROM quota_counters WHERE account=? AND model=?");
+                        prior_quota.text(1, id);
+                        prior_quota.text(2, m);
+                        if (prior_quota.row()) {
+                            quota_deadline = sqlite3_column_int64(prior_quota.p, 2);
+                            if (sqlite3_column_int64(prior_quota.p, 1) == day)
+                                quota_count = sqlite3_column_int(prior_quota.p, 0);
+                        }
+                        quota_count = std::min(quota_count, 4) + 1;
+                        const unsigned mult = quota_count <= 2 ? 1u : quota_count <= 4 ? 5u : 10u;
+                        base_delay = static_cast<unsigned>(std::min<std::uint64_t>(
+                            86400, static_cast<std::uint64_t>(policy.rate_limit_day_seconds) * mult));
+                        next_count = count;
                     }
-                    if (!minute) quota_count = std::min(quota_count, 4) + 1;
-                    base_delay = minute || quota_count <= 2 ? 60u : quota_count <= 4 ? 300u : 600u;
-                } else {
-                    if (kind == "permission_temporary" || kind == "auth") base_delay = 300;
+                } else if (is_model) {
+                    if (policy.rate_limit_model_seconds == 0) {
+                        skip_cooldown = true;
+                    } else {
+                        if (!has_prior || prior_kind != "rate_limit_model" ||
+                            (prior_until > 0 && prior_until < INT64_MAX && current_time - prior_until > 600))
+                            count = 0;
+                        const unsigned mult = 1u << std::clamp(count, 0, 2);
+                        base_delay = static_cast<unsigned>(std::min<std::uint64_t>(
+                            86400, static_cast<std::uint64_t>(policy.rate_limit_model_seconds) * mult));
+                        next_count = std::min(count, 1000000) + 1;
+                    }
+                } else if (is_minute) {
+                    if (policy.rate_limit_minute_seconds == 0) {
+                        skip_cooldown = true;
+                    } else {
+                        base_delay = policy.rate_limit_minute_seconds;
+                        next_count = count;
+                    }
+                } else if (is_perm_temp) {
+                    if (policy.permission_seconds == 0) {
+                        skip_cooldown = true;
+                    } else {
+                        base_delay = policy.permission_seconds;
+                        next_count = std::min(count, 1000000) + 1;
+                    }
+                } else if (is_auth) {
+                    if (policy.auth_seconds == 0) {
+                        skip_cooldown = true;
+                    } else {
+                        base_delay = policy.auth_seconds;
+                        next_count = std::min(count, 1000000) + 1;
+                    }
+                } else if (is_terms) {
                     // Only the account's owner can accept the terms; retrying
                     // sooner just reopens the dialog.
-                    if (kind == "terms_required") base_delay = 3600;
-                    Statement active_quota(impl_->db, "SELECT cooldown_until FROM quota_counters WHERE account=? AND model=?");
-                    active_quota.text(1, id); active_quota.text(2, m);
-                    if (active_quota.row()) quota_deadline = sqlite3_column_int64(active_quota.p, 0);
+                    base_delay = 3600;
+                    next_count = std::min(count, 1000000) + 1;
+                } else {
+                    base_delay = std::min<unsigned>(600, 60u << std::clamp(count, 0, 4));
+                    next_count = std::min(count, 1000000) + 1;
                 }
-                const auto delay = std::max(base_delay, std::min(retry, 86400u));
-                auto until =
-                    (kind == "permission" || kind == "403") ? INT64_MAX : current_time + delay;
-                until = std::max({until, quota_deadline, until_at});
-                if (quota_error) {
-                    Statement save_quota(impl_->db, "INSERT INTO quota_counters(account,model,count,day,cooldown_until) VALUES(?,?,?,?,?) ON CONFLICT(account,model) DO UPDATE SET count=excluded.count,day=excluded.day,cooldown_until=excluded.cooldown_until");
-                    save_quota.text(1, id); save_quota.text(2, m);
-                    save_quota.integer(3, quota_count); save_quota.integer(4, day);
-                    save_quota.integer(5, until); save_quota.row();
+                if (!skip_cooldown) {
+                    if (!is_day && !is_model && !is_minute) {
+                        Statement active_quota(impl_->db,
+                                               "SELECT cooldown_until FROM quota_counters WHERE account=? AND model=?");
+                        active_quota.text(1, id);
+                        active_quota.text(2, m);
+                        if (active_quota.row())
+                            quota_deadline = sqlite3_column_int64(active_quota.p, 0);
+                    }
+                    unsigned delay = base_delay;
+                    if (policy.respect_retry_after && retry > 0) {
+                        if (is_minute || is_model)
+                            delay = std::clamp(retry, 5u, 86400u);
+                        else
+                            delay = std::max(base_delay, std::min(retry, 86400u));
+                    }
+                    auto until = is_perm_forever ? INT64_MAX
+                                                 : current_time + static_cast<std::int64_t>(delay);
+                    until = std::max({until, quota_deadline, until_at});
+                    if (is_day) {
+                        Statement save_quota(
+                            impl_->db,
+                            "INSERT INTO quota_counters(account,model,count,day,cooldown_until) VALUES(?,?,?,?,?) "
+                            "ON CONFLICT(account,model) DO UPDATE SET count=excluded.count,day=excluded.day,"
+                            "cooldown_until=excluded.cooldown_until");
+                        save_quota.text(1, id);
+                        save_quota.text(2, m);
+                        save_quota.integer(3, quota_count);
+                        save_quota.integer(4, day);
+                        save_quota.integer(5, until);
+                        save_quota.row();
+                    }
+                    // A failure during an admitted auth probe extends the cooldown
+                    // without granting another probe; an expired cooldown starts over.
+                    // New or extended cooldowns reset `last_probe` and record `updated_at`.
+                    Statement s(impl_->db,
+                                "INSERT INTO failures(account,model,until,count,kind,updated_at,last_probe) "
+                                "VALUES(?,?,?,?,?,?,0) "
+                                "ON CONFLICT(account,model) DO UPDATE SET until=excluded.until,"
+                                "count=excluded.count,kind=excluded.kind,probed=CASE WHEN "
+                                "failures.until>? THEN failures.probed ELSE 0 END,"
+                                "updated_at=excluded.updated_at,last_probe=0");
+                    s.text(1, id);
+                    s.text(2, m);
+                    s.integer(3, until);
+                    s.integer(4, next_count);
+                    s.text(5, kind);
+                    s.integer(6, current_time);
+                    s.integer(7, current_time);
+                    s.row();
+                    if (until == INT64_MAX)
+                        applied = delay;
+                    else if (until > current_time)
+                        applied = static_cast<unsigned>(
+                            std::min<std::int64_t>(until - current_time, std::numeric_limits<unsigned>::max()));
                 }
-                // A failure during an admitted auth probe extends the cooldown
-                // without granting another probe; an expired cooldown starts over.
-                Statement s(impl_->db,
-                            "INSERT INTO failures(account,model,until,count,kind) VALUES(?,?,?,?,?) "
-                            "ON CONFLICT(account,model) DO UPDATE SET until=excluded.until,"
-                            "count=excluded.count,kind=excluded.kind,probed=CASE WHEN "
-                            "failures.until>? THEN failures.probed ELSE 0 END");
-                s.text(1, id);
-                s.text(2, m);
-                s.integer(3, until);
-                s.integer(4, quota_error ? count : std::min(count, 1000000) + 1);
-                s.text(5, kind);
-                s.integer(6, current_time);
-                s.row();
             }
             exec(impl_->db, "COMMIT");
+            return applied;
         } catch (...) {
             exec(impl_->db, "ROLLBACK");
             throw;
@@ -1166,17 +1315,22 @@ void Store::success(std::string_view id, std::string_view model) {
                                          "DO UPDATE SET v=excluded.v");
             current.text(1, id);
             current.row();
-            // A completed generation also proves an auth cooldown stale.
+            // A completed generation clears finite model cooldowns (resetting
+            // rate_limit_model escalation immediately on recovery) and proves
+            // an auth cooldown stale.
+            const auto now = unix_seconds();
             Statement reset(impl_->db, "DELETE FROM failures WHERE account=? AND "
-                                       "((model=? OR model='*') AND until<=? OR model='*' AND kind='auth')");
+                                       "((lower(model)=lower(?) AND until<?) OR "
+                                       "(model='*' AND (until<=? OR kind='auth')))");
             reset.text(1, id);
             reset.text(2, model);
-            reset.integer(3, unix_seconds());
+            reset.integer(3, INT64_MAX);
+            reset.integer(4, now);
             reset.row();
-            Statement quota(impl_->db, "DELETE FROM quota_counters WHERE account=? AND model=? AND (count<3 OR day<>?)");
+            Statement quota(impl_->db, "DELETE FROM quota_counters WHERE account=? AND lower(model)=lower(?) AND (count<3 OR day<>?)");
             quota.text(1, id); quota.text(2, model);
-            quota.integer(3, browser_detail::pacific_quota_day(unix_seconds())); quota.row();
-            Statement quota_success(impl_->db, "UPDATE quota_counters SET cooldown_until=0 WHERE account=? AND model=?");
+            quota.integer(3, browser_detail::pacific_quota_day(now)); quota.row();
+            Statement quota_success(impl_->db, "UPDATE quota_counters SET cooldown_until=0 WHERE account=? AND lower(model)=lower(?)");
             quota_success.text(1, id); quota_success.text(2, model); quota_success.row();
             exec(impl_->db, "COMMIT");
         } catch (...) {

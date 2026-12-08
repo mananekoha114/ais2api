@@ -65,7 +65,12 @@ const std::map<std::string, std::vector<std::string_view>, std::less<>> &timelin
         {"template_refresh", {"code"}},
         {"session_recovery", {"code", "action"}},
         {"backend_switch", {"from_backend", "to_backend", "code"}},
-        {"account_failure", {"kind", "code"}},
+        {"account_failure", {"kind", "code", "upstream_status", "rpc_code", "quota_scope",
+                             "retry_after", "cooldown_seconds", "daily_exhausted_estimate", "cooldown_disabled"}},
+        {"upstream_retry", {"code", "upstream_status", "rpc_code", "quota_scope",
+                            "retry_after", "delay_ms", "congestion"}},
+        {"upstream_congestion", {"reason", "code", "reverted_accounts", "window_seconds"}},
+        {"cooldown_probe", {"kind"}},
         {"browser_failure", {"code", "phase", "status", "templateCaptured", "bridgeSource", "bridgeSha256"}},
         {"http_request", {"category", "status", "error"}},
         {"cookie_import", {"imported_count", "elapsed_ms"}},
@@ -101,8 +106,8 @@ std::string event_name(std::string_view event) {
 bool failure_record(const json::object &record) {
     const auto event = string_or(record, "event");
     if (event == "generation") return !string_or(record, "error").empty();
-    for (auto name : {"account_failure", "backend_switch", "session_recovery", "template_refresh", "browser_failure",
-                      "cookie_import_failed", "maintenance_failed"})
+    for (auto name : {"account_failure", "upstream_congestion", "backend_switch", "session_recovery",
+                      "template_refresh", "browser_failure", "cookie_import_failed", "maintenance_failed"})
         if (event == name) return true;
     return false;
 }

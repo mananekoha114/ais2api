@@ -98,6 +98,7 @@ namespace Ais2Api.Acp.Serialization;
 [JsonSerializable(typeof(LogPageDto))]
 [JsonSerializable(typeof(RawLogPageDto))]
 [JsonSerializable(typeof(LimitsDto))]
+[JsonSerializable(typeof(CooldownConfigDto))]
 [JsonSerializable(typeof(GatewayConfigDto))]
 [JsonSerializable(typeof(ConfigViewDto))]
 [JsonSerializable(typeof(ConfigValidateRequest))]
