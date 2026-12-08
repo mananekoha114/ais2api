@@ -93,6 +93,7 @@ public static class GatewayFormatters
         ["rate_limit_minute"] = new("每分钟额度", "Per-minute quota"),
         ["rate_limit_day"] = new("每日额度", "Daily quota"),
         ["rate_limit_model"] = new("模型额度", "Model quota"),
+        ["upstream_capacity"] = new("上游容量不足", "Upstream capacity exhausted"),
     };
 
     private static readonly Dictionary<string, LocalizedText> BackendNames = new(StringComparer.Ordinal)
@@ -200,6 +201,7 @@ public static class GatewayFormatters
     {
         ["permission_denied"] = new("权限错误", "permission error"),
         ["upstream_error"] = new("上游错误", "upstream error"),
+        ["upstream_capacity"] = new("上游容量不足", "Upstream capacity exhausted"),
         ["cancelled"] = new("请求取消", "request cancelled"),
         ["client_disconnected"] = new("客户端断开", "client disconnected"),
         ["browser_incompatible"] = new("浏览器会话异常", "browser session error"),
@@ -297,6 +299,7 @@ public static class GatewayFormatters
         ["admin_default_password_remote"] = new("默认管理密码 admin 只能在本机或局域网内使用。请在本机或局域网内登录并修改密码，或在 config.json 中直接设置 admin_key。", "The default admin password admin only works on this computer or the local network. Sign in from there and change the password, or set admin_key in config.json."),
         ["admin_password_invalid"] = new("新密码不符合要求：需 8–4096 个可见 ASCII 字符（不含空格），且不能是 admin 或与当前密码相同。", "The new password does not meet the requirements: 8–4096 visible ASCII characters without spaces, not admin, and different from the current password."),
         ["invalid_password"] = new("请求格式无效：只需提供新密码。", "Invalid request: only the new password is needed."),
+        ["upstream_capacity"] = new("上游容量不足", "Upstream capacity exhausted"),
     };
 
     private static readonly Dictionary<string, LocalizedText> EventLabels = new(StringComparer.Ordinal)
@@ -312,6 +315,9 @@ public static class GatewayFormatters
         ["generation_attempt"] = new("生成尝试", "Generation attempt"),
         ["generation_parameters_ignored"] = new("已忽略不支持的参数", "Unsupported parameters ignored"),
         ["account_failure"] = new("账号失败并冷却", "Account failed and is cooling down"),
+        ["upstream_congestion"] = new("上游模型拥塞，已免除误冷却", "Upstream model congestion; skipped cooldown"),
+        ["upstream_retry"] = new("上游退避重试", "Upstream backoff retry"),
+        ["cooldown_probe"] = new("冷却探针放行", "Cooldown probe admitted"),
         ["session_recovery"] = new("会话就地恢复后重试", "Session recovered in place, retrying"),
         ["browser_failure"] = new("浏览器适配失败", "Browser adapter failed"),
         ["cookie_import"] = new("Cookie 导入", "Cookie import"),
@@ -1391,6 +1397,7 @@ public static class GatewayFormatters
         if (status >= 400 ||
             ev.Contains("ignored", StringComparison.Ordinal) ||
             ev.Contains("cooldown", StringComparison.Ordinal) ||
+            ev.Contains("congestion", StringComparison.Ordinal) ||
             ev.Contains("retry", StringComparison.Ordinal) ||
             ev.Contains("expired", StringComparison.Ordinal) ||
             ev.Contains("recovery", StringComparison.Ordinal))

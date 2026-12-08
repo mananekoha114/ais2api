@@ -38,4 +38,16 @@ public static class GatewayConfigDefaults
     public const int StreamIdleSeconds = 240;
     public const int MaxAttempts = 3;
     public const int MaxContinuationRetries = 1;
+
+    // cooldown
+    public const bool CooldownEnabled = true;
+    public const int CooldownRateLimitMinuteSeconds = 60;
+    public const int CooldownRateLimitModelSeconds = 20;
+    public const int CooldownRateLimitDaySeconds = 60;
+    public const bool CooldownDailyResetEnabled = true;
+    public const int CooldownPermissionSeconds = 300;
+    public const int CooldownAuthSeconds = 300;
+    public const bool CooldownRespectRetryAfter = true;
+    public const int CooldownProbeIntervalSeconds = 20;
+    public const int CooldownCongestionWindowSeconds = 30;
 }

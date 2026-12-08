@@ -112,7 +112,7 @@ public sealed class AcpSerializationAndAuthTests
         Assert.Contains("\"cookieRefresh\":\"saved\"", browserJson);
         Assert.Contains("\"relayError\":\"timeout\"", browserJson);
 
-        // Config includes admin_http_enabled and response_header_seconds.
+        // Config includes admin_http_enabled, response_header_seconds, and cooldown policy.
         var cfg = new GatewayConfigDto
         {
             Bind = "127.0.0.1",
@@ -120,13 +120,48 @@ public sealed class AcpSerializationAndAuthTests
             AdminHttpEnabled = false,
             NonstreamKeepaliveSeconds = 15,
             Limits = new LimitsDto { RequestBytes = 67108864, ResponseHeaderSeconds = 30 },
+            Cooldown = new CooldownConfigDto
+            {
+                Enabled = false,
+                RateLimitMinuteSeconds = 45,
+                RateLimitModelSeconds = 15,
+                RateLimitDaySeconds = 90,
+                DailyResetCooldownEnabled = false,
+                PermissionSeconds = 180,
+                AuthSeconds = 240,
+                RespectRetryAfter = false,
+                ProbeIntervalSeconds = 10,
+                CongestionWindowSeconds = 25,
+            },
         };
         string cfgJson = JsonSerializer.Serialize(cfg, AcpJsonContext.Default.GatewayConfigDto);
         Assert.Contains("\"admin_http_enabled\":false", cfgJson);
         Assert.Contains("\"response_header_seconds\":30", cfgJson);
+        Assert.Contains("\"cooldown\":{", cfgJson);
+        Assert.Contains("\"enabled\":false", cfgJson);
+        Assert.Contains("\"rate_limit_minute_seconds\":45", cfgJson);
+        Assert.Contains("\"rate_limit_model_seconds\":15", cfgJson);
+        Assert.Contains("\"rate_limit_day_seconds\":90", cfgJson);
+        Assert.Contains("\"daily_reset_cooldown_enabled\":false", cfgJson);
+        Assert.Contains("\"permission_seconds\":180", cfgJson);
+        Assert.Contains("\"auth_seconds\":240", cfgJson);
+        Assert.Contains("\"respect_retry_after\":false", cfgJson);
+        Assert.Contains("\"probe_interval_seconds\":10", cfgJson);
+        Assert.Contains("\"congestion_window_seconds\":25", cfgJson);
         GatewayConfigDto? decodedCfg = JsonSerializer.Deserialize(cfgJson, AcpJsonContext.Default.GatewayConfigDto);
         Assert.False(decodedCfg!.AdminHttpEnabled);
         Assert.Equal(30, decodedCfg.Limits!.ResponseHeaderSeconds);
+        Assert.NotNull(decodedCfg.Cooldown);
+        Assert.False(decodedCfg.Cooldown!.Enabled);
+        Assert.Equal(45, decodedCfg.Cooldown.RateLimitMinuteSeconds);
+        Assert.Equal(15, decodedCfg.Cooldown.RateLimitModelSeconds);
+        Assert.Equal(90, decodedCfg.Cooldown.RateLimitDaySeconds);
+        Assert.False(decodedCfg.Cooldown.DailyResetCooldownEnabled);
+        Assert.Equal(180, decodedCfg.Cooldown.PermissionSeconds);
+        Assert.Equal(240, decodedCfg.Cooldown.AuthSeconds);
+        Assert.False(decodedCfg.Cooldown.RespectRetryAfter);
+        Assert.Equal(10, decodedCfg.Cooldown.ProbeIntervalSeconds);
+        Assert.Equal(25, decodedCfg.Cooldown.CongestionWindowSeconds);
 
         // Queue snapshot & Vault document roundtrip.
         var queue = new QueueSnapshotDto

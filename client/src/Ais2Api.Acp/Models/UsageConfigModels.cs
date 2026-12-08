@@ -336,6 +336,20 @@ public sealed record LimitsDto
     public int? MaxContinuationRetries { get; init; }
 }
 
+public sealed record CooldownConfigDto
+{
+    public bool? Enabled { get; init; }
+    public int? RateLimitMinuteSeconds { get; init; }
+    public int? RateLimitModelSeconds { get; init; }
+    public int? RateLimitDaySeconds { get; init; }
+    public bool? DailyResetCooldownEnabled { get; init; }
+    public int? PermissionSeconds { get; init; }
+    public int? AuthSeconds { get; init; }
+    public bool? RespectRetryAfter { get; init; }
+    public int? ProbeIntervalSeconds { get; init; }
+    public int? CongestionWindowSeconds { get; init; }
+}
+
 public sealed record GatewayConfigDto
 {
     public int? Version { get; init; }
@@ -361,6 +375,7 @@ public sealed record GatewayConfigDto
     public Dictionary<string, JsonElement>? ModelDefaults { get; init; }
     public Dictionary<string, Dictionary<string, TierLimitDto?>>? TierQuotas { get; init; }
     public LimitsDto? Limits { get; init; }
+    public CooldownConfigDto? Cooldown { get; init; }
     public string? AdminKey { get; init; }
     public List<string>? AdminOrigins { get; init; }
     public bool? AdminHttpEnabled { get; init; }

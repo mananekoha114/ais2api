@@ -31,6 +31,7 @@ public static partial class Tr
     public static string ConfigSectionBrowser => T("浏览器", "Browser");
     public static string ConfigSectionCompat => T("兼容与续写", "Compatibility and continuation");
     public static string ConfigSectionQueue => T("队列与超时", "Queue and timeouts");
+    public static string ConfigSectionCooldown => T("账号冷却", "Account cooldown");
     public static string ConfigSectionTransfer => T("传输限制", "Transfer limits");
     public static string ConfigSectionCookies => T("Cookie 导入与存储", "Cookie import and storage");
     public static string ConfigSectionModels => T("模型与额度", "Models and quotas");
@@ -102,6 +103,28 @@ public static partial class Tr
     public static string StreamIdleDescription => T("流式请求两次收到数据之间的最长间隔（limits.stream_idle_seconds）。", "Longest gap between two pieces of streamed data (limits.stream_idle_seconds).");
     public static string MaxAttemptsHeader => T("最多尝试次数", "Maximum attempts");
     public static string MaxAttemptsDescription => T("单个请求在输出任何内容前最多尝试的次数（limits.max_attempts），1–16。", "Most attempts for one request before any output (limits.max_attempts), 1–16.");
+
+    // Account cooldown
+    public static string CooldownEnabledHeader => T("启用账号冷却", "Enable account cooldown");
+    public static string CooldownEnabledDescription => T("总开关（cooldown.enabled）。关闭后不再写入临时冷却，并立即跳过未到期的临时冷却；禁用、登录失效与等级限制仍保留。热生效。", "Master switch (cooldown.enabled). When off, temporary cooldowns are neither recorded nor enforced while disabled, expired and tier limits stay active. Applies right away.");
+    public static string CooldownRateLimitMinuteHeader => T("每分钟限流冷却", "Per-minute rate limit cooldown");
+    public static string CooldownRateLimitMinuteDescription => T("遇到每分钟配额 429 时的基础冷却秒数（cooldown.rate_limit_minute_seconds），0 表示该类不冷却，0–86400。", "Base cooldown seconds after a per-minute quota 429 (cooldown.rate_limit_minute_seconds). 0 disables this cooldown; 0–86400.");
+    public static string CooldownRateLimitModelHeader => T("模型限流基础冷却", "Model rate limit base cooldown");
+    public static string CooldownRateLimitModelDescription => T("不透明模型 429 的基础冷却秒数（cooldown.rate_limit_model_seconds），连续失败按 1x/2x/4x 递增、单次成功即清零，0 表示不冷却，0–86400。", "Base cooldown seconds for opaque model 429s (cooldown.rate_limit_model_seconds). Escalates 1x/2x/4x on consecutive failures and resets on a single success; 0 disables it; 0–86400.");
+    public static string CooldownRateLimitDayHeader => T("每日限流基础冷却", "Daily rate limit base cooldown");
+    public static string CooldownRateLimitDayDescription => T("每日配额 429 未命中本地耗尽估算时的基础冷却秒数（cooldown.rate_limit_day_seconds），按阶梯递增，0 表示不冷却，0–86400。", "Base cooldown seconds for daily quota 429s when the local estimate is not exhausted (cooldown.rate_limit_day_seconds). Escalates in steps; 0 disables it; 0–86400.");
+    public static string CooldownDailyResetHeader => T("耗尽后冷至重置点", "Cool until daily reset when exhausted");
+    public static string CooldownDailyResetDescription => T("遇到每日配额 429 且本地估算已耗尽时，是否直接冷却至太平洋零点重置（cooldown.daily_reset_cooldown_enabled）。", "Cools the account until the Pacific midnight quota reset when a daily 429 matches an exhausted local estimate (cooldown.daily_reset_cooldown_enabled).");
+    public static string CooldownPermissionHeader => T("临时 403 冷却", "Temporary 403 cooldown");
+    public static string CooldownPermissionDescription => T("遇到临时 403 权限拒绝时的冷却秒数（cooldown.permission_seconds），0 表示不冷却，0–86400。", "Cooldown seconds after a temporary 403 permission refusal (cooldown.permission_seconds). 0 disables this cooldown; 0–86400.");
+    public static string CooldownAuthHeader => T("认证失败冷却", "Authentication failure cooldown");
+    public static string CooldownAuthDescription => T("认证临时失败时的冷却秒数（cooldown.auth_seconds），0 表示不冷却，0–86400。", "Cooldown seconds after a temporary authentication failure (cooldown.auth_seconds). 0 disables this cooldown; 0–86400.");
+    public static string CooldownRespectRetryAfterHeader => T("尊重上游退避建议", "Respect upstream Retry-After");
+    public static string CooldownRespectRetryAfterDescription => T("允许上游返回的 Retry-After 或 RetryInfo 缩短或延长冷却与退避时长（cooldown.respect_retry_after）。", "Lets upstream Retry-After or RetryInfo headers shorten or lengthen cooldown and backoff durations (cooldown.respect_retry_after).");
+    public static string CooldownProbeIntervalHeader => T("全员冷却探针间隔", "All-cooling probe interval");
+    public static string CooldownProbeIntervalDescription => T("所有账号处于临时冷却时，放行单次自愈探针的最短间隔（cooldown.probe_interval_seconds），0 表示关闭，0–3600。", "Minimum interval between controlled self-healing probes when all accounts are temporarily cooling down (cooldown.probe_interval_seconds). 0 disables probing; 0–3600.");
+    public static string CooldownCongestionWindowHeader => T("拥塞判定滑窗", "Congestion correlation window");
+    public static string CooldownCongestionWindowDescription => T("识别 503/429 混出及跨账号 429 上游模型拥塞的时间窗口（cooldown.congestion_window_seconds），0 表示关闭，0–300。", "Sliding window for detecting mixed 503/429 or multi-account 429 upstream model congestion (cooldown.congestion_window_seconds). 0 disables it; 0–300.");
 
     // Transfer limits
     public static string RequestBytesHeader => T("请求体上限", "Request body limit");
