@@ -1010,25 +1010,29 @@ TEST_CASE("ACP probe_import retains job, handles queue_full cleanly, and config.
     CHECK(got_reload_ok);
     CHECK(got_config_event);
 
-    // 2. domain.accounts.probe_import must complete even though acp_host discards shared_ptr return.
-    ipc.write_raw(acp::encode_json_frame(
-        acp::FrameType::rpc_request, 5,
-        json::object{{"method", "domain.accounts.probe_import"}, {"params", sample_cookies()}}));
-    json::object probe_resp;
-    for (int i = 0; i < 30; ++i) {
-        auto f = ipc.read_frame();
-        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 5) {
-            probe_resp = json::parse(f.payload).as_object();
-            break;
+    auto rpc_skip_events = [&](std::uint32_t sid, std::string_view method, json::object params = {}) {
+        ipc.write_raw(acp::encode_json_frame(
+            acp::FrameType::rpc_request, sid,
+            json::object{{"method", method}, {"params", std::move(params)}}));
+        for (int i = 0; i < 40; ++i) {
+            auto f = ipc.read_frame();
+            if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == sid)
+                return json::parse(f.payload).as_object();
         }
-    }
+        FAIL("Timed out waiting for RPC response");
+        return json::object{};
+    };
+
+    // 2. domain.accounts.probe_import must complete even though acp_host discards shared_ptr return.
+    json::object probe_resp = rpc_skip_events(5, "domain.accounts.probe_import", sample_cookies());
     REQUIRE(probe_resp.contains("ok"));
     CHECK(probe_resp.at("ok") == true);
     CHECK(probe_resp.at("data").as_object().at("imported_count") == 1);
 
     // 3. Fill queue (queue_size=1) and call domain.accounts.probe_import -> 429 queue_full without bad_function_call.
-    auto shrink = ipc.rpc(7, "domain.config.patch",
-                          json::object{{"patch", json::object{{"limits", json::object{{"queue_size", 1}}}}}});
+    auto shrink = rpc_skip_events(
+        7, "domain.config.patch",
+        json::object{{"patch", json::object{{"limits", json::object{{"queue_size", 1}}}}}});
     REQUIRE(shrink.at("ok") == true);
 
     {
@@ -1050,26 +1054,18 @@ TEST_CASE("ACP probe_import retains job, handles queue_full cleanly, and config.
         try { (void)server.http_call(http::verb::post, "/v1/chat/completions", gen_body, server.api); }
         catch (...) {}
     });
+    std::uint32_t snap_sid = 9;
     for (const auto deadline = Clock::now() + 5s; Clock::now() < deadline;) {
         auto q = server.http_call(http::verb::get, "/api/admin/v1/status", "", server.admin);
         if (q.result_int() == 200) {
-            auto snap = ipc.rpc(9, "queue.snapshot");
+            auto snap = rpc_skip_events(snap_sid, "queue.snapshot");
+            snap_sid += 2;
             if (snap.at("ok") == true && !snap.at("data").as_object().at("queued").as_array().empty()) break;
         }
         std::this_thread::sleep_for(15ms);
     }
 
-    ipc.write_raw(acp::encode_json_frame(
-        acp::FrameType::rpc_request, 11,
-        json::object{{"method", "domain.accounts.probe_import"}, {"params", sample_cookies()}}));
-    json::object full_resp;
-    for (int i = 0; i < 30; ++i) {
-        auto f = ipc.read_frame();
-        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 11) {
-            full_resp = json::parse(f.payload).as_object();
-            break;
-        }
-    }
+    json::object full_resp = rpc_skip_events(snap_sid, "domain.accounts.probe_import", sample_cookies());
     REQUIRE(full_resp.contains("ok"));
     CHECK(full_resp.at("ok") == false);
     CHECK(string_or(full_resp.at("error").as_object(), "code") == "queue_full");
@@ -1248,7 +1244,7 @@ TEST_CASE("ACP WS rejects pre-auth ping, enforces auth deadline, isolates invali
     tcp::acceptor acceptor(io, {net::ip::make_address("127.0.0.1"), 0});
     const unsigned short port = acceptor.local_endpoint().port();
     acp::AcpServer server(io, cfg, std::move(host));
-    server.set_auth_timeout_ms(200);
+    server.set_auth_timeout_ms(5000);
     server.start();
 
     std::function<void()> accept_loop;
@@ -1272,11 +1268,11 @@ TEST_CASE("ACP WS rejects pre-auth ping, enforces auth deadline, isolates invali
         net::io_context &ioc;
         std::jthread &th;
         ~StopIo() {
+            ioc.stop();
+            if (th.joinable()) th.join();
             boost::system::error_code ec;
             acc.close(ec);
             srv.stop();
-            ioc.stop();
-            if (th.joinable()) th.join();
         }
     } stop_io{server, acceptor, io, io_thread};
 
@@ -1295,6 +1291,7 @@ TEST_CASE("ACP WS rejects pre-auth ping, enforces auth deadline, isolates invali
     }
 
     // 2. Idle unauthenticated WS session is closed by auth deadline timer.
+    server.set_auth_timeout_ms(200);
     {
         WsAcpClient idle(port);
         bool closed = false;
@@ -1303,6 +1300,7 @@ TEST_CASE("ACP WS rejects pre-auth ping, enforces auth deadline, isolates invali
     }
 
     // 3. Invalid HMAC auth attempts do NOT consume used_nonces_.
+    server.set_auth_timeout_ms(5000);
     for (int i = 0; i < 3; ++i) {
         WsAcpClient bad(port);
         bad.write_raw(acp::encode_json_frame(

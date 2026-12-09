@@ -4,6 +4,7 @@
 #include "ais2api/console.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <fstream>
 #include <iostream>

@@ -11,7 +11,9 @@
 #include "ais2api/waa/runtime.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <condition_variable>
 #include <future>
+#include <mutex>
 #include <thread>
 
 using namespace ais2api;

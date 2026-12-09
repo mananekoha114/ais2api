@@ -2028,7 +2028,7 @@ void Store::prune_requests(std::int64_t before) {
                                 "ORDER BY created_at ASC, seq ASC LIMIT 1000)");
                     q.integer(1, before);
                     if (q.row() && sqlite3_column_type(q.p, 0) != SQLITE_NULL)
-                        batch_max = sqlite3_column_int64(q.p, 0);
+                        batch_max = static_cast<std::int64_t>(sqlite3_column_int64(q.p, 0));
                 }
                 Statement s(impl_->usage->db,
                             "DELETE FROM request_history WHERE seq IN ("
@@ -2053,7 +2053,8 @@ void Store::prune_requests(std::int64_t before) {
                                   "SELECT MIN(created_at) FROM request_history WHERE terminal=1 AND created_at<?");
                     rem.integer(1, before);
                     if (rem.row() && sqlite3_column_type(rem.p, 0) != SQLITE_NULL) {
-                        const auto oldest_remaining = sqlite3_column_int64(rem.p, 0);
+                        const auto oldest_remaining =
+                            static_cast<std::int64_t>(sqlite3_column_int64(rem.p, 0));
                         next_since = std::min(max_deleted_created_at, oldest_remaining);
                     }
                 }

@@ -1409,21 +1409,24 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             });
         }
 
-        static std::shared_ptr<std::string> make_secret_string(std::string value) {
-            auto ptr = std::shared_ptr<std::string>(
-                new std::string(std::move(value)),
+        static std::shared_ptr<std::string> make_secret_string(const json::object &params,
+                                                               std::string_view key) {
+            std::string_view sv;
+            if (const auto *v = params.if_contains(key); v && v->is_string()) {
+                sv = std::string_view(v->as_string().data(), v->as_string().size());
+            }
+            return std::shared_ptr<std::string>(
+                new std::string(sv),
                 [](std::string *p) {
                     if (p) {
                         if (!p->empty()) OPENSSL_cleanse(p->data(), p->size());
                         delete p;
                     }
                 });
-            if (!value.empty()) OPENSSL_cleanse(value.data(), value.size());
-            return ptr;
         }
 
         void start_vault_export(Impl &server, std::uint32_t sid, const json::object &params) {
-            auto passphrase = make_secret_string(string_or(params, "passphrase"));
+            auto passphrase = make_secret_string(params, "passphrase");
             if (passphrase->size() < vault::kMinPassphraseBytes || passphrase->size() > 4096)
                 throw Error(400, "invalid_passphrase", "Vault passphrase must be 8..4096 bytes");
             vault::ExportOptions opts;
@@ -1504,7 +1507,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         }
 
         void start_vault_import(Impl &server, std::uint32_t sid, const json::object &params) {
-            auto passphrase = make_secret_string(string_or(params, "passphrase"));
+            auto passphrase = make_secret_string(params, "passphrase");
             const auto b64 = string_or(params, "vault_base64");
             if (passphrase->size() < vault::kMinPassphraseBytes || passphrase->size() > 4096)
                 throw Error(400, "invalid_passphrase", "Vault passphrase must be 8..4096 bytes");
