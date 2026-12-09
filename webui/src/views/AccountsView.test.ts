@@ -76,3 +76,38 @@ it('navigates to /logs?account_id=<id> when clicking 查看日志 on an account'
   expect(router.currentRoute.value.path).toBe('/logs')
   expect(router.currentRoute.value.query).toEqual({ account_id: 'acc_demo_1' })
 })
+
+it('passes an AbortSignal to api.get and aborts in-flight loads on unmount without setting loadError', async () => {
+  let capturedSignal: AbortSignal | undefined
+  backend.get.mockReset().mockImplementation((path: string, options?: { signal?: AbortSignal }) => {
+    if (path === '/accounts/active') {
+      capturedSignal = options?.signal
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true },
+        )
+      })
+    }
+    return Promise.resolve({})
+  })
+
+  router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/accounts', component: AccountsView }],
+  })
+  await router.push('/accounts')
+  await router.isReady()
+  wrapper = mount(AccountsView, { global: { plugins: [router], stubs: { Teleport: true } } })
+  await flushPromises()
+
+  expect(capturedSignal).toBeDefined()
+  expect(capturedSignal?.aborted).toBe(false)
+
+  wrapper.unmount()
+  wrapper = undefined
+  await flushPromises()
+
+  expect(capturedSignal?.aborted).toBe(true)
+})

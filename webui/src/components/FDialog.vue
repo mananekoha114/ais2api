@@ -1,3 +1,24 @@
+<script lang="ts">
+let lockCount = 0
+let savedOverflow = ''
+
+function acquireScrollLock() {
+  if (lockCount === 0) {
+    savedOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+  }
+  lockCount++
+}
+
+function releaseScrollLock() {
+  if (lockCount === 0) return
+  lockCount--
+  if (lockCount === 0) {
+    document.body.style.overflow = savedOverflow
+  }
+}
+</script>
+
 <script setup lang="ts">
 // WinUI ContentDialog: smoke layer, 8px rounded card, footer band with the
 // primary/secondary buttons. On phones it docks to the bottom as a sheet.
@@ -11,6 +32,19 @@ const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement>()
 let restoreFocus: Element | null = null
+let locked = false
+
+function lockScroll() {
+  if (locked) return
+  locked = true
+  acquireScrollLock()
+}
+
+function unlockScroll() {
+  if (!locked) return
+  locked = false
+  releaseScrollLock()
+}
 
 function close() {
   if (!props.dismissible) return
@@ -46,14 +80,16 @@ watch(
     if (value) {
       restoreFocus = document.activeElement
       document.addEventListener('keydown', onKey, true)
-      document.body.style.overflow = 'hidden'
+      lockScroll()
       await nextTick()
+      if (!open.value) return
       const target = panel.value?.querySelector<HTMLElement>('[autofocus], input, textarea, select') ?? panel.value
       target?.focus()
     } else {
       document.removeEventListener('keydown', onKey, true)
-      document.body.style.overflow = ''
+      unlockScroll()
       if (restoreFocus instanceof HTMLElement) restoreFocus.focus()
+      restoreFocus = null
     }
   },
   { immediate: true },
@@ -61,7 +97,7 @@ watch(
 
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKey, true)
-  document.body.style.overflow = ''
+  unlockScroll()
 })
 </script>
 

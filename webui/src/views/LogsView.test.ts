@@ -354,4 +354,83 @@ describe('LogsView', () => {
     expect(rawBody).toContain('acc_demo_1')
     expect(rawBody).toContain('req_demo_1')
   })
+
+  it('aborts loadSources on unmount and never starts an orphan SSE stream', async () => {
+    let resolveSources!: (value: { sources: [] }) => void
+    let capturedSignal: AbortSignal | undefined
+    backend.get.mockReset().mockImplementation((path: string, options?: { signal?: AbortSignal }) => {
+      if (path === '/logs/sources') {
+        capturedSignal = options?.signal
+        return new Promise((resolve) => {
+          resolveSources = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/logs', name: 'logs', component: LogsView }],
+    })
+    await router.push('/logs')
+    await router.isReady()
+    wrapper = mount(LogsView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    expect(capturedSignal).toBeDefined()
+    expect(capturedSignal?.aborted).toBe(false)
+    expect(streamMock.readLogStream).not.toHaveBeenCalled()
+
+    // Unmount while /logs/sources is still in flight
+    wrapper.unmount()
+    wrapper = undefined
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // Even if the stale promise later resolves, no orphan SSE stream is started
+    resolveSources({ sources: [] })
+    await flushPromises()
+    expect(streamMock.readLogStream).not.toHaveBeenCalled()
+  })
+
+  it('cleans up abort listeners across retry backoff sleeps in follow()', async () => {
+    vi.useFakeTimers()
+    let addCount = 0
+    let removeCount = 0
+    let attempts = 0
+    streamMock.readLogStream.mockReset().mockImplementation((options: ReadLogStreamOptions) => {
+      attempts++
+      if (attempts === 1) {
+        const origAdd = options.signal.addEventListener.bind(options.signal)
+        const origRemove = options.signal.removeEventListener.bind(options.signal)
+        vi.spyOn(options.signal, 'addEventListener').mockImplementation((...args: Parameters<AbortSignal['addEventListener']>) => {
+          if (args[0] === 'abort') addCount++
+          return origAdd(...args)
+        })
+        vi.spyOn(options.signal, 'removeEventListener').mockImplementation((...args: Parameters<AbortSignal['removeEventListener']>) => {
+          if (args[0] === 'abort') removeCount++
+          return origRemove(...args)
+        })
+      }
+      if (attempts <= 3) return Promise.reject(new Error('temporary disconnect'))
+      return new Promise<string>((resolve) => {
+        options.signal.addEventListener('abort', () => resolve('50'), { once: true })
+      })
+    })
+
+    try {
+      await mountLogs()
+      await vi.advanceTimersByTimeAsync(1000)
+      await vi.advanceTimersByTimeAsync(2000)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(attempts).toBe(4)
+      // Each completed backoff sleep removes its abort listener before the next attempt;
+      // only the final active stream's own listener remains.
+      expect(removeCount).toBeGreaterThanOrEqual(3)
+      expect(addCount - removeCount).toBeLessThanOrEqual(1)
+    } finally {
+      wrapper?.unmount()
+      wrapper = undefined
+      vi.useRealTimers()
+    }
+  })
 })

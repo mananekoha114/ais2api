@@ -60,3 +60,18 @@ it('shows an empty state instead of a flat chart', () => {
   expect(view.findComponent(EmptyState).props('title')).toBe('暂无趋势')
   expect(view.find('svg.plot').exists()).toBe(false)
 })
+it('resets active selection without crashing when slots shrink below the active index', async () => {
+  const view = chart()
+  await view.findAll('rect.hit')[2].trigger('mouseenter')
+  expect(view.find('rect.column').exists()).toBe(true)
+  expect(view.get('.tip strong').text()).toBe('5 次请求')
+
+  await view.setProps({ slots: [slot(0, 4)] })
+  expect(view.find('rect.column').exists()).toBe(false)
+  expect(view.find('.tip').exists()).toBe(false)
+  expect(view.findAll('rect.hit')).toHaveLength(1)
+
+  await view.findAll('rect.hit')[0].trigger('mouseenter')
+  expect(view.find('rect.column').exists()).toBe(true)
+  expect(view.get('.tip strong').text()).toBe('4 次请求')
+})

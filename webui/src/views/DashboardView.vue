@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import FIcon from '../components/FIcon.vue'
 import FInfoBar from '../components/FInfoBar.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -22,28 +22,40 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref<string | null>(null)
 
-async function load() {
+const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError'
+const unmountController = new AbortController()
+let unmounted = false
+
+async function load(signal?: AbortSignal) {
+  const activeSignal = signal ?? unmountController.signal
+  if (unmounted || activeSignal.aborted) return
   try {
     const [r, s, k, m] = await Promise.all([
-      api.get<Rotation>('/accounts/active'),
-      api.get<{ records: StatRecord[] }>('/stats'),
-      api.get<KeyList>('/keys'),
-      api.get<{ models: Model[] }>('/models'),
+      api.get<Rotation>('/accounts/active', { signal: activeSignal }),
+      api.get<{ records: StatRecord[] }>('/stats', { signal: activeSignal }),
+      api.get<KeyList>('/keys', { signal: activeSignal }),
+      api.get<{ models: Model[] }>('/models', { signal: activeSignal }),
       refreshStatus(),
     ])
+    if (unmounted || activeSignal.aborted) return
     rotation.value = r
     stats.value = s.records ?? []
     keys.value = k
     models.value = m.models ?? []
     loadError.value = ''
   } catch (e) {
+    if (unmounted || activeSignal.aborted || isAbortError(e)) return
     loadError.value = describeError(e)
   } finally {
-    loading.value = false
+    if (!unmounted && !activeSignal.aborted) loading.value = false
   }
 }
-onMounted(load)
-usePolling(load, 10000)
+onMounted(() => load(unmountController.signal))
+onBeforeUnmount(() => {
+  unmounted = true
+  unmountController.abort()
+})
+usePolling((signal) => load(signal), 10000)
 
 const accounts = computed<Account[]>(() => rotation.value?.accounts ?? [])
 const byId = computed(() => new Map(accounts.value.map((a) => [a.id, a])))
@@ -115,7 +127,7 @@ const reloadConfig = () => action('reload', () => api.post('/config/reload'), '�
 <template>
   <div>
     <PageHeader title="概览" subtitle="网关运行状态、账号健康与用量概况。">
-      <button class="btn" :disabled="loading" @click="load">
+      <button class="btn" :disabled="loading" @click="load()">
         <FIcon name="arrow_clockwise" />
         刷新
       </button>

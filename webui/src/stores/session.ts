@@ -22,21 +22,72 @@ export const session = reactive({
   mustChangePassword: false,
 })
 
+type StorageKind = 'local' | 'session'
+
+function getStorage(kind: StorageKind): Storage | null {
+  try {
+    return kind === 'local' ? globalThis.localStorage : globalThis.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+function readStorage(kind: StorageKind, key: string): string | null {
+  try {
+    return getStorage(kind)?.getItem(key) ?? null
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(kind: StorageKind, key: string, value: string): void {
+  try {
+    getStorage(kind)?.setItem(key, value)
+  } catch {
+    /* ignore restricted or full Web Storage */
+  }
+}
+
+function removeStorage(kind: StorageKind, key: string): void {
+  try {
+    getStorage(kind)?.removeItem(key)
+  } catch {
+    /* ignore restricted Web Storage */
+  }
+}
+
+function parseValidBaseUrl(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    return url.origin
+  } catch {
+    return ''
+  }
+}
+
 function load() {
-  for (const [storage, remember] of [
-    [localStorage, true],
-    [sessionStorage, false],
+  for (const [kind, remember] of [
+    ['local', true],
+    ['session', false],
   ] as const) {
+    const raw = readStorage(kind, STORAGE_KEY)
+    if (!raw) continue
     try {
-      const raw = storage.getItem(STORAGE_KEY)
-      if (!raw) continue
       const value = JSON.parse(raw) as Partial<Persisted>
-      session.baseUrl = typeof value.baseUrl === 'string' ? value.baseUrl : ''
+      if (!value || typeof value !== 'object') {
+        removeStorage(kind, STORAGE_KEY)
+        continue
+      }
+      session.baseUrl = parseValidBaseUrl(value.baseUrl)
       session.adminKey = typeof value.adminKey === 'string' ? value.adminKey : ''
       session.remember = remember
       return
     } catch {
-      storage.removeItem(STORAGE_KEY)
+      removeStorage(kind, STORAGE_KEY)
     }
   }
 }
@@ -45,7 +96,7 @@ load()
 // The last backend address is remembered even after signing out, so the
 // sign-in form can prefill it.
 const LAST_URL_KEY = 'ais2api.lastBaseUrl'
-export const lastBaseUrl = (): string => localStorage.getItem(LAST_URL_KEY) ?? ''
+export const lastBaseUrl = (): string => readStorage('local', LAST_URL_KEY) ?? ''
 
 export const isSignedIn = computed(() => session.adminKey.length > 0)
 
@@ -62,22 +113,28 @@ export function signIn(baseUrl: string, adminKey: string, remember: boolean) {
   session.remember = remember
   session.expiredReason = ''
   const payload = JSON.stringify({ baseUrl, adminKey } satisfies Persisted)
-  localStorage.removeItem(STORAGE_KEY)
-  sessionStorage.removeItem(STORAGE_KEY)
-  ;(remember ? localStorage : sessionStorage).setItem(STORAGE_KEY, payload)
-  localStorage.setItem(LAST_URL_KEY, baseUrl)
+  removeStorage('local', STORAGE_KEY)
+  removeStorage('session', STORAGE_KEY)
+  writeStorage(remember ? 'local' : 'session', STORAGE_KEY, payload)
+  writeStorage('local', LAST_URL_KEY, baseUrl)
 }
 
 export function signOut(reason = '') {
   session.adminKey = ''
   session.expiredReason = reason
   session.mustChangePassword = false
-  localStorage.removeItem(STORAGE_KEY)
-  sessionStorage.removeItem(STORAGE_KEY)
+  removeStorage('local', STORAGE_KEY)
+  removeStorage('session', STORAGE_KEY)
 }
 
 /** Human-readable backend label for the title bar. */
 export const backendLabel = computed(() => {
-  if (session.baseUrl) return new URL(session.baseUrl).host
+  if (session.baseUrl) {
+    try {
+      return new URL(session.baseUrl).host || session.baseUrl
+    } catch {
+      return session.baseUrl
+    }
+  }
   return `${location.host}（同源）`
 })

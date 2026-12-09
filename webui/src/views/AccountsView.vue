@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import EmptyState from '../components/EmptyState.vue'
 import FDialog from '../components/FDialog.vue'
@@ -46,11 +46,20 @@ const clock = ref(now())
 const quotas = ref<QuotaStatus | null>(null)
 const quotaError = ref('')
 
-async function loadQuotas() {
+const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError'
+const unmountController = new AbortController()
+let unmounted = false
+
+async function loadQuotas(signal?: AbortSignal) {
+  const activeSignal = signal ?? unmountController.signal
+  if (unmounted || activeSignal.aborted) return
   try {
-    quotas.value = await api.get<QuotaStatus>('/quotas')
+    const next = await api.get<QuotaStatus>('/quotas', { signal: activeSignal })
+    if (unmounted || activeSignal.aborted) return
+    quotas.value = next
     quotaError.value = ''
   } catch (e) {
+    if (unmounted || activeSignal.aborted || isAbortError(e)) return
     quotaError.value = describeError(e)
   }
 }
@@ -63,21 +72,33 @@ async function refreshQuotas() {
   }
 }
 
-async function load() {
+async function load(signal?: AbortSignal) {
+  const activeSignal = signal ?? unmountController.signal
+  if (unmounted || activeSignal.aborted) return
   try {
-    rotation.value = await api.get<Rotation>('/accounts/active')
+    const next = await api.get<Rotation>('/accounts/active', { signal: activeSignal })
+    if (unmounted || activeSignal.aborted) return
+    rotation.value = next
     loadError.value = ''
   } catch (e) {
+    if (unmounted || activeSignal.aborted || isAbortError(e)) return
     loadError.value = describeError(e)
   } finally {
-    loading.value = false
-    clock.value = now()
+    if (!unmounted && !activeSignal.aborted) {
+      loading.value = false
+      clock.value = now()
+    }
   }
+  if (unmounted || activeSignal.aborted) return
   // The table rarely changes; poll only while a refresh runs.
-  if (!quotas.value || quotas.value.refreshing) await loadQuotas()
+  if (!quotas.value || quotas.value.refreshing) await loadQuotas(activeSignal)
 }
-onMounted(load)
-usePolling(load, 15000)
+onMounted(() => load(unmountController.signal))
+onBeforeUnmount(() => {
+  unmounted = true
+  unmountController.abort()
+})
+usePolling((signal) => load(signal), 15000)
 
 const accounts = computed(() => rotation.value?.accounts ?? [])
 const filtered = computed(() => {
@@ -240,7 +261,7 @@ function menuFor(a: Account): MenuItem[] {
       <button class="btn" :disabled="!!globalBusy || !counts.available" @click="rotateNext">
         <ProgressRing v-if="globalBusy === 'rotate'" /><FIcon v-else name="arrow_next" />下一个
       </button>
-      <button class="btn subtle icon-only" aria-label="刷新" title="刷新" @click="load"><FIcon name="arrow_clockwise" /></button>
+      <button class="btn subtle icon-only" aria-label="刷新" title="刷新" @click="load()"><FIcon name="arrow_clockwise" /></button>
     </PageHeader>
 
     <div class="stack" style="--gap: 12px">
@@ -448,8 +469,8 @@ function menuFor(a: Account): MenuItem[] {
       </ul>
     </div>
 
-    <ImportAccountDialog v-model:open="importOpen" @imported="load" />
-    <FingerprintDialog v-model:open="fingerprintOpen" :account="fingerprintTarget" @changed="load" />
+    <ImportAccountDialog v-model:open="importOpen" @imported="load()" />
+    <FingerprintDialog v-model:open="fingerprintOpen" :account="fingerprintTarget" @changed="load()" />
 
     <FDialog v-model:open="renameOpen" title="重命名账号" :width="400">
       <div class="field">
