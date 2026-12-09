@@ -29,6 +29,20 @@ public static partial class Tr
     public static string GatewayAddressLabel => T("地址", "Address");
     public static string AdminKeyLabel => T("管理密钥", "Admin key");
     public static string RememberAdminKey => T("在系统凭据库中记住管理密钥（取消则仅本次会话有效）", "Remember the admin key in the system credential store (otherwise only for this session)");
+    public static string InsecureCleartextWarningTitle => T("不安全的明文连接", "Insecure cleartext connection");
+    public static string InsecureCleartextWarningMessage => T(
+        "非本机地址使用 ws:// 或 http:// 时，管理会话与数据不会经过 TLS 加密。建议改用 wss:// 或 https://；仅在可信局域网或 VPN 中勾选下方允许。",
+        "Using ws:// or http:// for a non-loopback host sends management traffic without TLS encryption. Prefer wss:// or https://; only opt in below on a trusted LAN or VPN.");
+    public static string AllowInsecureCleartextOption => T(
+        "允许不安全明文连接（仅用于可信局域网 / VPN）",
+        "Allow insecure cleartext connection (trusted LAN / VPN only)");
+    public static string InsecureCleartextBlocked => T(
+        "已拦截非本机明文连接（ws:// / http://）。请改用 wss:// / https://，或勾选“允许不安全明文连接（仅用于可信局域网 / VPN）”。",
+        "Blocked insecure cleartext connection (ws:// / http://) to a non-loopback host. Use wss:// / https:// or check \"Allow insecure cleartext connection (trusted LAN / VPN only)\".");
+    public static string InsecureCleartextBadge => T("明文连接", "Cleartext");
+    public static string InsecureCleartextTooltip => T(
+        "此远程档案使用未加密的明文协议（ws:// / http://），仅建议用于可信局域网或 VPN。",
+        "This remote profile uses unencrypted cleartext transport (ws:// / http://); use only on a trusted LAN or VPN.");
     public static string ConnectingGateway => T("正在连接…", "Connecting…");
     public static string CurrentGateway => T("当前", "Current");
     public static string Connect => T("连接", "Connect");

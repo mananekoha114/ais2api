@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import EmptyState from './EmptyState.vue'
 import { formatCompact, formatNumber, usageTotals } from '../utils/format'
 import { dollars, niceTicks, trendMetrics, trendValue, type TrendMetric, type TrendSlot, type TrendUnit } from '../utils/usage'
@@ -17,6 +17,12 @@ onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && frame.value) { observer = new ResizeObserver(measure); observer.observe(frame.value) }
 })
 onBeforeUnmount(() => observer?.disconnect())
+watch(
+  () => [props.slots, props.slots.length] as const,
+  () => {
+    active.value = null
+  },
+)
 
 const metrics = Object.keys(trendMetrics) as TrendMetric[]
 const values = computed(() => props.slots.map(slot => trendValue(slot.total, props.metric)))
@@ -67,13 +73,13 @@ const summary = computed(() => {
 })
 const tip = computed(() => {
   const index = active.value
-  if (index == null || !props.slots[index]) return null
+  if (index == null || !props.slots[index] || !geometry.value.bars[index]) return null
   const bar = geometry.value.bars[index], slot = props.slots[index]
   const side = bar.center > width.value / 2 ? { right: `${width.value - bar.x + 8}px` } : { left: `${bar.x + bar.width + 8}px` }
   return { style: { ...side, top: `${TOP}px` }, value: valueText(values.value[index]), period: period(slot), detail: detailLine(slot) }
 })
 function onKey(event: KeyboardEvent) {
-  const last = props.slots.length - 1, current = active.value ?? last
+  const last = props.slots.length - 1, current = active.value != null ? Math.min(active.value, last) : last
   const next = event.key === 'ArrowLeft' ? Math.max(0, current - 1) : event.key === 'ArrowRight' ? Math.min(last, current + 1)
     : event.key === 'Home' ? 0 : event.key === 'End' ? last : null
   if (next == null || last < 0) return
@@ -95,7 +101,7 @@ function onFocus() { if (active.value == null && props.slots.length) active.valu
               <text class="tabular" :x="geometry.left - 8" :y="tickY(tick)" text-anchor="end" dominant-baseline="middle">{{ axisText(tick) }}</text>
             </template>
           </g>
-          <rect v-if="active != null" class="column" :x="geometry.bars[active].slotX" :y="TOP" :width="geometry.slotWidth" :height="geometry.plotHeight" />
+          <rect v-if="active != null && geometry.bars[active]" class="column" :x="geometry.bars[active].slotX" :y="TOP" :width="geometry.slotWidth" :height="geometry.plotHeight" />
           <g aria-hidden="true">
             <template v-for="(bar, index) in geometry.bars" :key="slots[index].start">
               <path v-if="bar.height" class="bar" :d="barPath(bar)" />

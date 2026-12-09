@@ -99,6 +99,90 @@ public sealed class DiagnosticsBundleBuilderTests
         Assert.Equal("planted-gateway.example.net", Redactor.Scrub("planted-gateway.example.net"));
     }
 
+    [Fact]
+    public void Redactor_MasksSapisidHashHeadersProxyCredsQueryKeyBase64AndJwt_WithoutManglingPaths()
+    {
+        const string sapisidHash = "SAPISIDHASH 1764583200_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+        const string sapisid1p = "SAPISID1PHASH 1764583200_deadbeef0123456789abcdef0123456789abcdef";
+        const string sapisid3p = "SAPISID3PHASH 1764583200_cafebabe0123456789abcdef0123456789abcdef";
+        const string jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        const string base64Secret = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkw+/==";
+        const string sample =
+            $"Authorization: {sapisidHash} {sapisid1p} {sapisid3p}\n" +
+            "X-Goog-Api-Key: secretGoogKey999 X-Api-Key: secretApiKey888 X-Cookie-Import-Key=secretImport777\n" +
+            "Proxy-Authorization: Basic dXNlcjpwYXNz\n" +
+            "proxy=socks5://alice:s3cr3tPass@proxy.corp.example:1080\n" +
+            "GET /v1beta/models/gemini:generateContent?key=MyRawQueryKey123&alt=sse\n" +
+            $"jwt={jwt} b64={base64Secret}\n" +
+            "path=/usr/local/lib/ais2api-0.3.0/service.log version=Firefox/158.0.1.41";
+
+        string scrubbed = Redactor.Scrub(sample);
+
+        Assert.DoesNotContain("a1b2c3d4e5f6", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("deadbeef0123", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("cafebabe0123", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("secretGoogKey999", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("secretApiKey888", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("secretImport777", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("dXNlcjpwYXNz", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("s3cr3tPass", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("MyRawQueryKey123", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkw", scrubbed, StringComparison.Ordinal);
+
+        Assert.Contains("SAPISIDHASH ***", scrubbed, StringComparison.Ordinal);
+        Assert.Contains("SAPISID1PHASH ***", scrubbed, StringComparison.Ordinal);
+        Assert.Contains("SAPISID3PHASH ***", scrubbed, StringComparison.Ordinal);
+        Assert.Contains("/usr/local/lib/ais2api-0.3.0/service.log", scrubbed, StringComparison.Ordinal);
+        Assert.Contains("Firefox/158.0.1.41", scrubbed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LogRedactionExporter_RedactsSecretArraysObjectsPrimitives_AndPreservesSafeCookieConfigKeys()
+    {
+        const string jsonLine =
+            """{"cookies":["SID=secret1","SAPISID=secret2"],"authorization":{"scheme":"Bearer","value":"abc"},"thought_signature":{"blob":"raw"},"x-goog-api-key":"goog123","session_token":987654,"cookie_import_max_accounts":8,"cookie_import_timeout_seconds":45}""";
+
+        string redacted = LogRedactionExporter.RedactToString([jsonLine], isJsonLines: true, Redactor).Trim();
+        using JsonDocument doc = JsonDocument.Parse(redacted);
+        JsonElement root = doc.RootElement;
+
+        Assert.Equal("<redacted>", root.GetProperty("cookies").GetString());
+        Assert.Equal("<redacted>", root.GetProperty("authorization").GetString());
+        Assert.Equal("<redacted>", root.GetProperty("thought_signature").GetString());
+        Assert.Equal("<redacted>", root.GetProperty("x-goog-api-key").GetString());
+        Assert.Equal("<redacted>", root.GetProperty("session_token").GetString());
+        Assert.Equal(8, root.GetProperty("cookie_import_max_accounts").GetInt32());
+        Assert.Equal(45, root.GetProperty("cookie_import_timeout_seconds").GetInt32());
+    }
+
+    [Fact]
+    public void AddText_TruncatesOnUtf8Boundaries_WithoutCorruptingMultibyteCharacters()
+    {
+        // A single long line of 3-byte UTF-8 CJK characters (no newlines) sliced at non-multiple-of-3 byte limit.
+        string singleLineCjk = string.Concat(Enumerable.Repeat("中文日志测试", 40)); // 240 chars = 720 UTF-8 bytes.
+        var builder = new DiagnosticsBundleBuilder(Redactor, At);
+        builder.AddText("cjk.log", singleLineCjk, maxBytes: 50, redact: true);
+
+        Dictionary<string, string> zip = ReadZip(builder.Build("0.3.0", null));
+        string content = zip["cjk.log"];
+        byte[] utf8 = Encoding.UTF8.GetBytes(content);
+
+        Assert.True(utf8.Length <= 50, $"Expected <= 50 bytes, got {utf8.Length}.");
+        Assert.DoesNotContain('\uFFFD', content);
+        Assert.Equal("ok:truncated", Assert.Single(builder.Sections).Status);
+
+        // Also test expansion during redaction: short emails ("a@b.co" = 6B) expand to "<email>" (7B),
+        // requiring UTF-8-safe re-bounding after redaction.
+        string expanding = string.Join(' ', Enumerable.Repeat("a@b.co", 10)); // 69B -> redacted ~79B.
+        var builder2 = new DiagnosticsBundleBuilder(Redactor, At);
+        builder2.AddText("expand.log", expanding, maxBytes: 70, redact: true);
+        Dictionary<string, string> zip2 = ReadZip(builder2.Build("0.3.0", null));
+        Assert.True(Encoding.UTF8.GetByteCount(zip2["expand.log"]) <= 70);
+        Assert.DoesNotContain('\uFFFD', zip2["expand.log"]);
+        Assert.Equal("ok:truncated", Assert.Single(builder2.Sections).Status);
+    }
+
     private static Dictionary<string, string> ReadZip(byte[] bytes)
     {
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);

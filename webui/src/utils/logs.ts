@@ -625,12 +625,17 @@ const TOKEN_COUNT_KEYS = new Set([
   'cachedContentTokenCount',
 ])
 
-const SENSITIVE_KEY_RE = /cookie|authorization|secret|password|api_key|admin_key|access_token|refresh_token|session_token|bearer/i
+const SENSITIVE_KEY_RE =
+  /cookie|authorization|secret|password|api[_-]?key|admin[_-]?key|private[_-]?key|(?:access|refresh|session|id|auth)[_-]?token|bearer|sapisid(?:1p|3p)?hash/i
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g
-const HEADER_SECRET_RE = /\b(Cookie|Set-Cookie|Authorization)\s*:\s*([^\r\n]+)/gi
+const HEADER_SECRET_RE =
+  /\b(Set-Cookie|Cookie|Proxy-Authorization|Authorization|X-Goog-Api-Key|X-Api-Key|X-Cookie-Import-Key)\s*:\s*([^\r\n]+)/gi
 const COOKIE_PAIR_RE = /\b((?:__Secure-[13]PSID(?:TS|CC)?|__Secure-[13]PAPISID|SAPISID|APISID|HSID|SSID|SID|NID|SIDCC|OSID))=([^;\s"'}\]]+)/g
+const SAPISIDHASH_RE = /\b(SAPISID(?:1P|3P)?HASH)([\s=:]+)[A-Za-z0-9._~+/=-]+/gi
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi
+const PROXY_URL_CRED_RE = /\b((?:https?|socks5h?):\/\/)([^/\s@"'`]+):([^/\s@"'`]*)@/gi
+const QUERY_SECRET_RE = /([?&](?:key|api_key|token|access_token)=)([^&\s"'#)}\]>,;]+)/gi
 const API_KEY_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,})\b/g
 const WIN_USER_BACKSLASH_SUB_RE = /[A-Za-z]:\\Users\\[^\\/\r\n"'`]+(?=\\)/gi
 const WIN_USER_SLASH_SUB_RE = /[A-Za-z]:\/Users\/[^\\/\r\n"'`]+(?=\/)/gi
@@ -644,7 +649,10 @@ function redactStringWithState(text: string, state: RedactionState): string {
   return text
     .replace(HEADER_SECRET_RE, (_, name: string) => `${name}: [redacted]`)
     .replace(COOKIE_PAIR_RE, (_, name: string) => `${name}=[redacted]`)
+    .replace(SAPISIDHASH_RE, (_, name: string, sep: string) => `${name}${sep}[redacted]`)
     .replace(BEARER_RE, 'Bearer [redacted]')
+    .replace(PROXY_URL_CRED_RE, (_, scheme: string) => `${scheme}[redacted]@`)
+    .replace(QUERY_SECRET_RE, (_, prefix: string) => `${prefix}[redacted]`)
     .replace(API_KEY_RE, '[redacted-key]')
     .replace(EMAIL_RE, '[redacted-email]')
     .replace(WIN_USER_BACKSLASH_SUB_RE, '<USER_HOME>')
@@ -656,22 +664,23 @@ function redactStringWithState(text: string, state: RedactionState): string {
     .replace(ACC_ID_RE, (match) => mapAccount(match, state))
 }
 
-function redactValueWithState(value: unknown, key: string, state: RedactionState): unknown {
+function redactValueWithState(value: unknown, key: string, state: RedactionState, inheritedSensitive = false): unknown {
+  const sensitive = inheritedSensitive || (Boolean(key) && !TOKEN_COUNT_KEYS.has(key) && SENSITIVE_KEY_RE.test(key))
   if (typeof value === 'string') {
     if (!value) return value
-    if (key === 'account_id' || key === 'account') return mapAccount(value, state)
-    if (key === 'request_id') return mapRequest(value, state)
-    if (key === 'email') return '[redacted-email]'
-    if (!TOKEN_COUNT_KEYS.has(key) && SENSITIVE_KEY_RE.test(key)) return '[redacted]'
+    if (!inheritedSensitive && (key === 'account_id' || key === 'account')) return mapAccount(value, state)
+    if (!inheritedSensitive && key === 'request_id') return mapRequest(value, state)
+    if (!inheritedSensitive && key === 'email') return '[redacted-email]'
+    if (sensitive) return '[redacted]'
     return redactStringWithState(value, state)
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactValueWithState(item, '', state))
+    return value.map((item) => redactValueWithState(item, key === 'email' ? 'email' : '', state, sensitive))
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactValueWithState(v, k, state)
+      out[k] = redactValueWithState(v, k, state, sensitive)
     }
     return out
   }

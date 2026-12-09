@@ -51,16 +51,26 @@ public sealed class DiagnosticsBundleBuilder
     /// </summary>
     public void AddText(string path, string text, int maxBytes, bool redact = true)
     {
-        string body = redact ? RedactLines(text) : text;
-        byte[] bytes = Utf8.GetBytes(body);
-        string status = "ok";
+        byte[] bytes = Utf8.GetBytes(text);
+        bool truncated = false;
         if (bytes.Length > maxBytes)
         {
             bytes = KeepLastLines(bytes, maxBytes);
-            status = "ok:truncated";
+            truncated = true;
         }
 
-        Add(path, bytes, status);
+        if (redact)
+        {
+            string body = RedactLines(Utf8.GetString(bytes));
+            bytes = Utf8.GetBytes(body);
+            if (bytes.Length > maxBytes)
+            {
+                bytes = KeepLastLines(bytes, maxBytes);
+                truncated = true;
+            }
+        }
+
+        Add(path, bytes, truncated ? "ok:truncated" : "ok");
     }
 
     /// <summary>Adds JSON that is already safe to share, for example the gateway's allowlisted report; skipped when over <paramref name="maxBytes"/>.</summary>
@@ -121,11 +131,38 @@ public sealed class DiagnosticsBundleBuilder
         return builder.ToString().TrimEnd('\n') + "\n";
     }
 
-    private static byte[] KeepLastLines(byte[] bytes, int maxBytes)
+    internal static byte[] KeepLastLines(byte[] bytes, int maxBytes)
     {
+        if (maxBytes <= 0 || bytes.Length == 0)
+        {
+            return [];
+        }
+
+        if (bytes.Length <= maxBytes)
+        {
+            return bytes;
+        }
+
         int start = bytes.Length - maxBytes;
+        if (start > 0 && bytes[start - 1] == (byte)'\n')
+        {
+            return bytes[start..];
+        }
+
         int newline = Array.IndexOf(bytes, (byte)'\n', start);
-        start = newline < 0 ? start : newline + 1;
+        if (newline >= 0 && newline + 1 < bytes.Length)
+        {
+            start = newline + 1;
+        }
+        else
+        {
+            // Slicing mid-line: advance past UTF-8 continuation bytes (10xxxxxx) so we never split a code point.
+            while (start < bytes.Length && (bytes[start] & 0xC0) == 0x80)
+            {
+                start++;
+            }
+        }
+
         return bytes[start..];
     }
 

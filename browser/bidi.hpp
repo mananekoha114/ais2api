@@ -38,8 +38,10 @@ using tcp = asio::ip::tcp;
 // become arrays, objects and maps objects (string keys only), bigints strings,
 // non-finite numbers null and -0 zero. Other values (nodes, functions, ...)
 // become null.
-inline json::value remote_value_json(const json::value& remote) {
-    if (!remote.is_object()) return nullptr;
+inline constexpr int kMaxRemoteValueDepth = 64;
+
+inline json::value remote_value_json(const json::value& remote, int depth = 0) {
+    if (depth >= kMaxRemoteValueDepth || !remote.is_object()) return nullptr;
     const auto& object = remote.as_object();
     const auto type = string_or(object, "type");
     const auto* value = object.if_contains("value");
@@ -53,14 +55,16 @@ inline json::value remote_value_json(const json::value& remote) {
     }
     if (type == "array" || type == "set") {
         json::array result;
-        if (value && value->is_array()) for (const auto& item : value->as_array()) result.push_back(remote_value_json(item));
+        if (value && value->is_array())
+            for (const auto& item : value->as_array())
+                result.push_back(remote_value_json(item, depth + 1));
         return result;
     }
     if (type == "object") {
         json::object result;
         if (value && value->is_array()) for (const auto& entry : value->as_array()) {
             if (!entry.is_array() || entry.as_array().size() != 2 || !entry.as_array()[0].is_string()) continue;
-            result[entry.as_array()[0].as_string()] = remote_value_json(entry.as_array()[1]);
+            result[entry.as_array()[0].as_string()] = remote_value_json(entry.as_array()[1], depth + 1);
         }
         return result;
     }
@@ -70,10 +74,10 @@ inline json::value remote_value_json(const json::value& remote) {
             if (!entry.is_array() || entry.as_array().size() != 2) continue;
             const auto& raw_key = entry.as_array()[0];
             if (raw_key.is_string()) {
-                result[raw_key.as_string()] = remote_value_json(entry.as_array()[1]);
+                result[raw_key.as_string()] = remote_value_json(entry.as_array()[1], depth + 1);
             } else {
-                const auto key = remote_value_json(raw_key);
-                if (key.is_string()) result[key.as_string()] = remote_value_json(entry.as_array()[1]);
+                const auto key = remote_value_json(raw_key, depth + 1);
+                if (key.is_string()) result[key.as_string()] = remote_value_json(entry.as_array()[1], depth + 1);
             }
         }
         return result;
@@ -108,11 +112,15 @@ public:
         io_.restart();
         work_.emplace(asio::make_work_guard(io_));
         read();
-        reader_ = std::thread([this] { io_.run(); });
+        {
+            std::lock_guard lock(mutex_);
+            reader_ = std::thread([this] { io_.run(); });
+            reader_started_ = true;
+        }
     }
     bool open() {
         std::lock_guard lock(mutex_);
-        return reader_.joinable() && !failure_;
+        return reader_started_ && !failure_;
     }
     // Sends a command that concerns `context` (empty: none). A BiDi error is
     // returned, not thrown; a lost connection, a destroyed context, a timeout
@@ -231,20 +239,30 @@ public:
     // Fails waiting and later calls at once; the reader stops with the socket.
     void close() noexcept {
         try {
+            bool started = false;
             {
                 std::lock_guard lock(mutex_);
                 if (!failure_) failure_ = Error(502, "browser_disconnected", "Browser BiDi connection closed");
+                started = reader_started_;
             }
             cv_.notify_all();
-            if (reader_.joinable()) bidi_net::asio::post(io_, [this] { shutdown_socket(); });
-            else shutdown_socket();
+            if (started) {
+                bidi_net::asio::post(io_, [this] {
+                    shutdown_socket();
+                    work_.reset();
+                });
+            } else {
+                shutdown_socket();
+            }
         } catch (...) {}
     }
 private:
+    static constexpr std::size_t kMaxDestroyedContexts = 1024;
     bidi_net::asio::io_context io_;
     bidi_net::websocket::stream<bidi_net::beast::tcp_stream> socket_{io_};
     std::optional<bidi_net::asio::executor_work_guard<bidi_net::asio::io_context::executor_type>> work_;
     std::thread reader_;
+    bool reader_started_ = false;
     // Used only on the reader thread.
     bidi_net::beast::flat_buffer buffer_;
     std::deque<std::shared_ptr<std::string>> outbox_;
@@ -255,6 +273,7 @@ private:
     std::set<std::uint64_t> waiting_;
     std::map<std::uint64_t, json::object> replies_;
     std::set<std::string> destroyed_;
+    std::deque<std::string> destroyed_order_;
     std::map<std::pair<std::string, std::string>, std::string> channels_;
     std::optional<Error> failure_;
     static Error lost() { return Error(502, "browser_disconnected", "Browser page was closed or crashed"); }
@@ -267,6 +286,7 @@ private:
         }
         cv_.notify_all();
         shutdown_socket();
+        work_.reset();
     }
     // script.evaluate and script.callFunction succeed as commands even when
     // the script throws.
@@ -302,7 +322,13 @@ private:
                 if (!context.empty()) {
                     {
                         std::lock_guard lock(mutex_);
-                        destroyed_.insert(context);
+                        if (destroyed_.insert(context).second) {
+                            destroyed_order_.push_back(context);
+                            while (destroyed_order_.size() > kMaxDestroyedContexts) {
+                                destroyed_.erase(destroyed_order_.front());
+                                destroyed_order_.pop_front();
+                            }
+                        }
                         std::erase_if(channels_, [&](const auto& entry) { return entry.first.second == context; });
                     }
                     cv_.notify_all();

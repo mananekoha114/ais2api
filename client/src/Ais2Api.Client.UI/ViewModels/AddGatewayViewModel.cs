@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Acp.Client;
+using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -36,7 +37,7 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
         [new SegmentOption(Tr.GatewayKindLocal, "server"), new SegmentOption(Tr.GatewayKindRemote, "cloud")];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(KindIndex), nameof(IsLocal), nameof(Description), nameof(CanSubmit))]
+    [NotifyPropertyChangedFor(nameof(KindIndex), nameof(IsLocal), nameof(Description), nameof(IsInsecureCleartextEndpoint), nameof(CanSubmit))]
     private bool _isRemote;
 
     public bool IsLocal => !IsRemote;
@@ -60,7 +61,7 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
     private string _remoteName = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSubmit))]
+    [NotifyPropertyChangedFor(nameof(IsInsecureCleartextEndpoint), nameof(CanSubmit))]
     private string _remoteEndpoint = DefaultRemoteEndpoint;
 
     [ObservableProperty]
@@ -69,6 +70,21 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
 
     [ObservableProperty]
     private bool _rememberCredential = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSubmit))]
+    private bool _allowInsecureCleartext;
+
+    public bool IsInsecureCleartextEndpoint =>
+        IsRemote && GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(RemoteEndpoint);
+
+    partial void OnRemoteEndpointChanged(string value)
+    {
+        if (!GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(value) && AllowInsecureCleartext)
+        {
+            AllowInsecureCleartext = false;
+        }
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSubmit), nameof(CanEdit), nameof(CanClose))]
@@ -83,7 +99,7 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
     public bool CanClose => !IsConnecting;
 
     public bool CanSubmit => !IsConnecting && (IsRemote
-        ? RemoteEndpoint.Trim().Length > 0 && RemoteAdminKey.Length > 0
+        ? RemoteEndpoint.Trim().Length > 0 && RemoteAdminKey.Length > 0 && (!IsInsecureCleartextEndpoint || AllowInsecureCleartext)
         : LocalDataDir.Trim().Length > 0);
 
     public string? SubmitText => Tr.AddAndConnect;
@@ -98,6 +114,7 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
         RemoteEndpoint = DefaultRemoteEndpoint;
         RemoteAdminKey = string.Empty;
         RememberCredential = true;
+        AllowInsecureCleartext = false;
         Error = string.Empty;
     }
 
@@ -121,19 +138,29 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
 
     public async Task<bool> SubmitAsync()
     {
+        if (IsInsecureCleartextEndpoint && !AllowInsecureCleartext)
+        {
+            await PostOnUiAsync(() => Error = Tr.InsecureCleartextBlocked).ConfigureAwait(false);
+            return false;
+        }
+
         if (!CanSubmit)
         {
             return false;
         }
 
-        Error = string.Empty;
-        IsConnecting = true;
+        await PostOnUiAsync(() =>
+        {
+            Error = string.Empty;
+            IsConnecting = true;
+        }).ConfigureAwait(false);
+
         try
         {
             AcpSessionClient session = IsRemote
-                ? await _owner.AddRemoteGatewayAsync(RemoteName, RemoteEndpoint, RemoteAdminKey, RememberCredential).ConfigureAwait(false)
+                ? await _owner.AddRemoteGatewayAsync(RemoteName, RemoteEndpoint, RemoteAdminKey, RememberCredential, AllowInsecureCleartext).ConfigureAwait(false)
                 : await _owner.AddLocalGatewayAsync(LocalName, LocalDataDir).ConfigureAwait(false);
-            RemoteAdminKey = string.Empty;
+            await PostOnUiAsync(() => RemoteAdminKey = string.Empty).ConfigureAwait(false);
             _owner.CompleteConnection(session, IsRemote ? Tr.RemoteConnected : Tr.ConnectedLocalIpc);
             return true;
         }
@@ -143,12 +170,31 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
         }
         catch (Exception ex)
         {
-            Error = ModuleViewModelBase.FormatException(ex);
+            string message = ModuleViewModelBase.FormatException(ex);
+            await PostOnUiAsync(() => Error = message).ConfigureAwait(false);
             return false;
         }
         finally
         {
-            IsConnecting = false;
+            await PostOnUiAsync(() => IsConnecting = false).ConfigureAwait(false);
         }
+    }
+
+    private Task PostOnUiAsync(Action action)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _owner.Context.Dispatcher.Post(() =>
+        {
+            try
+            {
+                action();
+                tcs.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+        return tcs.Task;
     }
 }

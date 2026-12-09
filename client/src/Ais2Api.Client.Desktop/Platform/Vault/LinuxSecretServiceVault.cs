@@ -22,11 +22,36 @@ public sealed class LinuxSecretServiceVault : ICredentialVault
     private readonly AesFileCredentialVault _fallback;
     private readonly ConcurrentDictionary<string, string> _sessionSecrets = new(StringComparer.Ordinal);
     private readonly bool _secretToolAvailable;
+    private readonly Func<string, string, CancellationToken, Task<bool>> _storePrimaryAsync;
+    private readonly Func<string, CancellationToken, Task<string?>> _lookupPrimaryAsync;
+    private readonly Func<string, CancellationToken, Task> _clearPrimaryKeyAsync;
+    private readonly Func<CancellationToken, Task> _clearPrimaryAllAsync;
 
     public LinuxSecretServiceVault(string clientStateDir)
+        : this(
+            clientStateDir,
+            secretToolAvailable: OperatingSystem.IsLinux() && ProbeSecretToolAvailable(),
+            storePrimaryAsync: TryStoreWithSecretToolAsync,
+            lookupPrimaryAsync: TryLookupWithSecretToolAsync,
+            clearPrimaryKeyAsync: TryClearWithSecretToolAsync,
+            clearPrimaryAllAsync: static ct => TryRunSecretToolAsync(["clear", "service", ServiceAttr], null, ct))
+    {
+    }
+
+    internal LinuxSecretServiceVault(
+        string clientStateDir,
+        bool secretToolAvailable,
+        Func<string, string, CancellationToken, Task<bool>> storePrimaryAsync,
+        Func<string, CancellationToken, Task<string?>> lookupPrimaryAsync,
+        Func<string, CancellationToken, Task> clearPrimaryKeyAsync,
+        Func<CancellationToken, Task> clearPrimaryAllAsync)
     {
         _fallback = new AesFileCredentialVault(clientStateDir);
-        _secretToolAvailable = OperatingSystem.IsLinux() && ProbeSecretToolAvailable();
+        _secretToolAvailable = secretToolAvailable;
+        _storePrimaryAsync = storePrimaryAsync;
+        _lookupPrimaryAsync = lookupPrimaryAsync;
+        _clearPrimaryKeyAsync = clearPrimaryKeyAsync;
+        _clearPrimaryAllAsync = clearPrimaryAllAsync;
     }
 
     public bool IsSecretServiceAvailable => _secretToolAvailable;
@@ -48,8 +73,17 @@ public sealed class LinuxSecretServiceVault : ICredentialVault
         }
 
         _sessionSecrets.TryRemove(key, out _);
-        if (_secretToolAvailable && await TryStoreWithSecretToolAsync(key, secret, cancellationToken).ConfigureAwait(false))
+        if (_secretToolAvailable && await _storePrimaryAsync(key, secret, cancellationToken).ConfigureAwait(false))
         {
+            try
+            {
+                await _fallback.DeleteSecretAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Primary Secret Service save succeeded; ignore stale fallback cleanup failures.
+            }
+
             return;
         }
 
@@ -67,7 +101,7 @@ public sealed class LinuxSecretServiceVault : ICredentialVault
 
         if (_secretToolAvailable)
         {
-            string? fromKeyring = await TryLookupWithSecretToolAsync(key, cancellationToken).ConfigureAwait(false);
+            string? fromKeyring = await _lookupPrimaryAsync(key, cancellationToken).ConfigureAwait(false);
             if (fromKeyring is not null)
             {
                 return fromKeyring;
@@ -84,7 +118,7 @@ public sealed class LinuxSecretServiceVault : ICredentialVault
 
         if (_secretToolAvailable)
         {
-            await TryClearWithSecretToolAsync(key, cancellationToken).ConfigureAwait(false);
+            await _clearPrimaryKeyAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
         await _fallback.DeleteSecretAsync(key, cancellationToken).ConfigureAwait(false);
@@ -95,7 +129,7 @@ public sealed class LinuxSecretServiceVault : ICredentialVault
         _sessionSecrets.Clear();
         if (_secretToolAvailable)
         {
-            await TryRunSecretToolAsync(["clear", "service", ServiceAttr], null, cancellationToken).ConfigureAwait(false);
+            await _clearPrimaryAllAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await _fallback.ClearAsync(cancellationToken).ConfigureAwait(false);
@@ -172,17 +206,39 @@ public sealed class LinuxSecretServiceVault : ICredentialVault
                 return (-1, string.Empty);
             }
 
-            if (stdinText is not null)
-            {
-                await proc.StandardInput.WriteAsync(stdinText).ConfigureAwait(false);
-                proc.StandardInput.Close();
-            }
-
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
-            string stdout = await proc.StandardOutput.ReadToEndAsync(timeoutCts.Token).ConfigureAwait(false);
-            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            return (proc.ExitCode, stdout);
+
+            try
+            {
+                Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+                if (stdinText is not null)
+                {
+                    await proc.StandardInput.WriteAsync(stdinText.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+                    proc.StandardInput.Close();
+                }
+
+                await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync(timeoutCts.Token)).ConfigureAwait(false);
+                return (proc.ExitCode, await stdoutTask.ConfigureAwait(false));
+            }
+            catch
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                    // Ignore kill failures if process exited concurrently.
+                }
+
+                return (-1, string.Empty);
+            }
         }
         catch
         {

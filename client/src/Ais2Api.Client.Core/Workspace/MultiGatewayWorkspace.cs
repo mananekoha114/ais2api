@@ -5,10 +5,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections.Concurrent;
+using System.Net;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Localization;
 
 namespace Ais2Api.Client.Core.Workspace;
 
@@ -27,6 +29,66 @@ public sealed record GatewayProfile
     public string? RemoteEndpoint { get; init; }
     public string? CredentialKey { get; init; }
     public bool AutoConnect { get; set; } = true;
+
+    /// <summary>
+    /// Whether this profile explicitly permits non-loopback cleartext (<c>ws://</c> / <c>http://</c>)
+    /// transport. <see langword="null"/> denotes a pre-upgrade legacy profile (kept connectable for
+    /// backward compatibility, still flagged with a cleartext warning in the UI).
+    /// </summary>
+    public bool? AllowInsecureCleartext { get; init; }
+}
+
+/// <summary>
+/// Endpoint transport security rules shared by Desktop and Android workspaces.
+/// </summary>
+public static class GatewayEndpointPolicy
+{
+    public static bool IsLoopbackHost(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (uri.IsLoopback)
+        {
+            return true;
+        }
+
+        string host = uri.Host.Trim('[', ']');
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return IPAddress.TryParse(host, out IPAddress? ip) && IPAddress.IsLoopback(ip);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="endpoint"/> is an absolute cleartext
+    /// <c>ws://</c> or <c>http://</c> URI targeting a non-loopback host.
+    /// </summary>
+    public static bool IsInsecureCleartextRemoteEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint) ||
+            !Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out Uri? uri))
+        {
+            return false;
+        }
+
+        bool isCleartextScheme = string.Equals(uri.Scheme, "ws", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase);
+        return isCleartextScheme && !IsLoopbackHost(uri);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a profile is blocked by the cleartext policy:
+    /// non-loopback <c>ws://</c>/<c>http://</c> with <see cref="GatewayProfile.AllowInsecureCleartext"/>
+    /// explicitly set to <see langword="false"/>. Pre-upgrade profiles (<see langword="null"/>) remain allowed.
+    /// </summary>
+    public static bool IsCleartextBlocked(GatewayProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return profile.Kind == GatewayProfileKind.RemoteWss &&
+               IsInsecureCleartextRemoteEndpoint(profile.RemoteEndpoint) &&
+               profile.AllowInsecureCleartext == false;
+    }
 }
 
 public sealed record WorkspaceProfilesDocument
@@ -61,6 +123,7 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
     private readonly Func<GatewayProfile, string?, IAcpTransport> _transportFactory;
     private readonly bool _isMacOs;
     private readonly ConcurrentDictionary<string, GatewayWorkspaceEntry> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _profileLocks = new(StringComparer.Ordinal);
     private readonly Lock _orderLock = new();
     private readonly List<string> _profileOrder = [];
     private string? _activeGatewayId;
@@ -188,134 +251,187 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
         }
     }
 
+    private SemaphoreSlim GetProfileLock(string profileId) =>
+        _profileLocks.GetOrAdd(profileId, static _ => new SemaphoreSlim(1, 1));
+
     public async Task<AcpSessionClient> ConnectAsync(
         string profileId,
         AcpSessionOptions? optionOverrides = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (!_entries.TryGetValue(profileId, out GatewayWorkspaceEntry? entry))
-        {
-            throw new KeyNotFoundException($"Gateway profile '{profileId}' not found.");
-        }
-
-        if (entry.Profile.Kind == GatewayProfileKind.LocalIpc && !SupportsLocalGateways)
-        {
-            throw new PlatformNotSupportedException("Local gateway hosting is disabled on macOS (remote-only mode).");
-        }
-
-        if (entry.Session is { State: AcpConnectionState.Connected } existing)
-        {
-            return existing;
-        }
-
-        if (entry.Session is not null)
-        {
-            await entry.Session.DisposeAsync().ConfigureAwait(false);
-            entry.Session = null;
-        }
-
-        string? secret = null;
-        if (entry.Profile.Kind == GatewayProfileKind.RemoteWss &&
-            !string.IsNullOrWhiteSpace(entry.Profile.CredentialKey))
-        {
-            secret = await _credentialVault.LoadSecretAsync(entry.Profile.CredentialKey, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        var options = new AcpSessionOptions
-        {
-            TransportFactory = () => _transportFactory(entry.Profile, secret),
-            AdminKey = optionOverrides?.AdminKey ?? secret,
-            ClientName = optionOverrides?.ClientName ?? Acp.Protocol.AcpProtocolConstants.DefaultClientName,
-            ClientVersion = optionOverrides?.ClientVersion ?? Acp.Protocol.AcpProtocolConstants.DefaultClientVersion,
-            HandshakeTimeout = optionOverrides?.HandshakeTimeout ?? TimeSpan.FromSeconds(10),
-            RpcTimeout = optionOverrides?.RpcTimeout ?? TimeSpan.FromSeconds(30),
-            KeepAliveIdleInterval = optionOverrides?.KeepAliveIdleInterval ?? TimeSpan.FromSeconds(15),
-            KeepAliveTimeout = optionOverrides?.KeepAliveTimeout ?? TimeSpan.FromSeconds(10),
-            AutoReconnect = optionOverrides?.AutoReconnect ?? true,
-            ReconnectDelays = optionOverrides?.ReconnectDelays ?? AcpSessionOptions.DefaultReconnectDelays,
-        };
-
-        var session = new AcpSessionClient(options);
-        session.StateChanged += state =>
-        {
-            entry.ConnectionState = state;
-            GatewayStateChanged?.Invoke(entry);
-        };
-
-        entry.Session = session;
-        entry.LastError = null;
-
+        SemaphoreSlim profileLock = GetProfileLock(profileId);
+        await profileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await session.ConnectAsync(cancellationToken).ConfigureAwait(false);
-            entry.ConnectionState = session.State;
-            GatewayStateChanged?.Invoke(entry);
-            return session;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (!_entries.TryGetValue(profileId, out GatewayWorkspaceEntry? entry))
+            {
+                throw new KeyNotFoundException($"Gateway profile '{profileId}' not found.");
+            }
+
+            if (entry.Profile.Kind == GatewayProfileKind.LocalIpc && !SupportsLocalGateways)
+            {
+                throw new PlatformNotSupportedException("Local gateway hosting is disabled on macOS (remote-only mode).");
+            }
+
+            if (GatewayEndpointPolicy.IsCleartextBlocked(entry.Profile))
+            {
+                throw new InvalidOperationException(Locale.T(
+                    "已拦截非本机明文连接（ws:// / http://）。请改用 wss:// / https://，或在可信局域网 / VPN 环境中显式允许明文连接。",
+                    "Blocked insecure cleartext connection (ws:// / http://) to a non-loopback host. Use wss:// / https:// or explicitly allow cleartext for a trusted LAN/VPN."));
+            }
+
+            if (entry.Session is { State: AcpConnectionState.Connected } existing)
+            {
+                return existing;
+            }
+
+            if (entry.Session is not null)
+            {
+                AcpSessionClient stale = entry.Session;
+                entry.Session = null;
+                await stale.DisposeAsync().ConfigureAwait(false);
+            }
+
+            string? secret = null;
+            if (entry.Profile.Kind == GatewayProfileKind.RemoteWss &&
+                !string.IsNullOrWhiteSpace(entry.Profile.CredentialKey))
+            {
+                secret = await _credentialVault.LoadSecretAsync(entry.Profile.CredentialKey, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var options = new AcpSessionOptions
+            {
+                TransportFactory = () => _transportFactory(entry.Profile, secret),
+                AdminKey = optionOverrides?.AdminKey ?? secret,
+                ClientName = optionOverrides?.ClientName ?? Acp.Protocol.AcpProtocolConstants.DefaultClientName,
+                ClientVersion = optionOverrides?.ClientVersion ?? Acp.Protocol.AcpProtocolConstants.DefaultClientVersion,
+                HandshakeTimeout = optionOverrides?.HandshakeTimeout ?? TimeSpan.FromSeconds(10),
+                RpcTimeout = optionOverrides?.RpcTimeout ?? TimeSpan.FromSeconds(30),
+                KeepAliveIdleInterval = optionOverrides?.KeepAliveIdleInterval ?? TimeSpan.FromSeconds(15),
+                KeepAliveTimeout = optionOverrides?.KeepAliveTimeout ?? TimeSpan.FromSeconds(10),
+                AutoReconnect = optionOverrides?.AutoReconnect ?? true,
+                ReconnectDelays = optionOverrides?.ReconnectDelays ?? AcpSessionOptions.DefaultReconnectDelays,
+            };
+
+            var session = new AcpSessionClient(options);
+            session.StateChanged += state =>
+            {
+                if (!ReferenceEquals(entry.Session, session))
+                {
+                    return;
+                }
+
+                entry.ConnectionState = state;
+                GatewayStateChanged?.Invoke(entry);
+            };
+
+            entry.Session = session;
+            entry.LastError = null;
+
+            try
+            {
+                await session.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                if (ReferenceEquals(entry.Session, session))
+                {
+                    entry.ConnectionState = session.State;
+                    GatewayStateChanged?.Invoke(entry);
+                }
+
+                return session;
+            }
+            catch (Exception ex)
+            {
+                if (ReferenceEquals(entry.Session, session))
+                {
+                    entry.LastError = ex.Message;
+                    entry.ConnectionState = AcpConnectionState.Disconnected;
+                    entry.Session = null;
+                    GatewayStateChanged?.Invoke(entry);
+                }
+
+                await session.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            entry.LastError = ex.Message;
-            entry.ConnectionState = AcpConnectionState.Disconnected;
-            GatewayStateChanged?.Invoke(entry);
-            await session.DisposeAsync().ConfigureAwait(false);
-            entry.Session = null;
-            throw;
+            profileLock.Release();
         }
     }
 
     public async Task DisconnectAsync(string profileId)
     {
-        if (!_entries.TryGetValue(profileId, out GatewayWorkspaceEntry? entry))
+        SemaphoreSlim profileLock = GetProfileLock(profileId);
+        await profileLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return;
-        }
+            if (!_entries.TryGetValue(profileId, out GatewayWorkspaceEntry? entry))
+            {
+                return;
+            }
 
-        AcpSessionClient? session = entry.Session;
-        entry.Session = null;
-        if (session is not null)
+            AcpSessionClient? session = entry.Session;
+            entry.Session = null;
+            if (session is not null)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
+            entry.ConnectionState = AcpConnectionState.Disconnected;
+            GatewayStateChanged?.Invoke(entry);
+        }
+        finally
         {
-            await session.DisposeAsync().ConfigureAwait(false);
+            profileLock.Release();
         }
-
-        entry.ConnectionState = AcpConnectionState.Disconnected;
-        GatewayStateChanged?.Invoke(entry);
     }
 
     public async Task<bool> RemoveProfileAsync(string profileId)
     {
-        if (!_entries.TryRemove(profileId, out GatewayWorkspaceEntry? entry))
+        SemaphoreSlim profileLock = GetProfileLock(profileId);
+        await profileLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return false;
-        }
-
-        if (entry.Session is not null)
-        {
-            await entry.Session.DisposeAsync().ConfigureAwait(false);
-            entry.Session = null;
-        }
-
-        string? nextActive = null;
-        bool activeChanged = false;
-        lock (_orderLock)
-        {
-            _profileOrder.Remove(profileId);
-            if (string.Equals(_activeGatewayId, profileId, StringComparison.Ordinal))
+            if (!_entries.TryRemove(profileId, out GatewayWorkspaceEntry? entry))
             {
-                _activeGatewayId = _profileOrder.Count > 0 ? _profileOrder[0] : null;
-                nextActive = _activeGatewayId;
-                activeChanged = true;
+                return false;
             }
-        }
 
-        GatewayRemoved?.Invoke(profileId);
-        if (activeChanged)
+            AcpSessionClient? session = entry.Session;
+            entry.Session = null;
+            if (session is not null)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
+            string? nextActive = null;
+            bool activeChanged = false;
+            lock (_orderLock)
+            {
+                _profileOrder.Remove(profileId);
+                if (string.Equals(_activeGatewayId, profileId, StringComparison.Ordinal))
+                {
+                    _activeGatewayId = _profileOrder.Count > 0 ? _profileOrder[0] : null;
+                    nextActive = _activeGatewayId;
+                    activeChanged = true;
+                }
+            }
+
+            GatewayRemoved?.Invoke(profileId);
+            if (activeChanged)
+            {
+                ActiveGatewayChanged?.Invoke(nextActive);
+            }
+
+            return true;
+        }
+        finally
         {
-            ActiveGatewayChanged?.Invoke(nextActive);
+            profileLock.Release();
         }
-
-        return true;
     }
 
     public WorkspaceProfilesDocument ExportProfilesDocument()

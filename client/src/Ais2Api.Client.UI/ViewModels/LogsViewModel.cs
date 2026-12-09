@@ -131,9 +131,26 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
     private string _rawPartialLine = string.Empty;
     private int _rawDecodeGeneration;
 
+    private sealed class TailHandle(long generation, CancellationTokenSource cts)
+    {
+        public long Generation { get; } = generation;
+        public CancellationTokenSource Cts { get; } = cts;
+        public Task? LoopTask { get; set; }
+        private int _disposed;
+
+        public void DisposeCtsOnce()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                Cts.Dispose();
+            }
+        }
+    }
+
+    private readonly Lock _tailLock = new();
     private List<LogSourceDto> _sourceDtos = BuildDefaultSourceDtos();
-    private CancellationTokenSource? _tailCts;
-    private Task? _tailTask;
+    private TailHandle? _activeTail;
+    private long _tailGeneration;
 
     // The cursor after the last received chunk of the current source; null starts from the tail window.
     // Only used on the UI thread.
@@ -344,7 +361,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
         if (IsLocalSource)
         {
-            if (IsStreaming || _tailCts is not null)
+            if (IsStreaming || Volatile.Read(ref _activeTail) is not null)
             {
                 _ = StopTailAsync();
             }
@@ -468,20 +485,52 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
             return;
         }
 
-        var cts = new CancellationTokenSource();
-        _tailCts = cts;
+        TailHandle? superseded;
+        TailHandle handle;
+        lock (_tailLock)
+        {
+            superseded = _activeTail;
+            long tailGen = ++_tailGeneration;
+            handle = new TailHandle(tailGen, new CancellationTokenSource());
+            _activeTail = handle;
+        }
+
+        if (superseded is not null)
+        {
+            try
+            {
+                await superseded.Cts.CancelAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore cancel errors on superseded tail handle.
+            }
+        }
 
         // Start on the UI thread, after the chunks the stopped stream still queued there: they move
         // the cursor this stream resumes from.
         Context.Dispatcher.Post(() =>
         {
-            if (!ReferenceEquals(Volatile.Read(ref _tailCts), cts))
+            lock (_tailLock)
             {
-                return; // Stopped or replaced meanwhile.
+                if (!ReferenceEquals(_activeTail, handle) || handle.Cts.IsCancellationRequested)
+                {
+                    handle.DisposeCtsOnce();
+                    return; // Stopped or replaced meanwhile.
+                }
             }
 
             if (IsLocalSource)
             {
+                lock (_tailLock)
+                {
+                    if (ReferenceEquals(_activeTail, handle))
+                    {
+                        _activeTail = null;
+                    }
+                }
+
+                handle.DisposeCtsOnce();
                 LoadClientEvents();
                 return;
             }
@@ -496,27 +545,49 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
             }
 
             LogsTailRequest request = BuildTailRequest(sourceId, _resumeCursor);
-            _tailTask = Task.Run(() => RunTailLoopAsync(session, sourceId, request, generation, cts));
+            lock (_tailLock)
+            {
+                if (!ReferenceEquals(_activeTail, handle) || handle.Cts.IsCancellationRequested)
+                {
+                    IsStreaming = false;
+                    handle.DisposeCtsOnce();
+                    return;
+                }
+
+                handle.LoopTask = Task.Run(() => RunTailLoopAsync(session, sourceId, request, generation, handle));
+            }
         });
     }
 
     [RelayCommand]
     public async Task StopTailAsync()
     {
-        CancellationTokenSource? cts = Interlocked.Exchange(ref _tailCts, null);
-        if (cts is not null)
+        TailHandle? handle;
+        Task? task;
+        lock (_tailLock)
+        {
+            handle = _activeTail;
+            _activeTail = null;
+            task = handle?.LoopTask;
+        }
+
+        if (handle is not null)
         {
             try
             {
-                await cts.CancelAsync().ConfigureAwait(false);
+                await handle.Cts.CancelAsync().ConfigureAwait(false);
             }
             catch
             {
                 // Ignore cancel errors.
             }
+
+            lock (_tailLock)
+            {
+                task ??= handle.LoopTask;
+            }
         }
 
-        Task? task = Interlocked.Exchange(ref _tailTask, null);
         if (task is not null)
         {
             try
@@ -529,8 +600,15 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
             }
         }
 
-        cts?.Dispose();
-        Context.Dispatcher.Post(() => IsStreaming = false);
+        // Note: handle.Cts is disposed deterministically either by RunTailLoopAsync's finally block
+        // (if the loop started) or by the StartTailAsync UI callback bail-out (if stopped before launch).
+        Context.Dispatcher.Post(() =>
+        {
+            if (Volatile.Read(ref _activeTail) is null)
+            {
+                IsStreaming = false;
+            }
+        });
     }
 
     /// <summary>Clears the received lines. The cursor stays, so resuming only receives newer lines.</summary>
@@ -1034,9 +1112,9 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         string sourceId,
         LogsTailRequest initialRequest,
         int generation,
-        CancellationTokenSource cts)
+        TailHandle handle)
     {
-        CancellationToken ct = cts.Token;
+        CancellationToken ct = handle.Cts.Token;
         LogsTailRequest request = initialRequest;
         int recoveryCount = 0;
 
@@ -1104,10 +1182,20 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         }
         finally
         {
+            lock (_tailLock)
+            {
+                if (ReferenceEquals(_activeTail, handle))
+                {
+                    _activeTail = null;
+                }
+            }
+
+            handle.DisposeCtsOnce();
+
             // A newer stream may already be running; only this one's end pauses the page.
             Context.Dispatcher.Post(() =>
             {
-                if (Volatile.Read(ref _tailCts) is null || ReferenceEquals(Volatile.Read(ref _tailCts), cts))
+                if (Volatile.Read(ref _activeTail) is null)
                 {
                     IsStreaming = false;
                 }

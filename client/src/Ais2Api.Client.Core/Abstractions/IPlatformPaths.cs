@@ -4,6 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Text.Json;
+using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Workspace;
 
 namespace Ais2Api.Client.Core.Abstractions;
@@ -154,6 +157,43 @@ public static class PathResolutionRules
             ServiceLogRotatedFile = serviceLogRotatedFile,
             SupportsLocalGatewayHost = true,
         };
+    }
+
+    /// <summary>
+    /// Resolves the effective gateway <c>data_dir</c> by reading <c>data_dir</c> from an existing
+    /// <paramref name="configFile"/> (matching <c>src/config.cpp</c> relative-path resolution against
+    /// the config file's parent directory) and falling back to <paramref name="fallbackDataDir"/>
+    /// when the file is absent, unreadable, invalid JSON, or omits <c>data_dir</c>.
+    /// </summary>
+    public static string ResolveEffectiveDataDir(string configFile, string fallbackDataDir)
+    {
+        if (string.IsNullOrWhiteSpace(configFile) || !File.Exists(configFile))
+        {
+            return fallbackDataDir;
+        }
+
+        try
+        {
+            byte[] raw = File.ReadAllBytes(configFile);
+            GatewayConfigDto? config = JsonSerializer.Deserialize(raw, AcpJsonContext.Default.GatewayConfigDto);
+            string? configured = config?.DataDir?.Trim();
+            if (string.IsNullOrEmpty(configured))
+            {
+                return fallbackDataDir;
+            }
+
+            if (Path.IsPathRooted(configured))
+            {
+                return Path.GetFullPath(configured);
+            }
+
+            string configDir = Path.GetDirectoryName(Path.GetFullPath(configFile)) ?? Directory.GetCurrentDirectory();
+            return Path.GetFullPath(Path.Combine(configDir, configured));
+        }
+        catch
+        {
+            return fallbackDataDir;
+        }
     }
 
     /// <summary>

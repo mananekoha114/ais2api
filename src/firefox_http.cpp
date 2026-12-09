@@ -6,7 +6,10 @@
 
 #include "../browser/firefox_http.hpp"
 #include "ais2api/download.hpp"
+#include "ais2api/media.hpp"
+#include <boost/asio/ip/address.hpp>
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <condition_variable>
 #include <cstdlib>
@@ -16,6 +19,11 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 namespace ais2api::browser_detail {
 namespace {
@@ -112,11 +120,57 @@ bool detail_has_proxy_auth(std::string_view detail) {
            low.find("authentication required") != std::string::npos;
 }
 
+bool validate_public_url(std::string_view url) {
+    const auto address = split_address(url);
+    if (!address || address->scheme != "https") return false;
+    std::string_view host = address->host;
+    if (host.empty()) return false;
+    if (host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+        if (host.find('%') != std::string_view::npos) return false;
+        boost::system::error_code ec;
+        const auto ip = boost::asio::ip::make_address(std::string(host), ec);
+        return !ec && media_detail::public_address(ip);
+    }
+    if (host.back() == '.') host.remove_suffix(1);
+    if (host.empty()) return false;
+    if (host == "localhost" || host.ends_with(".localhost")) return false;
+    boost::system::error_code ec;
+    const auto ip = boost::asio::ip::make_address(std::string(host), ec);
+    if (!ec) return media_detail::public_address(ip);
+    const auto last_dot = host.rfind('.');
+    const auto tld = last_dot == std::string_view::npos ? host : host.substr(last_dot + 1);
+    bool all_numeric_tld = !tld.empty();
+    if (tld.starts_with("0x")) {
+        all_numeric_tld =
+            tld.size() > 2 && std::all_of(tld.begin() + 2, tld.end(),
+                                          [](unsigned char c) { return std::isxdigit(c) != 0; });
+    } else {
+        all_numeric_tld =
+            std::all_of(tld.begin(), tld.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    }
+    return !all_numeric_tld;
+}
+
+curl_socket_t public_socket(void *, curlsocktype, struct curl_sockaddr *address) {
+    bool allowed = false;
+    if (address->family == AF_INET) {
+        auto *p = reinterpret_cast<sockaddr_in *>(&address->addr);
+        allowed = media_detail::public_address(boost::asio::ip::address_v4(ntohl(p->sin_addr.s_addr)));
+    } else if (address->family == AF_INET6) {
+        auto *p = reinterpret_cast<sockaddr_in6 *>(&address->addr);
+        boost::asio::ip::address_v6::bytes_type b{};
+        std::copy_n(reinterpret_cast<const unsigned char *>(&p->sin6_addr), 16, b.begin());
+        allowed = media_detail::public_address(boost::asio::ip::address_v6(b));
+    }
+    if (!allowed) return CURL_SOCKET_BAD;
+    return ::socket(address->family, address->socktype, address->protocol);
+}
+
 Error transport_error(CURLcode code, std::string_view detail, bool proxied, bool before_upstream,
                       long connect_code = 0) {
-    std::string message = curl_easy_strerror(code);
-    if (!detail.empty()) message += ": " + std::string(detail);
     const CURLcode raw_code = code;
+    const std::string summary = curl_easy_strerror(raw_code);
     // With a proxy, failures before a tunnel response or upstream status/TLS handshake belong to the proxy.
     if (proxied && (code == CURLE_COULDNT_CONNECT || (before_upstream && pre_tunnel_error(code)))) code = CURLE_PROXY;
     auto make_err = [&](int status, std::string err_code, std::string msg,
@@ -129,23 +183,24 @@ Error transport_error(CURLcode code, std::string_view detail, bool proxied, bool
     switch (code) {
     case CURLE_COULDNT_RESOLVE_PROXY:
         return make_err(502, "proxy_failed",
-                        "Could not reach Google through the configured proxy (" + message + ")",
+                        "Could not reach Google through the configured proxy (" + summary + ")",
                         "proxy_connect", "proxy_dns_resolve");
     case CURLE_PROXY: {
         const bool auth = connect_code == 407 || detail_has_proxy_auth(detail);
+        const std::string reason = auth ? "proxy authentication required" : summary;
         return make_err(502, "proxy_failed",
-                        "Could not reach Google through the configured proxy (" + message + ")",
+                        "Could not reach Google through the configured proxy (" + reason + ")",
                         "proxy_connect", auth ? "proxy_auth" : "proxy_connect");
     }
     case CURLE_OPERATION_TIMEDOUT:
-        return make_err(504, "upstream_timeout", "Google did not answer in time (" + message + ")",
+        return make_err(504, "upstream_timeout", "Google did not answer in time (" + summary + ")",
                         before_upstream ? (proxied ? "proxy_connect" : "connect") : "stream_read",
                         before_upstream ? (proxied ? "proxy_timeout" : "connect_timeout") : "read_timeout");
     case CURLE_COULDNT_RESOLVE_HOST:
-        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+        return make_err(502, "network_failed", "Could not reach Google (" + summary + ")",
                         "connect", "dns_resolve");
     case CURLE_COULDNT_CONNECT:
-        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+        return make_err(502, "network_failed", "Could not reach Google (" + summary + ")",
                         "connect", "connect_refused");
     case CURLE_SSL_CONNECT_ERROR:
     case CURLE_PEER_FAILED_VERIFICATION:
@@ -153,20 +208,20 @@ Error transport_error(CURLcode code, std::string_view detail, bool proxied, bool
     case CURLE_SSL_CIPHER:
     case CURLE_SSL_CACERT_BADFILE:
     case CURLE_SSL_SHUTDOWN_FAILED:
-        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+        return make_err(502, "network_failed", "Could not reach Google (" + summary + ")",
                         "tls_handshake", "tls_handshake");
     case CURLE_RECV_ERROR:
     case CURLE_SEND_ERROR:
     case CURLE_GOT_NOTHING:
     case CURLE_PARTIAL_FILE:
-        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+        return make_err(502, "network_failed", "Could not reach Google (" + summary + ")",
                         before_upstream ? "connect" : "stream_read", "connection_reset");
     case CURLE_HTTP2:
     case CURLE_HTTP2_STREAM:
-        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+        return make_err(502, "network_failed", "Could not reach Google (" + summary + ")",
                         "stream_read", "http2_error");
     default:
-        return make_err(502, "network_failed", "Could not reach Google (" + message + ")",
+        return make_err(502, "network_failed", "Could not reach Google (" + summary + ")",
                         before_upstream ? "connect" : "stream_read",
                         raw_code == CURLE_WRITE_ERROR ? "write_error" : "transport_error");
     }
@@ -580,6 +635,8 @@ std::shared_ptr<Transfer> HttpSession::Impl::prepare(HttpRequest request, std::c
     auto transfer = std::make_shared<Transfer>();
     transfer->request = std::move(request);
     const auto &given = transfer->request;
+    if (given.public_only && !validate_public_url(given.url))
+        throw Error(502, "network_failed", "Refused non-public destination URL");
     transfer->easy = curl_easy_init();
     if (!transfer->easy) throw Error(500, "network_init", "Cannot allocate an HTTP request");
     const auto easy = transfer->easy;
@@ -625,7 +682,11 @@ std::shared_ptr<Transfer> HttpSession::Impl::prepare(HttpRequest request, std::c
     add("Expect:");
 
     curl_easy_setopt(easy, CURLOPT_URL, given.url.c_str());
-    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, options.protocols.c_str());
+    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR,
+                     given.public_only ? "https" : options.protocols.c_str());
+    if (given.public_only && !transfer->proxied) {
+        curl_easy_setopt(easy, CURLOPT_OPENSOCKETFUNCTION, &public_socket);
+    }
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, transfer->header_list);
     curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
 #ifdef AIS2API_CURL_IMPERSONATE

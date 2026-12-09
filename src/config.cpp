@@ -508,6 +508,17 @@ static Config parse_config(Config c, json::object o) {
   return c;
 }
 
+static bool has_redacted_proxy_credentials(std::string_view proxy) {
+  while (!proxy.empty() && std::isspace(static_cast<unsigned char>(proxy.front()))) proxy.remove_prefix(1);
+  while (!proxy.empty() && std::isspace(static_cast<unsigned char>(proxy.back()))) proxy.remove_suffix(1);
+  auto begin = proxy.find("://");
+  begin = begin == std::string_view::npos ? 0 : begin + 3;
+  auto end = proxy.find_first_of("/?#", begin);
+  auto authority = proxy.substr(begin, end == std::string_view::npos ? std::string_view::npos : end - begin);
+  auto at = authority.rfind('@');
+  return at != std::string_view::npos && authority.substr(0, at) == "***";
+}
+
 Config Config::patched(const json::object& patch) const {
   auto o = to_json();
   for (const auto& entry : patch) {
@@ -519,6 +530,9 @@ Config Config::patched(const json::object& patch) const {
   for (auto key : {"api_key", "admin_key", "cookie_import_key"})
     if (auto value = patch.if_contains(key); value && value->is_string() && value->as_string() == "***")
       throw Error(400, "invalid_config", "Redacted secrets cannot be saved");
+  if (auto value = patch.if_contains("proxy"); value && value->is_string() &&
+      has_redacted_proxy_credentials(std::string_view(value->as_string().data(), value->as_string().size())))
+    throw Error(400, "invalid_config", "Redacted proxy credentials cannot be saved");
   if (auto value = patch.if_contains("admin_key"); value && value->is_string() && !value->as_string().empty()) {
     const std::string_view next(value->as_string().data(), value->as_string().size());
     validate_admin_password(next, {});
@@ -577,6 +591,8 @@ static bool valid_admin_origin(std::string_view origin) {
 void Config::validate() const {
   if (admin_key == "***" || api_key == "***" || cookie_import_key == "***")
     throw Error(400, "invalid_config", "Redacted secrets cannot be saved");
+  if (has_redacted_proxy_credentials(proxy))
+    throw Error(400, "invalid_config", "Redacted proxy credentials cannot be saved");
   if (admin_key.size() > 4096 || std::any_of(admin_key.begin(), admin_key.end(), [](unsigned char ch) { return ch < 33 || ch > 126; }))
     throw Error(400, "invalid_config", "admin_key must be empty or visible ASCII without whitespace");
   for (const auto& origin : admin_origins)

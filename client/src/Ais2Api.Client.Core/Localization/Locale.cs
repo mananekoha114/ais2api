@@ -120,7 +120,21 @@ public static class Locale
         $"{count.ToString("#,0", CultureInfo.InvariantCulture)} {(count == 1 ? singular : plural ?? singular + "s")}";
 
     private static CultureInfo CultureFor(ClientLanguage language) =>
-        CultureInfo.GetCultureInfo(language == ClientLanguage.En ? "en-US" : "zh-CN");
+        CultureFor(language, CultureInfo.GetCultureInfo);
+
+    internal static CultureInfo CultureFor(ClientLanguage language, Func<string, CultureInfo> lookup)
+    {
+        ArgumentNullException.ThrowIfNull(lookup);
+        string name = language == ClientLanguage.En ? "en-US" : "zh-CN";
+        try
+        {
+            return lookup(name);
+        }
+        catch (CultureNotFoundException)
+        {
+            return CultureInfo.InvariantCulture;
+        }
+    }
 
     private sealed class OverrideScope(ClientLanguage? previous) : IDisposable
     {

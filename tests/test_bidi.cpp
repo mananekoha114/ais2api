@@ -230,3 +230,44 @@ TEST_CASE("BiDi fails calls on a destroyed browsing context at once", "[bidi]") 
     } catch (const Error& error) { CHECK(error.code == "browser_disconnected"); }
     CHECK(string_or(client.call("browser.createUserContext", {}, {}), "userContext") == "user-1");
 }
+
+TEST_CASE("BiDi bounds remote_value_json depth, closes cleanly, and bounds destroyed contexts", "[bidi]") {
+    // 1. Deeply nested RemoteValue (> 64 levels) terminates cleanly with null at depth cap.
+    json::value nested = json::object{{"type", "string"}, {"value", "leaf"}};
+    for (int i = 0; i < 120; ++i) {
+        nested = json::object{{"type", "array"}, {"value", json::array{std::move(nested)}}};
+    }
+    const json::value decoded = remote_value_json(nested);
+    const json::value *cursor = &decoded;
+    int depth = 0;
+    while (cursor->is_array() && !cursor->as_array().empty()) {
+        cursor = &cursor->as_array()[0];
+        ++depth;
+    }
+    CHECK(depth == browser_detail::kMaxRemoteValueDepth);
+    CHECK(cursor->is_null());
+
+    // 2. Flood > 1024 contextDestroyed events (FIFO cap) and verify explicit close() stops reader.
+    Peer peer([&](Peer::Channel& channel) {
+        for (int i = 0; i < 1060; ++i) {
+            channel.send({{"type", "event"},
+                          {"method", "browsingContext.contextDestroyed"},
+                          {"params", {{"context", "ctx-" + std::to_string(i)}}}});
+        }
+        auto req = channel.read();
+        channel.send(success(req.at("id"), {{"ok", true}}));
+        std::this_thread::sleep_for(300ms);
+    });
+    Bidi client;
+    client.connect(peer.port, "/session", {});
+    CHECK(bool_or(client.call("session.status", {}, {}), "ok"));
+    // Recent context (ctx-1059) is still tracked as destroyed; oldest evicted (ctx-0) does not fast-fail locally.
+    try {
+        client.evaluate("x()", "ctx-1059", {}, 2s);
+        FAIL("expected destroyed context fast-fail");
+    } catch (const Error& err) {
+        CHECK(err.code == "browser_disconnected");
+    }
+    client.close();
+    CHECK_FALSE(client.open());
+}

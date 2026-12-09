@@ -647,3 +647,50 @@ TEST_CASE("HttpSession::start polls headers without a fixed timeout and integrat
         CHECK_FALSE(run_http("/slow-body", tight, true).empty());
     }
 }
+
+TEST_CASE("firefox_http 502 error messages redact raw proxy address details and public_only blocks private targets",
+          "[firefox-http][security]") {
+    unsigned short closed_port = 0;
+    {
+        asio::io_context io;
+        tcp::acceptor acceptor(io, {asio::ip::address_v4::loopback(), 0});
+        closed_port = acceptor.local_endpoint().port();
+    }
+    const std::string port_str = std::to_string(closed_port);
+
+    auto proxied_options = options();
+    proxied_options.proxy = "http://127.0.0.1:" + port_str;
+    HttpSession proxied(std::move(proxied_options));
+    HttpRequest req;
+    req.url = "https://example.invalid/";
+    try {
+        (void)proxied.send(req, {}, 5s);
+        FAIL("Expected proxy_failed error");
+    } catch (const Error &error) {
+        CHECK(error.status == 502);
+        CHECK(error.code == "proxy_failed");
+        CHECK(error.phase == "proxy_connect");
+        CHECK(error.network_detail == "proxy_connect");
+        const std::string msg(error.what());
+        CHECK(msg.find(port_str) == std::string::npos);
+        CHECK(msg.find("127.0.0.1") == std::string::npos);
+    }
+
+    // public_only blocks non-HTTPS and non-public/loopback/private URLs in both direct & proxied sessions.
+    HttpSession direct(options());
+    for (const auto *blocked_url : {"http://example.com/a.png",
+                                    "https://127.0.0.1/a.png",
+                                    "https://10.0.0.1/a.png",
+                                    "https://169.254.169.254/latest/meta-data/",
+                                    "https://[::1]/a.png",
+                                    "https://localhost/a.png",
+                                    "https://sub.localhost/a.png",
+                                    "https://2130706433/a.png",
+                                    "https://0x7f000001/a.png"}) {
+        HttpRequest pub;
+        pub.url = blocked_url;
+        pub.public_only = true;
+        CHECK(error_of([&] { (void)direct.send(pub, {}, 2s); }) == "502 network_failed");
+        CHECK(error_of([&] { (void)proxied.send(pub, {}, 2s); }) == "502 network_failed");
+    }
+}

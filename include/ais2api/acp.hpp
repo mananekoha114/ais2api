@@ -38,7 +38,12 @@ inline constexpr std::size_t kMaxVaultChunkBytes = 262144u;
 inline constexpr std::size_t kMaxPingPayloadBytes = 64u;
 inline constexpr std::size_t kMaxSessionsPerTransport = 8u;
 inline constexpr std::size_t kSessionEventQueueLimit = 256u;
+inline constexpr std::size_t kSessionControlQueueLimit = 512u;
+inline constexpr std::size_t kSessionMaxQueuedBytes = 32u * 1024u * 1024u;
+inline constexpr std::size_t kPreAuthMaxFrameBytes = 16u * 1024u;
+inline constexpr std::size_t kMaxUsedAuthNonces = 4096u;
 inline constexpr std::int64_t kAuthWindowSeconds = 60;
+inline constexpr std::int64_t kDefaultPreAuthTimeoutMs = 10000;
 
 enum class FrameType : std::uint8_t {
     hello = 0x01,
@@ -125,10 +130,14 @@ class AcpServer {
     // Adopts an upgraded HTTP connection for remote /api/acp/v1 WebSocket framing.
     void accept_websocket(boost::beast::tcp_stream stream,
                           boost::beast::http::request<boost::beast::http::string_body> request,
-                          std::string peer_address);
+                          std::string peer_address, bool direct_local = false);
+
+    // Overrides the pre-auth WebSocket handshake deadline (defaults to 10s).
+    void set_auth_timeout_ms(std::int64_t timeout_ms);
 
     std::size_t active_ipc_sessions() const;
     std::size_t active_ws_sessions() const;
+    std::size_t used_auth_nonce_count() const;
 
   private:
     struct Impl;

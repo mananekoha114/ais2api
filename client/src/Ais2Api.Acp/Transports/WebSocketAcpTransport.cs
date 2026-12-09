@@ -183,9 +183,12 @@ public sealed class WebSocketAcpTransport : IAcpTransport
 
         byte[] encoded = AcpFrameCodec.Encode(frame);
 
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool lockAcquired = false;
         try
         {
+            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lockAcquired = true;
+
             if (!_connected || _socket is null || _socket.State != WebSocketState.Open)
             {
                 throw new AcpDisconnectedException("ACP WebSocket transport is not connected.");
@@ -210,7 +213,17 @@ public sealed class WebSocketAcpTransport : IAcpTransport
         }
         finally
         {
-            _writeLock.Release();
+            if (lockAcquired)
+            {
+                try
+                {
+                    _writeLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Transport disposed concurrently while exiting send.
+                }
+            }
         }
     }
 
@@ -231,29 +244,6 @@ public sealed class WebSocketAcpTransport : IAcpTransport
             }
         }
 
-        ClientWebSocket? ws = Interlocked.Exchange(ref _socket, null);
-        if (ws is not null)
-        {
-            try
-            {
-                if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                {
-                    using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    closeCts.CancelAfter(TimeSpan.FromSeconds(2));
-                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client closing", closeCts.Token)
-                        .ConfigureAwait(false);
-                }
-            }
-            catch
-            {
-                ws.Abort();
-            }
-            finally
-            {
-                ws.Dispose();
-            }
-        }
-
         Task? pumpTask = Interlocked.Exchange(ref _receivePumpTask, null);
         if (pumpTask is not null)
         {
@@ -264,6 +254,57 @@ public sealed class WebSocketAcpTransport : IAcpTransport
             catch
             {
                 // Ignore pump shutdown exceptions.
+            }
+        }
+
+        ClientWebSocket? ws = Interlocked.Exchange(ref _socket, null);
+        if (ws is not null)
+        {
+            bool writeLockAcquired = false;
+            try
+            {
+                using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                closeCts.CancelAfter(TimeSpan.FromSeconds(2));
+
+                try
+                {
+                    await _writeLock.WaitAsync(closeCts.Token).ConfigureAwait(false);
+                    writeLockAcquired = true;
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Lock already disposed during teardown; abort socket directly below.
+                }
+
+                if (writeLockAcquired && ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Client closing", closeCts.Token)
+                        .ConfigureAwait(false);
+                }
+                else if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived or WebSocketState.CloseSent)
+                {
+                    ws.Abort();
+                }
+            }
+            catch
+            {
+                ws.Abort();
+            }
+            finally
+            {
+                if (writeLockAcquired)
+                {
+                    try
+                    {
+                        _writeLock.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Ignore if disposed concurrently.
+                    }
+                }
+
+                ws.Dispose();
             }
         }
 

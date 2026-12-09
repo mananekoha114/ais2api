@@ -6,5 +6,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
+    <InternalsVisibleTo Include="Ais2Api.Client.Core.Tests" />
   </ItemGroup>
 </Project>

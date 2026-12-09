@@ -6,12 +6,14 @@
 
 #include "ais2api/vault.hpp"
 #include "ais2api/backend_router.hpp"
+#include "ais2api/region.hpp"
+#include "ais2api/tier_quota.hpp"
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
-#include <sqlite3.h>
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 namespace ais2api::vault {
@@ -46,6 +48,18 @@ struct KeyGuard {
     ~KeyGuard() { OPENSSL_cleanse(bytes.data(), bytes.size()); }
 };
 
+struct SecretStringGuard {
+    std::string *secret;
+    explicit SecretStringGuard(std::string &s) : secret(&s) {}
+    SecretStringGuard(const SecretStringGuard &) = delete;
+    SecretStringGuard &operator=(const SecretStringGuard &) = delete;
+    void release() noexcept { secret = nullptr; }
+    ~SecretStringGuard() {
+        if (secret && !secret->empty())
+            OPENSSL_cleanse(secret->data(), secret->size());
+    }
+};
+
 void derive_key(std::string_view passphrase, const std::uint8_t *salt, std::uint32_t iterations,
                 KeyGuard &out) {
     if (PKCS5_PBKDF2_HMAC(passphrase.data(), static_cast<int>(passphrase.size()), salt,
@@ -54,27 +68,14 @@ void derive_key(std::string_view passphrase, const std::uint8_t *salt, std::uint
         throw Error(500, "vault_kdf_failed", "Failed to derive vault encryption key");
 }
 
-void restore_fingerprint_seed(const fs::path &data_dir, std::string_view account_id,
-                              unsigned seed) {
-    const auto db_path = data_dir / "state.sqlite3";
-    sqlite3 *raw_db = nullptr;
-    if (sqlite3_open_v2(path_utf8(db_path).c_str(), &raw_db, SQLITE_OPEN_READWRITE, nullptr) !=
-        SQLITE_OK) {
-        if (raw_db) sqlite3_close(raw_db);
-        throw Error(500, "vault_store_error", "Cannot open state database to restore fingerprint seed");
+std::optional<std::int64_t> safe_integer(const json::value &value) {
+    if (value.is_int64()) return value.as_int64();
+    if (value.is_uint64()) {
+        return static_cast<std::int64_t>(std::min<std::uint64_t>(
+            value.as_uint64(),
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())));
     }
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw_db, sqlite3_close);
-    sqlite3_busy_timeout(db.get(), 5000);
-    sqlite3_stmt *raw_stmt = nullptr;
-    const char *sql = "UPDATE fingerprints SET seed=?, firefox='' WHERE account=?";
-    if (sqlite3_prepare_v2(db.get(), sql, -1, &raw_stmt, nullptr) != SQLITE_OK)
-        throw Error(500, "vault_store_error", "Cannot prepare fingerprint seed update");
-    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(raw_stmt, sqlite3_finalize);
-    sqlite3_bind_int64(stmt.get(), 1, static_cast<sqlite3_int64>(seed));
-    sqlite3_bind_text(stmt.get(), 2, account_id.data(), static_cast<int>(account_id.size()),
-                      SQLITE_TRANSIENT);
-    if (sqlite3_step(stmt.get()) != SQLITE_DONE)
-        throw Error(500, "vault_store_error", "Failed to restore fingerprint seed");
+    return std::nullopt;
 }
 
 } // namespace
@@ -261,6 +262,7 @@ std::string open_bytes(std::string_view vault_bytes, std::string_view passphrase
         throw Error(500, "vault_crypto_failed", "Cannot authenticate vault header");
 
     std::string plaintext(ciphertext_len, '\0');
+    SecretStringGuard plaintext_guard(plaintext);
     int plain_len = 0;
     if (ciphertext_len > 0) {
         if (EVP_DecryptUpdate(ctx.get(), reinterpret_cast<std::uint8_t *>(plaintext.data()),
@@ -281,6 +283,7 @@ std::string open_bytes(std::string_view vault_bytes, std::string_view passphrase
         throw Error(400, "vault_decrypt_failed", "Invalid vault passphrase or corrupted vault data");
 
     plaintext.resize(static_cast<std::size_t>(plain_len + final_len));
+    plaintext_guard.release();
     return plaintext;
 }
 
@@ -342,7 +345,8 @@ ExportResult export_store(Store &store, const Config &config, std::string_view p
         {"accounts", std::move(exported_accounts)},
         {"model_catalog", std::move(catalog_value)}};
 
-    const std::string plaintext = json::serialize(payload);
+    std::string plaintext = json::serialize(payload);
+    SecretStringGuard plaintext_guard(plaintext);
     std::string encrypted = seal_bytes(plaintext, passphrase, options.iterations);
     std::string digest = sha256(encrypted);
     return ExportResult{std::move(encrypted), selected.size(), std::move(digest)};
@@ -350,7 +354,8 @@ ExportResult export_store(Store &store, const Config &config, std::string_view p
 
 json::object import_store(Store &store, const Config &config, std::string_view vault_bytes,
                           std::string_view passphrase) {
-    const std::string plaintext = open_bytes(vault_bytes, passphrase);
+    std::string plaintext = open_bytes(vault_bytes, passphrase);
+    SecretStringGuard plaintext_guard(plaintext);
     boost::system::error_code ec;
     auto parsed = json::parse(plaintext, ec);
     if (ec || !parsed.is_object())
@@ -358,107 +363,137 @@ json::object import_store(Store &store, const Config &config, std::string_view v
 
     const auto &root = parsed.as_object();
     const auto *ver = root.if_contains("version");
-    if (!ver || !(ver->is_int64() || ver->is_uint64()) || ver->to_number<std::int64_t>() != 1)
+    const auto ver_num = ver ? safe_integer(*ver) : std::nullopt;
+    if (!ver_num || *ver_num != 1)
         throw Error(400, "invalid_vault_payload", "Unsupported vault payload version");
 
     const auto *accounts_val = root.if_contains("accounts");
     if (!accounts_val || !accounts_val->is_array())
         throw Error(400, "invalid_vault_payload", "Vault payload must contain an accounts array");
 
-    json::array imported_summaries;
+    std::vector<VaultAccountRecord> records;
+    records.reserve(accounts_val->as_array().size());
     for (const auto &item : accounts_val->as_array()) {
         if (!item.is_object())
             throw Error(400, "invalid_vault_payload", "Vault account entry must be an object");
         const auto &obj = item.as_object();
-        Account account;
-        account.id = string_or(obj, "id");
-        if (account.id.empty())
+        VaultAccountRecord rec;
+        rec.account.id = string_or(obj, "id");
+        if (rec.account.id.empty())
             throw Error(400, "invalid_vault_payload", "Vault account entry missing id");
-        account.name = string_or(obj, "name");
-        account.email = string_or(obj, "email");
-        account.auth_user = string_or(obj, "auth_user", "0");
-        account.disabled = bool_or(obj, "disabled", false);
+        rec.account.name = string_or(obj, "name");
+        rec.account.email = string_or(obj, "email");
+        rec.account.auth_user = string_or(obj, "auth_user", "0");
+        rec.account.disabled = bool_or(obj, "disabled", false);
+
         const auto *storage = obj.if_contains("storage_state");
         if (!storage || !storage->is_object())
             throw Error(400, "invalid_vault_payload", "Vault account entry missing storage_state");
-        account.storage_state = storage->as_object();
+        rec.account.storage_state = Store::normalize_storage_state(*storage);
 
-        store.put_account(account);
-
-        const auto current_fp = store.fingerprint(account.id);
-        if (const auto *fp_val = obj.if_contains("fingerprint"); fp_val && fp_val->is_object()) {
+        if (const auto *fp_val = obj.if_contains("fingerprint"); fp_val && !fp_val->is_null()) {
+            if (!fp_val->is_object())
+                throw Error(400, "invalid_vault_payload", "Vault fingerprint must be an object");
             const auto &fp = fp_val->as_object();
-            if (const auto *seed_val = fp.if_contains("seed");
-                seed_val && (seed_val->is_int64() || seed_val->is_uint64())) {
-                const auto seed_num = seed_val->to_number<std::int64_t>();
-                if (seed_num >= 10000 && seed_num <= 99999 &&
-                    static_cast<unsigned>(seed_num) != current_fp.seed) {
-                    restore_fingerprint_seed(config.data_dir, account.id,
-                                             static_cast<unsigned>(seed_num));
+            if (const auto *seed_val = fp.if_contains("seed"); seed_val && !seed_val->is_null()) {
+                const auto seed_num = safe_integer(*seed_val);
+                if (!seed_num || *seed_num < 10000 || *seed_num > 99999)
+                    throw Error(400, "invalid_vault_payload",
+                                "Vault fingerprint seed must be in 10000..99999");
+                rec.seed = static_cast<unsigned>(*seed_num);
+            }
+            if (const auto *v = fp.if_contains("timezone"); v && !v->is_null()) {
+                if (!v->is_string())
+                    throw Error(400, "invalid_vault_payload", "Vault timezone must be a string");
+                std::string tz(v->as_string());
+                if (!tz.empty() && !valid_timezone(tz))
+                    throw Error(400, "invalid_timezone",
+                                "Timezone must be an IANA name such as Asia/Shanghai");
+                rec.timezone = std::move(tz);
+            }
+            if (const auto *v = fp.if_contains("locale"); v && !v->is_null()) {
+                if (!v->is_string())
+                    throw Error(400, "invalid_vault_payload", "Vault locale must be a string");
+                std::string loc(v->as_string());
+                if (!loc.empty() && !valid_locale(loc))
+                    throw Error(400, "invalid_locale",
+                                "Locale must be a language tag such as zh-CN");
+                rec.locale = std::move(loc);
+            }
+            if (const auto *v = fp.if_contains("backend"); v && !v->is_null()) {
+                if (!v->is_string())
+                    throw Error(400, "invalid_vault_payload", "Vault backend must be a string");
+                std::string backend_str(v->as_string());
+                if (!backend_str.empty()) {
+                    if (!valid_account_backend(backend_str))
+                        throw Error(400, "invalid_vault_payload", "Invalid vault account backend");
+                    if (backend_str == "spidermonkey" && !spidermonkey_available())
+                        backend_str = "auto";
+                    rec.backend = std::move(backend_str);
                 }
             }
-            std::optional<std::string> tz, loc;
-            if (const auto *v = fp.if_contains("timezone"); v && v->is_string())
-                tz = std::string(v->as_string());
-            if (const auto *v = fp.if_contains("locale"); v && v->is_string())
-                loc = std::string(v->as_string());
-            if (tz || loc) store.set_fingerprint_region(account.id, tz, loc);
-            if (const auto *v = fp.if_contains("backend");
-                v && v->is_string() && valid_account_backend(v->as_string())) {
-                const auto backend_str = std::string(v->as_string());
-                if (backend_str != "spidermonkey" || spidermonkey_available())
-                    store.set_backend(account.id, backend_str);
-                else
-                    store.set_backend(account.id, "auto");
+        }
+
+        if (const auto *tier_val = obj.if_contains("benefit_tier");
+            tier_val && !tier_val->is_null()) {
+            if (!tier_val->is_string())
+                throw Error(400, "invalid_vault_payload", "Vault benefit_tier must be a string");
+            std::string tier(tier_val->as_string());
+            if (!tier.empty()) {
+                if (!known_tier(tier))
+                    throw Error(400, "invalid_vault_payload", "Invalid vault benefit_tier");
+                rec.benefit_tier = std::move(tier);
             }
         }
 
-        if (const auto tier = string_or(obj, "benefit_tier"); !tier.empty())
-            store.set_benefit_tier(account.id, tier);
-
-        if (const auto *ff = obj.if_contains("firefox_identity"); ff && ff->is_object()) {
+        if (const auto *ff = obj.if_contains("firefox_identity"); ff && !ff->is_null()) {
+            if (!ff->is_object())
+                throw Error(400, "invalid_vault_payload",
+                            "Vault firefox_identity must be an object");
             const auto &identity = ff->as_object();
-            if (const auto *id_seed = identity.if_contains("seed");
-                id_seed && (id_seed->is_int64() || id_seed->is_uint64())) {
-                store.save_firefox_identity(account.id, identity);
-            }
+            const auto *id_seed = identity.if_contains("seed");
+            const auto seed_num = id_seed ? safe_integer(*id_seed) : std::nullopt;
+            if (!seed_num || *seed_num < 10000 || *seed_num > 99999)
+                throw Error(400, "invalid_vault_payload",
+                            "Vault firefox_identity seed must be in 10000..99999");
+            rec.firefox_identity = identity;
         }
 
-        const auto final_fp = store.fingerprint(account.id);
-        const std::string final_backend =
-            final_fp.backend.empty() ? std::string(adopted_backend(config.browser_backend))
-                                     : final_fp.backend;
-        imported_summaries.push_back(json::object{
-            {"id", account.id},
-            {"name", account.name},
-            {"email", account.email},
-            {"auth_user", account.auth_user},
-            {"disabled", account.disabled},
-            {"benefit_tier", store.benefit_tier(account.id)},
-            {"backend", final_backend},
-            {"effective_backend", effective_backend(final_backend, config.browser_backend)}});
+        records.push_back(std::move(rec));
     }
 
-    adopt_backends(store, config);
-
-    if (const auto *cat_val = root.if_contains("model_catalog"); cat_val && cat_val->is_object()) {
+    std::string cat_account;
+    json::array normalized_models;
+    if (const auto *cat_val = root.if_contains("model_catalog"); cat_val && !cat_val->is_null()) {
+        if (!cat_val->is_object())
+            throw Error(400, "invalid_vault_payload", "Vault model_catalog must be an object");
         const auto &cat = cat_val->as_object();
-        const auto *models_val = cat.if_contains("models");
-        if (models_val && models_val->is_array() && !models_val->as_array().empty()) {
-            std::string cat_account = string_or(cat, "account_id");
-            if (cat_account.empty() && !imported_summaries.empty())
-                cat_account = string_or(imported_summaries.front().as_object(), "id");
-            if (!cat_account.empty()) {
-                json::array normalized_models = models_val->as_array();
+        if (const auto *models_val = cat.if_contains("models"); models_val && !models_val->is_null()) {
+            if (!models_val->is_array())
+                throw Error(400, "invalid_vault_payload",
+                            "Vault model_catalog.models must be an array");
+            if (!models_val->as_array().empty()) {
+                cat_account = string_or(cat, "account_id");
+                normalized_models = models_val->as_array();
                 for (auto &entry : normalized_models) {
                     if (entry.is_object()) {
                         auto &m = entry.as_object();
-                        if (auto *s = m.if_contains("source"); s && s->is_string() && s->as_string() == "saved")
+                        if (auto *s = m.if_contains("source");
+                            s && s->is_string() && s->as_string() == "saved")
                             m.erase("source");
                     }
                 }
-                store.save_models(cat_account, std::move(normalized_models));
             }
+        }
+    }
+
+    json::array imported_summaries = store.import_vault_accounts(records, config);
+
+    if (!normalized_models.empty()) {
+        if (cat_account.empty() && !imported_summaries.empty())
+            cat_account = string_or(imported_summaries.front().as_object(), "id");
+        if (!cat_account.empty()) {
+            store.save_models(cat_account, std::move(normalized_models));
         }
     }
 

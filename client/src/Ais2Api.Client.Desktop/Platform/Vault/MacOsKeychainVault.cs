@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using Ais2Api.Client.Core.Abstractions;
 
@@ -31,12 +32,45 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
 
     private readonly AesFileCredentialVault _fallback;
     private readonly ConcurrentDictionary<string, string> _sessionSecrets = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _trackedKeys = new(StringComparer.Ordinal);
-    private readonly Lock _lock = new();
+    private readonly Func<string, string, bool> _primarySave;
+    private readonly Func<string, (bool Found, string? Secret)> _primaryLoad;
+    private readonly Action<string> _primaryDelete;
+    private readonly Action _primaryClearAll;
 
     public MacOsKeychainVault(string clientStateDir)
+        : this(
+            clientStateDir,
+            primarySave: static (k, s) => OperatingSystem.IsMacOS() && TrySaveKeychainItem(k, s),
+            primaryLoad: static k => OperatingSystem.IsMacOS() && TryLoadKeychainItem(k, out string? s) ? (true, s) : (false, null),
+            primaryDelete: static k =>
+            {
+                if (OperatingSystem.IsMacOS())
+                {
+                    TryDeleteKeychainItem(k);
+                }
+            },
+            primaryClearAll: static () =>
+            {
+                if (OperatingSystem.IsMacOS())
+                {
+                    TryDeleteAllKeychainItems();
+                }
+            })
+    {
+    }
+
+    internal MacOsKeychainVault(
+        string clientStateDir,
+        Func<string, string, bool> primarySave,
+        Func<string, (bool Found, string? Secret)> primaryLoad,
+        Action<string> primaryDelete,
+        Action primaryClearAll)
     {
         _fallback = new AesFileCredentialVault(clientStateDir);
+        _primarySave = primarySave;
+        _primaryLoad = primaryLoad;
+        _primaryDelete = primaryDelete;
+        _primaryClearAll = primaryClearAll;
     }
 
     public bool IsPersistentStorageAvailable => true;
@@ -58,11 +92,15 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
         }
 
         _sessionSecrets.TryRemove(key, out _);
-        if (OperatingSystem.IsMacOS() && TrySaveKeychainItem(key, secret))
+        if (_primarySave(key, secret))
         {
-            lock (_lock)
+            try
             {
-                _trackedKeys.Add(key);
+                await _fallback.DeleteSecretAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Primary Keychain save succeeded; ignore stale fallback cleanup failures.
             }
 
             return;
@@ -81,7 +119,8 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
             return sessionSecret;
         }
 
-        if (OperatingSystem.IsMacOS() && TryLoadKeychainItem(key, out string? secret))
+        (bool found, string? secret) = _primaryLoad(key);
+        if (found)
         {
             return secret;
         }
@@ -95,14 +134,7 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
         cancellationToken.ThrowIfCancellationRequested();
 
         _sessionSecrets.TryRemove(key, out _);
-        if (OperatingSystem.IsMacOS())
-        {
-            TryDeleteKeychainItem(key);
-            lock (_lock)
-            {
-                _trackedKeys.Remove(key);
-            }
-        }
+        _primaryDelete(key);
 
         await _fallback.DeleteSecretAsync(key, cancellationToken).ConfigureAwait(false);
     }
@@ -111,21 +143,7 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
     {
         cancellationToken.ThrowIfCancellationRequested();
         _sessionSecrets.Clear();
-
-        if (OperatingSystem.IsMacOS())
-        {
-            List<string> keys;
-            lock (_lock)
-            {
-                keys = [.. _trackedKeys];
-                _trackedKeys.Clear();
-            }
-
-            foreach (string key in keys)
-            {
-                TryDeleteKeychainItem(key);
-            }
-        }
+        _primaryClearAll();
 
         await _fallback.ClearAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -140,6 +158,7 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
         IntPtr cfAccount = IntPtr.Zero;
         IntPtr cfData = IntPtr.Zero;
 
+        byte[]? secretBytes = null;
         try
         {
             if (!TryLoadKeychainSymbols(out secLib, out cfLib, out KeychainSymbols sym))
@@ -149,7 +168,8 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
 
             cfService = CreateCfString(ServiceName);
             cfAccount = CreateCfString(account);
-            cfData = CreateCfData(Encoding.UTF8.GetBytes(secret));
+            secretBytes = Encoding.UTF8.GetBytes(secret);
+            cfData = CreateCfData(secretBytes);
 
             query = CreateCfDictionary(
                 [sym.KSecClass, sym.KSecAttrService, sym.KSecAttrAccount, sym.KSecValueData],
@@ -164,6 +184,7 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
             if (status == ErrSecDuplicateItem)
             {
                 CFRelease(query);
+                query = IntPtr.Zero;
                 query = CreateCfDictionary(
                     [sym.KSecClass, sym.KSecAttrService, sym.KSecAttrAccount],
                     [sym.KSecClassGenericPassword, cfService, cfAccount]);
@@ -179,6 +200,11 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
         }
         finally
         {
+            if (secretBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(secretBytes);
+            }
+
             ReleaseIfNonZero(attrs);
             ReleaseIfNonZero(query);
             ReleaseIfNonZero(cfData);
@@ -227,9 +253,16 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
             }
 
             byte[] bytes = new byte[length];
-            Marshal.Copy(ptr, bytes, 0, (int)length);
-            secret = Encoding.UTF8.GetString(bytes);
-            return true;
+            try
+            {
+                Marshal.Copy(ptr, bytes, 0, (int)length);
+                secret = Encoding.UTF8.GetString(bytes);
+                return true;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
         }
         catch
         {
@@ -278,6 +311,41 @@ public sealed partial class MacOsKeychainVault : ICredentialVault
         {
             ReleaseIfNonZero(query);
             ReleaseIfNonZero(cfAccount);
+            ReleaseIfNonZero(cfService);
+            if (secLib != IntPtr.Zero) NativeLibrary.Free(secLib);
+            if (cfLib != IntPtr.Zero) NativeLibrary.Free(cfLib);
+        }
+    }
+
+    private static void TryDeleteAllKeychainItems()
+    {
+        IntPtr secLib = IntPtr.Zero;
+        IntPtr cfLib = IntPtr.Zero;
+        IntPtr query = IntPtr.Zero;
+        IntPtr cfService = IntPtr.Zero;
+
+        try
+        {
+            if (!TryLoadKeychainSymbols(out secLib, out cfLib, out KeychainSymbols sym))
+            {
+                return;
+            }
+
+            cfService = CreateCfString(ServiceName);
+            query = CreateCfDictionary(
+                [sym.KSecClass, sym.KSecAttrService],
+                [sym.KSecClassGenericPassword, cfService]);
+
+            int status = SecItemDelete(query);
+            _ = status == ErrSecSuccess || status == ErrSecItemNotFound;
+        }
+        catch
+        {
+            // Ignore keychain delete errors in headless environments.
+        }
+        finally
+        {
+            ReleaseIfNonZero(query);
             ReleaseIfNonZero(cfService);
             if (secLib != IntPtr.Zero) NativeLibrary.Free(secLib);
             if (cfLib != IntPtr.Zero) NativeLibrary.Free(cfLib);

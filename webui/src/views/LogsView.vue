@@ -95,6 +95,9 @@ const schedule = () => {
 
 let controller: AbortController | null = null
 let focusController: AbortController | null = null
+let sourcesController: AbortController | null = null
+let mountController: AbortController | null = null
+let unmounted = false
 let cursor = ''
 let decoder = new TextDecoder()
 let partial = ''
@@ -102,11 +105,23 @@ let partial = ''
 const filteredSources = computed(() => visibleRawSources(sources.value))
 const hasFocus = computed(() => Boolean(focusRequestId.value || focusAccountId.value))
 
-async function loadSources() {
+async function loadSources(signal?: AbortSignal) {
+  if (unmounted || signal?.aborted) return
+  sourcesController?.abort()
+  const local = new AbortController()
+  sourcesController = local
+  const onExternalAbort = () => local.abort()
+  if (signal) signal.addEventListener('abort', onExternalAbort, { once: true })
   try {
-    sources.value = (await api.get<{ sources: LogSource[] }>('/logs/sources')).sources ?? []
+    const response = await api.get<{ sources: LogSource[] }>('/logs/sources', { signal: local.signal })
+    if (unmounted || local.signal.aborted || signal?.aborted) return
+    sources.value = response.sources ?? []
   } catch (e) {
+    if (unmounted || local.signal.aborted || signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = describeError(e)
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort)
+    if (sourcesController === local) sourcesController = null
   }
 }
 
@@ -171,8 +186,19 @@ function resetBuffer() {
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => (clearTimeout(t), resolve()))
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(t)
+      resolve()
+    }
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
 
 function streamStartOptions() {
@@ -191,12 +217,13 @@ function streamStartOptions() {
 }
 
 async function follow() {
+  if (unmounted) return
   controller?.abort()
   const local = new AbortController()
   controller = local
   error.value = ''
   let delay = 1000
-  while (!local.signal.aborted) {
+  while (!unmounted && !local.signal.aborted) {
     state.value = 'connecting'
     try {
       const start = streamStartOptions()
@@ -205,17 +232,19 @@ async function follow() {
         limit: 500,
         signal: local.signal,
         onOpen: () => {
+          if (unmounted || local.signal.aborted) return
           state.value = 'live'
           error.value = ''
           delay = 1000
         },
         onBatch: (batch, next) => {
+          if (unmounted || local.signal.aborted) return
           append(batch)
           cursor = next
         },
       })
     } catch (e) {
-      if (local.signal.aborted) break
+      if (unmounted || local.signal.aborted) break
       if (e instanceof ApiError && e.reason === 'log_truncated') {
         notice.value = '日志文件已被截断或轮换，已从头重新读取。'
         resetBuffer()
@@ -243,6 +272,7 @@ function stop(paused = true) {
 }
 
 function restart() {
+  if (unmounted) return
   stop(false)
   resetBuffer()
   notice.value = ''
@@ -253,25 +283,28 @@ function restart() {
 
 /** History-only mode: page through to the current end, then stop. */
 async function readOnce() {
+  if (unmounted) return
   controller?.abort()
   const local = new AbortController()
   controller = local
   state.value = 'connecting'
   try {
     for (;;) {
+      if (unmounted || local.signal.aborted) return
       const start = streamStartOptions()
       const batch = await readLogs({
         ...start,
         limit: 500,
         signal: local.signal,
       })
+      if (unmounted || local.signal.aborted) return
       append(batch)
       cursor = batch.next_cursor
       if (!batch.has_more || local.signal.aborted) break
     }
-    state.value = 'paused'
+    if (!unmounted && !local.signal.aborted) state.value = 'paused'
   } catch (e) {
-    if (!local.signal.aborted) {
+    if (!unmounted && !local.signal.aborted) {
       error.value = describeError(e)
       state.value = 'idle'
     }
@@ -297,6 +330,7 @@ function syncFocusToRoute(reqId: string, accId: string) {
 }
 
 async function fetchFocusHistory(reqId: string, accId: string) {
+  if (unmounted) return
   focusController?.abort()
   if (!reqId && !accId) {
     focusController = null
@@ -387,11 +421,19 @@ onMounted(async () => {
   if (initialReq || initialAcc) {
     applyFocus(initialReq, initialAcc, false)
   }
-  await loadSources()
+  const localMount = new AbortController()
+  mountController = localMount
+  await loadSources(localMount.signal)
+  if (unmounted || localMount.signal.aborted) return
   restart()
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
+  mountController?.abort()
+  mountController = null
+  sourcesController?.abort()
+  sourcesController = null
   stop(false)
   focusController?.abort()
   focusController = null
@@ -544,7 +586,7 @@ function clearView() {
             class="btn subtle icon-only"
             title="刷新日志源列表"
             aria-label="刷新日志源列表"
-            @click="loadSources"
+            @click="loadSources()"
           >
             <FIcon name="arrow_clockwise" />
           </button>

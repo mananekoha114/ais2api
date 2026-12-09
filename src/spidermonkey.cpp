@@ -715,8 +715,9 @@ struct SpiderMonkeyGateway::Impl {
         options.load_image = [session, page_headers](std::string_view url, std::stop_token stop) {
             try {
                 // Firefox weighs an image of urgency 5 at 12.
-                const auto response =
-                    session->send({"GET", std::string(url), sm::image_headers(page_headers, url), std::nullopt, 12}, stop, 30s, 4 << 20);
+                browser_detail::HttpRequest req{
+                    "GET", std::string(url), sm::image_headers(page_headers, url), std::nullopt, 12, false, true};
+                const auto response = session->send(std::move(req), stop, 30s, 4 << 20);
                 return response.status == 200 && browser_detail::header_value(response.headers, "content-type").starts_with("image/") &&
                        !response.body.empty();
             } catch (const std::exception &) {
@@ -727,7 +728,9 @@ struct SpiderMonkeyGateway::Impl {
             std::string target(url);
             try {
                 for (int redirect = 0; redirect <= redirect_limit; ++redirect) {
-                    const auto response = session->send({"GET", target, sm::frame_headers(page_headers, target), std::nullopt}, stop, 30s, 8 << 20);
+                    browser_detail::HttpRequest req{
+                        "GET", target, sm::frame_headers(page_headers, target), std::nullopt, 22, false, true};
+                    const auto response = session->send(std::move(req), stop, 30s, 8 << 20);
                     if (response.status < 300 || response.status >= 400) return true;
                     target = sm::resolve_location(target, browser_detail::header_value(response.headers, "location"));
                     if (target.empty()) return false;

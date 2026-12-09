@@ -47,7 +47,6 @@ public sealed partial class Win32TrayIcon : IDisposable
     private const uint WmNcDestroy = 0x0082;
     private const uint WmContextMenu = 0x007B;
     private const uint WmLButtonUp = 0x0202;
-    private const uint WmRButtonUp = 0x0205;
     private const uint WmDpiChanged = 0x02E0;
     private const uint WmApp = 0x8000;
     private const uint TrayCallbackMessage = WmApp + 42;
@@ -628,7 +627,9 @@ public sealed partial class Win32TrayIcon : IDisposable
                 {
                     _onActivateWindow();
                 }
-                else if (trayEvent is WmRButtonUp or WmContextMenu)
+                // Under NOTIFYICON_VERSION_4, Explorer sends WM_CONTEXTMENU after right-click (and on Shift+F10).
+                // Handling WM_RBUTTONUP as well would open the menu twice.
+                else if (trayEvent == WmContextMenu)
                 {
                     Point pt;
                     if (!GetCursorPos(out pt))

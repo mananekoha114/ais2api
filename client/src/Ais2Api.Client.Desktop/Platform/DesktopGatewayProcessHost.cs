@@ -28,12 +28,14 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     private readonly string? _executableOverride;
     private readonly TimeSpan _startupTimeout;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Lock _logWriterLock = new();
     private readonly IClientEventLog _events;
     private readonly GatewayOutputTail _outputTail = new();
 
     private Process? _ownedProcess;
     private volatile Process? _stopRequestedFor;
     private StreamWriter? _stderrWriter;
+    private string? _activeDataDir;
     private GatewayHostState _state = new();
     private int _disposed;
 
@@ -60,14 +62,32 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         RunCliJsonAsync(["init", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
 
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
-        RunCliJsonAsync(["doctor", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+        RunCliJsonAsync(BuildConfigCliArguments("doctor", Paths.ConfigFile, Paths.DataDir), null, cancellationToken);
 
     public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) =>
-        RunCliJsonAsync(["diagnostics", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+        RunCliJsonAsync(BuildConfigCliArguments("diagnostics", Paths.ConfigFile, Paths.DataDir), null, cancellationToken);
 
-    public static IReadOnlyList<string> BuildSetupArguments(string configFile, string dataDir, string? backend = null)
+    public static IReadOnlyList<string> BuildConfigCliArguments(string command, string configFile, string? fallbackDataDir = null)
     {
-        var args = new List<string> { "setup", "--yes", "--config", configFile, "--data-dir", dataDir };
+        var args = new List<string> { command, "--config", configFile };
+        if (!string.IsNullOrWhiteSpace(fallbackDataDir) && !File.Exists(configFile))
+        {
+            args.Add("--data-dir");
+            args.Add(fallbackDataDir);
+        }
+
+        return args;
+    }
+
+    public static IReadOnlyList<string> BuildSetupArguments(string configFile, string? dataDir, string? backend = null)
+    {
+        var args = new List<string> { "setup", "--yes", "--config", configFile };
+        if (!string.IsNullOrWhiteSpace(dataDir) && !File.Exists(configFile))
+        {
+            args.Add("--data-dir");
+            args.Add(dataDir);
+        }
+
         if (!string.IsNullOrWhiteSpace(backend))
         {
             args.Add("--backend");
@@ -83,23 +103,31 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         CancellationToken cancellationToken = default)
     {
         EnsureSupported();
-        bool restartAfter = _ownedProcess is { HasExited: false };
-        if (restartAfter)
-        {
-            await StopOwnedAsync(cancellationToken).ConfigureAwait(false);
-        }
-
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            IReadOnlyList<string> args = BuildSetupArguments(Paths.ConfigFile, Paths.DataDir, backend);
-            return await RunCliJsonAsync(args, onProgressLine, cancellationToken).ConfigureAwait(false);
+            bool restartAfter = _ownedProcess is { HasExited: false };
+            if (restartAfter)
+            {
+                await StopOwnedLockedAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            try
+            {
+                IReadOnlyList<string> args = BuildSetupArguments(Paths.ConfigFile, Paths.DataDir, backend);
+                return await RunCliJsonAsync(args, onProgressLine, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (restartAfter && Volatile.Read(ref _disposed) == 0 && !cancellationToken.IsCancellationRequested)
+                {
+                    await StartOrAttachLockedAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
-            if (restartAfter && Volatile.Read(ref _disposed) == 0 && !cancellationToken.IsCancellationRequested)
-            {
-                await StartOrAttachAsync(CancellationToken.None).ConfigureAwait(false);
-            }
+            _gate.Release();
         }
     }
 
@@ -109,40 +137,48 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // 1. If our owned child is already alive, return immediately.
-            if (_ownedProcess is { HasExited: false })
-            {
-                return BuildBootstrapResult(initializedNow: false, attachedExternal: false);
-            }
-
-            // 2. Probe whether an external local gateway is already listening on ACP IPC.
-            StatusDto? externalStatus = await TryProbeLocalIpcStatusAsync(cancellationToken).ConfigureAwait(false);
-            if (externalStatus is { Running: true })
-            {
-                UpdateState(new GatewayHostState
-                {
-                    Running = true,
-                    AttachedExternal = true,
-                    OwnedProcessId = null,
-                    Status = externalStatus,
-                });
-                return BuildBootstrapResult(initializedNow: false, attachedExternal: true);
-            }
-
-            string stage = "init";
-            try
-            {
-                return await SpawnOwnedLockedAsync(s => stage = s, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _events.RecordException("gateway", "gateway_start_failed", ex, ("stage", stage));
-                throw;
-            }
+            return await StartOrAttachLockedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private async Task<GatewayBootstrapResult> StartOrAttachLockedAsync(CancellationToken cancellationToken)
+    {
+        string effectiveDataDir = EffectiveDataDir();
+
+        // 1. If our owned child is already alive, return immediately.
+        if (_ownedProcess is { HasExited: false })
+        {
+            return BuildBootstrapResult(_activeDataDir ?? effectiveDataDir, initializedNow: false, attachedExternal: false);
+        }
+
+        // 2. Probe whether an external local gateway is already listening on ACP IPC.
+        StatusDto? externalStatus = await TryProbeLocalIpcStatusAsync(effectiveDataDir, cancellationToken).ConfigureAwait(false);
+        if (externalStatus is { Running: true })
+        {
+            _activeDataDir = effectiveDataDir;
+            UpdateState(new GatewayHostState
+            {
+                Running = true,
+                AttachedExternal = true,
+                OwnedProcessId = null,
+                Status = externalStatus,
+            });
+            return BuildBootstrapResult(effectiveDataDir, initializedNow: false, attachedExternal: true);
+        }
+
+        string stage = "init";
+        try
+        {
+            return await SpawnOwnedLockedAsync(s => stage = s, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _events.RecordException("gateway", "gateway_start_failed", ex, ("stage", stage));
+            throw;
         }
     }
 
@@ -162,9 +198,13 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
 
         reportStage("spawn");
 
-        // 4. Rotate service.log if >= 8 MiB and spawn `ais2api serve`.
-        Directory.CreateDirectory(Paths.DataDir);
-        RotateServiceLogIfNeeded(Paths.ServiceLogFile, Paths.ServiceLogRotatedFile);
+        string effectiveDataDir = EffectiveDataDir();
+        string serviceLogFile = Path.Combine(effectiveDataDir, "service.log");
+        string serviceLogRotatedFile = Path.Combine(effectiveDataDir, "service.1.log");
+
+        // 4. Rotate service.log if >= 8 MiB and spawn `ais2api serve` without overriding config.json data_dir.
+        Directory.CreateDirectory(effectiveDataDir);
+        RotateServiceLogIfNeeded(serviceLogFile, serviceLogRotatedFile);
 
         string exe = ResolveExecutableOrThrow();
         var psi = new ProcessStartInfo(exe)
@@ -180,16 +220,12 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         psi.ArgumentList.Add("serve");
         psi.ArgumentList.Add("--config");
         psi.ArgumentList.Add(Paths.ConfigFile);
-        psi.ArgumentList.Add("--data-dir");
-        psi.ArgumentList.Add(Paths.DataDir);
 
         var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start local gateway executable '{exe}'.");
         int pid = proc.Id;
 
-        _stderrWriter?.Dispose();
-        var logStream = new FileStream(Paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-        _stderrWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+        ReplaceStderrWriter(serviceLogFile);
 
         _outputTail.Clear();
         long startedAt = Environment.TickCount64;
@@ -209,11 +245,21 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         };
 
         _ownedProcess = proc;
+        _activeDataDir = effectiveDataDir;
 
-        // 5. Wait for ACP IPC handshake readiness.
+        // 5. Wait for ACP IPC handshake readiness; terminate and clean up on failure so no orphan remains.
         reportStage("ready");
-        StatusDto? readyStatus = await WaitForLocalIpcReadyAsync(proc, _startupTimeout, cancellationToken)
-            .ConfigureAwait(false);
+        StatusDto? readyStatus;
+        try
+        {
+            readyStatus = await WaitForLocalIpcReadyAsync(proc, effectiveDataDir, _startupTimeout, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await CleanupFailedSpawnLockedAsync(proc).ConfigureAwait(false);
+            throw;
+        }
 
         UpdateState(new GatewayHostState
         {
@@ -229,7 +275,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
             ("pid", pid),
             ("initialized_now", initializedNow),
             ("startup_ms", Environment.TickCount64 - startedAt));
-        return BuildBootstrapResult(initializedNow, attachedExternal: false);
+        return BuildBootstrapResult(effectiveDataDir, initializedNow, attachedExternal: false);
     }
 
     /// <summary>
@@ -258,7 +304,8 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await TrySendAcpServiceStopAsync(cancellationToken).ConfigureAwait(false);
+            await TrySendAcpServiceStopAsync(_activeDataDir ?? EffectiveDataDir(), cancellationToken).ConfigureAwait(false);
+            _activeDataDir = null;
             UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
         }
         finally
@@ -270,17 +317,27 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
     public async Task RestartAsync(CancellationToken cancellationToken = default)
     {
         EnsureSupported();
-        if (_state.AttachedExternal)
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            await StopExternalAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await StopOwnedAsync(cancellationToken).ConfigureAwait(false);
-        }
+            if (_state.AttachedExternal)
+            {
+                await TrySendAcpServiceStopAsync(_activeDataDir ?? EffectiveDataDir(), cancellationToken).ConfigureAwait(false);
+                _activeDataDir = null;
+                UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
+            }
+            else
+            {
+                await StopOwnedLockedAsync(cancellationToken).ConfigureAwait(false);
+            }
 
-        await Task.Delay(250, cancellationToken).ConfigureAwait(false);
-        await StartOrAttachAsync(cancellationToken).ConfigureAwait(false);
+            await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            await StartOrAttachLockedAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>
@@ -321,12 +378,13 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
             return;
         }
 
+        string stopDataDir = _activeDataDir ?? EffectiveDataDir();
         _stopRequestedFor = proc;
         try
         {
             if (!proc.HasExited)
             {
-                await TrySendAcpServiceStopAsync(ct).ConfigureAwait(false);
+                await TrySendAcpServiceStopAsync(stopDataDir, ct).ConfigureAwait(false);
                 using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 waitCts.CancelAfter(TimeSpan.FromSeconds(5));
                 try
@@ -348,9 +406,46 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         finally
         {
             _ownedProcess = null;
+            _activeDataDir = null;
             proc.Dispose();
-            _stderrWriter?.Dispose();
-            _stderrWriter = null;
+            DisposeStderrWriter();
+            UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
+        }
+    }
+
+    private async Task CleanupFailedSpawnLockedAsync(Process proc)
+    {
+        _stopRequestedFor = proc;
+        try
+        {
+            if (!proc.HasExited)
+            {
+                proc.Kill(entireProcessTree: true);
+                using var killWait = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try
+                {
+                    await proc.WaitForExitAsync(killWait.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort wait after kill.
+                }
+            }
+        }
+        catch
+        {
+            // Ignore kill races if process already exited.
+        }
+        finally
+        {
+            if (ReferenceEquals(_ownedProcess, proc))
+            {
+                _ownedProcess = null;
+                _activeDataDir = null;
+            }
+
+            proc.Dispose();
+            DisposeStderrWriter();
             UpdateState(new GatewayHostState { Running = false, AttachedExternal = false, OwnedProcessId = null });
         }
     }
@@ -452,13 +547,13 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         return JsonDocument.Parse("{\"ok\":true}").RootElement.Clone();
     }
 
-    private async Task<StatusDto?> TryProbeLocalIpcStatusAsync(CancellationToken ct)
+    private async Task<StatusDto?> TryProbeLocalIpcStatusAsync(string dataDir, CancellationToken ct)
     {
         try
         {
             await using var client = new AcpSessionClient(new AcpSessionOptions
             {
-                TransportFactory = CreateLocalIpcTransport,
+                TransportFactory = () => CreateLocalIpcTransport(dataDir),
                 HandshakeTimeout = TimeSpan.FromSeconds(2),
                 RpcTimeout = TimeSpan.FromSeconds(2),
                 AutoReconnect = false,
@@ -473,7 +568,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         }
     }
 
-    private async Task<StatusDto?> WaitForLocalIpcReadyAsync(Process proc, TimeSpan timeout, CancellationToken ct)
+    private async Task<StatusDto?> WaitForLocalIpcReadyAsync(Process proc, string dataDir, TimeSpan timeout, CancellationToken ct)
     {
         long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
         while (Environment.TickCount64 < deadline)
@@ -484,7 +579,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
                 throw new InvalidOperationException($"Local gateway exited prematurely with code {proc.ExitCode}.");
             }
 
-            StatusDto? status = await TryProbeLocalIpcStatusAsync(ct).ConfigureAwait(false);
+            StatusDto? status = await TryProbeLocalIpcStatusAsync(dataDir, ct).ConfigureAwait(false);
             if (status is { Running: true })
             {
                 return status;
@@ -496,13 +591,13 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         throw new TimeoutException($"Timed out waiting {timeout.TotalSeconds:0}s for local gateway ACP IPC readiness.");
     }
 
-    private async Task TrySendAcpServiceStopAsync(CancellationToken ct)
+    private async Task TrySendAcpServiceStopAsync(string dataDir, CancellationToken ct)
     {
         try
         {
             await using var client = new AcpSessionClient(new AcpSessionOptions
             {
-                TransportFactory = CreateLocalIpcTransport,
+                TransportFactory = () => CreateLocalIpcTransport(dataDir),
                 HandshakeTimeout = TimeSpan.FromSeconds(2),
                 RpcTimeout = TimeSpan.FromSeconds(3),
                 AutoReconnect = false,
@@ -517,12 +612,15 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         }
     }
 
-    private IAcpTransport CreateLocalIpcTransport() =>
-        OperatingSystem.IsWindows()
-            ? new NamedPipeAcpTransport(Paths.DataDir, TimeSpan.FromSeconds(2))
-            : new UnixSocketAcpTransport(Paths.DataDir, TimeSpan.FromSeconds(2));
+    private string EffectiveDataDir() =>
+        PathResolutionRules.ResolveEffectiveDataDir(Paths.ConfigFile, Paths.DataDir);
 
-    private GatewayBootstrapResult BuildBootstrapResult(bool initializedNow, bool attachedExternal)
+    private static IAcpTransport CreateLocalIpcTransport(string dataDir) =>
+        OperatingSystem.IsWindows()
+            ? new NamedPipeAcpTransport(dataDir, TimeSpan.FromSeconds(2))
+            : new UnixSocketAcpTransport(dataDir, TimeSpan.FromSeconds(2));
+
+    private GatewayBootstrapResult BuildBootstrapResult(string effectiveDataDir, bool initializedNow, bool attachedExternal)
     {
         string bind = "127.0.0.1";
         ushort port = 18451;
@@ -548,7 +646,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         return new GatewayBootstrapResult
         {
             LocalBaseUrl = PathResolutionRules.BuildLocalBaseUrl(bind, port),
-            DataDir = Paths.DataDir,
+            DataDir = effectiveDataDir,
             InitializedNow = initializedNow,
             AttachedExternal = attachedExternal,
         };
@@ -566,10 +664,32 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         }
     }
 
+    private void ReplaceStderrWriter(string serviceLogFile)
+    {
+        lock (_logWriterLock)
+        {
+            _stderrWriter?.Dispose();
+            var logStream = new FileStream(serviceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            _stderrWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+        }
+    }
+
+    private void DisposeStderrWriter()
+    {
+        lock (_logWriterLock)
+        {
+            _stderrWriter?.Dispose();
+            _stderrWriter = null;
+        }
+    }
+
     private void WriteLogLineSafe(string? line)
     {
         if (line is null) return;
-        try { _stderrWriter?.WriteLine(line); } catch { }
+        lock (_logWriterLock)
+        {
+            try { _stderrWriter?.WriteLine(line); } catch { }
+        }
     }
 
     private void OnChildOutput(string? line)

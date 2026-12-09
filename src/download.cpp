@@ -12,6 +12,7 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -433,9 +434,6 @@ void download_detail::download_with_options(std::string_view url, const fs::path
             cleanup_ranges(part);
             return;
         }
-        std::ofstream out(part, std::ios::binary | std::ios::app);
-        if (!out)
-            throw Error(500, "download_write", "Cannot write download cache");
         auto c = curl_handle(options);
         std::string address(url), proxy_value(proxy);
         curl_easy_setopt(c.get(), CURLOPT_URL, address.c_str());
@@ -446,11 +444,17 @@ void download_detail::download_with_options(std::string_view url, const fs::path
         if (!proxy_value.empty())
             curl_easy_setopt(c.get(), CURLOPT_PROXY, proxy_value.c_str());
         struct Download {
-            std::ofstream *output;
-            std::uint64_t bytes, cap;
+            CURL *easy = nullptr;
+            fs::path part;
+            std::ofstream output;
+            std::uint64_t initial_offset = 0;
+            std::uint64_t bytes = 0, cap = 0;
+            bool opened = false;
             bool exceeded = false;
+            bool range_mismatch = false;
+            std::optional<std::uint64_t> content_range_start;
             Clock::time_point logged = Clock::now();
-        } progress{&out, offset, cap};
+        } progress{c.get(), part, {}, offset, offset, cap};
         curl_easy_setopt(c.get(), CURLOPT_TIMEOUT, 1800L);
         curl_easy_setopt(c.get(), CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(c.get(), CURLOPT_XFERINFODATA, &progress);
@@ -468,17 +472,90 @@ void download_detail::download_with_options(std::string_view url, const fs::path
                 return 0;
                 } catch (...) { return 1; }
             });
+        curl_easy_setopt(c.get(), CURLOPT_HEADERDATA, &progress);
+        curl_easy_setopt(
+            c.get(), CURLOPT_HEADERFUNCTION,
+            +[](char *b, size_t s, size_t n, void *p) -> size_t {
+                const auto size = s * n;
+                auto &state = *static_cast<Download *>(p);
+                std::string_view line(b, size);
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                    line.remove_suffix(1);
+                if (line.size() >= 5 && (line.substr(0, 5) == "HTTP/" || line.substr(0, 5) == "http/")) {
+                    state.content_range_start.reset();
+                    return size;
+                }
+                const auto colon = line.find(':');
+                if (colon == std::string_view::npos) return size;
+                auto name = line.substr(0, colon);
+                constexpr std::string_view kContentRange = "content-range";
+                if (name.size() != kContentRange.size()) return size;
+                for (std::size_t i = 0; i < name.size(); ++i) {
+                    unsigned char ch = static_cast<unsigned char>(name[i]);
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<unsigned char>(ch - 'A' + 'a');
+                    if (static_cast<char>(ch) != kContentRange[i]) return size;
+                }
+                auto value = line.substr(colon + 1);
+                while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+                    value.remove_prefix(1);
+                constexpr std::string_view kBytes = "bytes";
+                if (value.size() <= kBytes.size()) return size;
+                for (std::size_t i = 0; i < kBytes.size(); ++i) {
+                    unsigned char ch = static_cast<unsigned char>(value[i]);
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<unsigned char>(ch - 'A' + 'a');
+                    if (static_cast<char>(ch) != kBytes[i]) return size;
+                }
+                value.remove_prefix(kBytes.size());
+                if (value.empty() || (value.front() != ' ' && value.front() != '\t')) return size;
+                while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+                    value.remove_prefix(1);
+                const auto dash = value.find('-');
+                if (dash == std::string_view::npos || dash == 0) return size;
+                std::uint64_t start = 0;
+                for (std::size_t i = 0; i < dash; ++i) {
+                    const char ch = value[i];
+                    if (ch < '0' || ch > '9') return size;
+                    const auto digit = static_cast<std::uint64_t>(ch - '0');
+                    if (start > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) return size;
+                    start = start * 10 + digit;
+                }
+                state.content_range_start = start;
+                return size;
+            });
         curl_easy_setopt(c.get(), CURLOPT_WRITEDATA, &progress);
         curl_easy_setopt(
             c.get(), CURLOPT_WRITEFUNCTION, +[](char *b, size_t s, size_t n, void *p) -> size_t {
                 auto size = s * n;
                 auto &state = *static_cast<Download *>(p);
+                if (!state.opened) {
+                    long response_code = 0;
+                    curl_easy_getinfo(state.easy, CURLINFO_RESPONSE_CODE, &response_code);
+                    if (state.initial_offset > 0) {
+                        if (response_code == 200) {
+                            state.output.open(state.part, std::ios::binary | std::ios::trunc);
+                            state.bytes = 0;
+                        } else if (response_code == 206 &&
+                                   state.content_range_start &&
+                                   *state.content_range_start == state.initial_offset) {
+                            state.output.open(state.part, std::ios::binary | std::ios::app);
+                            state.bytes = state.initial_offset;
+                        } else {
+                            state.range_mismatch = true;
+                            return 0;
+                        }
+                    } else {
+                        state.output.open(state.part, std::ios::binary | std::ios::trunc);
+                        state.bytes = 0;
+                    }
+                    if (!state.output) return 0;
+                    state.opened = true;
+                }
                 if (size > state.cap - state.bytes) {
                     state.exceeded = true;
                     return 0;
                 }
-                state.output->write(b, static_cast<std::streamsize>(size));
-                if (!*state.output)
+                state.output.write(b, static_cast<std::streamsize>(size));
+                if (!state.output)
                     return 0;
                 state.bytes += size;
                 return size;
@@ -486,13 +563,30 @@ void download_detail::download_with_options(std::string_view url, const fs::path
         auto result = curl_easy_perform(c.get());
         long status = 0;
         curl_easy_getinfo(c.get(), CURLINFO_RESPONSE_CODE, &status);
-        out.close();
+        if (progress.opened)
+            progress.output.close();
         if (progress.exceeded) {
             fs::remove(part);
             throw Error(413, "download_limit", "Browser archive exceeded its locked size");
         }
+        if (progress.range_mismatch) {
+            std::error_code ec;
+            fs::remove(part, ec);
+            ++failures;
+            if (failures == 5)
+                throw Error(502, "download_failed",
+                            "Archive download failed: unexpected range response during resume");
+            continue;
+        }
         if (result == CURLE_OK) {
-            if (!out) {
+            if (!progress.opened && (offset == 0 || status == 200)) {
+                std::ofstream empty_out(part, std::ios::binary | std::ios::trunc);
+                if (!empty_out) {
+                    fs::remove(part);
+                    throw Error(500, "download_write", "Cannot finalize downloaded archive");
+                }
+            }
+            if (progress.opened && !progress.output) {
                 fs::remove(part);
                 throw Error(500, "download_write", "Cannot finalize downloaded archive");
             }

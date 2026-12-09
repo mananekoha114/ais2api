@@ -71,6 +71,15 @@
                  IsEnabled="{Binding CanEdit}"
                  AutomationProperties.Name="{x:Static l:Tr.GatewayAddressLabel}" />
       </StackPanel>
+      <StackPanel Spacing="8" IsVisible="{Binding IsInsecureCleartextEndpoint}">
+        <c:InfoBar Severity="Warning"
+                   Title="{x:Static l:Tr.InsecureCleartextWarningTitle}"
+                   Message="{x:Static l:Tr.InsecureCleartextWarningMessage}"
+                   IsClosable="False" />
+        <CheckBox Content="{x:Static l:Tr.AllowInsecureCleartextOption}"
+                  IsChecked="{Binding AllowInsecureCleartext}"
+                  IsEnabled="{Binding CanEdit}" />
+      </StackPanel>
       <StackPanel Spacing="4">
         <TextBlock Classes="field-label" Text="{x:Static l:Tr.AdminKeyLabel}" />
         <TextBox Classes="revealPasswordButton"

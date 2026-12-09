@@ -11,7 +11,9 @@
 #include "ais2api/waa/runtime.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <condition_variable>
 #include <future>
+#include <mutex>
 #include <thread>
 
 using namespace ais2api;
@@ -611,5 +613,96 @@ TEST_CASE("Rerun proofs serialize safely with concurrent callers", "[waa][spider
     CHECK_THAT(second.get(), ContainsSubstring("click|true"));
     const int final_rounds = pointer->step({0ms, waa::PointerStep::Action::move, "rerun"}).rounds;
     CHECK((final_rounds == 2 || final_rounds == 4));
+}
+
+TEST_CASE("Host caps concurrent image loaders at 16 and reaps completed threads", "[waa][spidermonkey][security]") {
+    Thread host;
+    std::unique_ptr<waa::Agent> agent;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool release = false;
+    std::atomic<int> active{0};
+    std::atomic<int> peak{0};
+    std::atomic<int> started{0};
+
+    host.run([&] {
+        const auto load_image = [&](std::string_view, std::stop_token stop) {
+            const int cur = active.fetch_add(1) + 1;
+            int prev = peak.load();
+            while (cur > prev && !peak.compare_exchange_weak(prev, cur)) {}
+            started.fetch_add(1);
+            {
+                std::unique_lock lock(mu);
+                while (!release && !stop.stop_requested()) cv.wait_for(lock, 10ms);
+            }
+            active.fetch_sub(1);
+            return !stop.stop_requested();
+        };
+        agent = std::make_unique<waa::Agent>(host.loop, page_profile(), load_image, nullptr, host.loop.closed());
+        host.loop.cleanup = [&] { agent->close(); };
+        host.loop.after_task = [&] { agent->after_task(); };
+        agent->top = &agent->install_realm("top", 0);
+    });
+    struct Cleanup {
+        Thread &h;
+        std::unique_ptr<waa::Agent> &a;
+        std::mutex &m;
+        std::condition_variable &c;
+        bool &rel;
+        ~Cleanup() {
+            {
+                std::lock_guard lock(m);
+                rel = true;
+            }
+            c.notify_all();
+            h.loop.join();
+            a.reset();
+        }
+    } cleanup{host, agent, mu, cv, release};
+
+    auto eval_text = [&](std::string_view src) {
+        return host.run([&] {
+            const auto v = agent->evaluate(agent->top->global, src, "https://example.test/cap.js");
+            agent->context().release(v);
+            return text_of(v);
+        });
+    };
+
+    // Launch 24 simultaneous image loads: at most 16 run concurrently, 8 immediately fail.
+    eval_text("globalThis.okCount = 0; globalThis.errCount = 0;"
+              "for (let i = 0; i < 24; ++i) {"
+              "  const img = new Image();"
+              "  img.onload = () => { globalThis.okCount++; };"
+              "  img.onerror = () => { globalThis.errCount++; };"
+              "  img.src = 'https://example.test/cap.png?i=' + i;"
+              "}");
+
+    for (const auto deadline = Clock::now() + 5s; Clock::now() < deadline;) {
+        if (started.load() == 16 && eval_text("String(globalThis.errCount)") == "8") break;
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(peak.load() <= 16);
+    CHECK(started.load() == 16);
+    CHECK(eval_text("String(globalThis.errCount)") == "8");
+
+    {
+        std::lock_guard lock(mu);
+        release = true;
+    }
+    cv.notify_all();
+
+    std::promise<void> settled;
+    host.loop.post([&] { agent->when_settled([&] { settled.set_value(); }); });
+    REQUIRE(settled.get_future().wait_for(10s) == std::future_status::ready);
+    CHECK(eval_text("String(globalThis.okCount)") == "16");
+
+    // Reaped slots allow new loads after the previous 16 complete.
+    eval_text("const extra = new Image();"
+              "extra.onload = () => { globalThis.okCount++; };"
+              "extra.src = 'https://example.test/after.png';");
+    std::promise<void> settled2;
+    host.loop.post([&] { agent->when_settled([&] { settled2.set_value(); }); });
+    REQUIRE(settled2.get_future().wait_for(10s) == std::future_status::ready);
+    CHECK(eval_text("String(globalThis.okCount)") == "17");
 }
 #endif

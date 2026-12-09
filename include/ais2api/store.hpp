@@ -26,6 +26,15 @@ struct BrowserFingerprint {
     unsigned seed = 0;
     std::string timezone, locale, backend;
 };
+struct VaultAccountRecord {
+    Account account;
+    std::optional<unsigned> seed;
+    std::optional<std::string> timezone;
+    std::optional<std::string> locale;
+    std::optional<std::string> backend;
+    std::optional<json::object> firefox_identity;
+    std::string benefit_tier;
+};
 // Duration for automatic "auto" backend failover after repeated 403.
 inline constexpr std::int64_t backend_switch_seconds = 6 * 3600;
 struct BackendSwitch {
@@ -73,6 +82,8 @@ public:
     static json::object normalize_storage_state(const json::value& input, bool* raw_header = nullptr,
         std::size_t max_cookies = std::numeric_limits<std::size_t>::max());
     json::array merge_verified_accounts(const std::vector<Account>& accounts);
+    json::array import_vault_accounts(const std::vector<VaultAccountRecord>& records,
+                                      const Config& config);
     void put_account(const Account& account);
     // Replaces the cookies of an account whose stored credentials still equal
     // `expected` (the state a browser session was built from); identity, expiry,

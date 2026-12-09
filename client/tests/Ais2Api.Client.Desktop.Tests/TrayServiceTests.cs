@@ -255,6 +255,108 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
             return true;
         }, CancellationToken.None);
 
+    [Fact]
+    public Task OnMainWindowClosing_AllowsOSShutdownApplicationShutdownAndProgrammaticClose() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            var host = new FakeLocalGatewayHost();
+            host.SetRunning(true);
+            (MainShellViewModel shell, _, _) = CreateShell(localHost: host);
+            try
+            {
+                shell.Context.Settings.Update(s => s with { CloseToTray = true });
+                var window = new Window();
+                using var tray = new TrayService(
+                    window,
+                    shell,
+                    new ClassicDesktopStyleApplicationLifetime(),
+                    static (cb, status, menu) => new AvaloniaTrayPeer(cb, status, menu));
+
+                Assert.False(tray.HandleMainWindowClosing(WindowCloseReason.OSShutdown, isProgrammatic: false));
+                Assert.False(tray.HandleMainWindowClosing(WindowCloseReason.ApplicationShutdown, isProgrammatic: false));
+                Assert.False(tray.HandleMainWindowClosing(WindowCloseReason.WindowClosing, isProgrammatic: true));
+
+                // User close with CloseToTray enabled still cancels and hides to tray.
+                Assert.True(tray.HandleMainWindowClosing(WindowCloseReason.WindowClosing, isProgrammatic: false));
+            }
+            finally
+            {
+                await shell.DisposeAsync();
+            }
+
+            return true;
+        }, CancellationToken.None);
+
+    [Fact]
+    public Task ConfirmAndExitWithoutTray_AndRequestCleanExit_GuardReentrancy_AndShellDisposeIsIdempotent() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            var host = new FakeLocalGatewayHost();
+            host.SetRunning(true);
+            var confirmGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int confirmCalls = 0;
+
+            var vault = new InMemoryCredentialVault();
+            var paths = new DesktopPlatformPaths();
+            var integration = new TrayCapableSystemIntegration();
+            var dialogs = new CountingConfirmDialogService(() =>
+            {
+                Interlocked.Increment(ref confirmCalls);
+                return confirmGate.Task;
+            });
+            var ctx = new UiAppContext
+            {
+                Workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: false),
+                CredentialVault = vault,
+                PlatformPaths = paths,
+                SystemIntegration = integration,
+                VaultSync = new VaultSyncService(),
+                Dialogs = dialogs,
+                Files = new AvaloniaFileTransferService(),
+                Theme = new InMemoryThemeService(),
+                Notifications = new InlineNotificationService(),
+                Dispatcher = new AvaloniaUiDispatcher(),
+                LocalGatewayHost = host,
+            };
+            var shell = new MainShellViewModel(ctx);
+            try
+            {
+                using var tray = new TrayService(
+                    new Window(),
+                    shell,
+                    new ClassicDesktopStyleApplicationLifetime(),
+                    static (cb, status, menu) => new AvaloniaTrayPeer(cb, status, menu));
+
+                // Re-entrant ConfirmAndExitWithoutTrayAsync opens only a single confirm dialog.
+                Task t1 = tray.ConfirmAndExitWithoutTrayAsync();
+                Task t2 = tray.ConfirmAndExitWithoutTrayAsync();
+                Assert.Equal(1, Volatile.Read(ref confirmCalls));
+                confirmGate.TrySetResult(false);
+                await Task.WhenAll(t1, t2);
+
+                // Re-entrant RequestCleanExitAsync stops the owned host only once.
+                await Task.WhenAll(tray.RequestCleanExitAsync(), tray.RequestCleanExitAsync());
+                Assert.Equal(1, host.StopOwnedCalls);
+
+                // MainShellViewModel.DisposeAsync is idempotent (second call is a no-op).
+                await shell.DisposeAsync();
+            }
+            finally
+            {
+                await shell.DisposeAsync();
+            }
+
+            return true;
+        }, CancellationToken.None);
+
+    private sealed class CountingConfirmDialogService(Func<Task<bool>> onConfirm) : IDialogService
+    {
+        public Task<DialogResult> ShowAsync(DialogRequest request) => Task.FromResult(DialogResult.None);
+        public Task<bool> ConfirmAsync(string title, string message, string? confirmText = null, string? cancelText = null) => onConfirm();
+        public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string? confirmText = null) => Task.FromResult<string?>(null);
+        public Task ShowInfoAsync(string title, string message) => Task.CompletedTask;
+    }
+
     private static List<NativeMenuItem> GetMenuItems(TrayIcon icon) =>
         icon.Menu?.Items.OfType<NativeMenuItem>().ToList() ?? [];
 
@@ -330,8 +432,11 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
             });
         }
 
+        public int StopOwnedCalls { get; private set; }
+
         public Task StopOwnedAsync(CancellationToken cancellationToken = default)
         {
+            StopOwnedCalls++;
             SetRunning(false);
             return Task.CompletedTask;
         }

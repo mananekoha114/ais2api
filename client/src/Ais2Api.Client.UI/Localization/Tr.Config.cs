@@ -62,6 +62,9 @@ public static partial class Tr
     public static string CookieImportKeyHeader => T("Cookie 导入密钥", "Cookie import key");
     public static string CookieImportKeyDescription => T("userscript 导入 Cookie 使用的独立密钥（cookie_import_key），不能用于生成接口。", "Separate key for importing cookies with the userscript (cookie_import_key); it can't call the generation APIs.");
     public static string KeepSecretPlaceholder => T("留空则保持不变", "Leave empty to keep it");
+    public static string ClearSecretKey => T("清空密钥", "Clear key");
+    public static string ClearApiKeyAutomationName => T("清空配置文件 API 密钥", "Clear config file API key");
+    public static string ClearCookieImportKeyAutomationName => T("清空 Cookie 导入密钥", "Clear cookie import key");
     public static string AdminOriginsHeader => T("允许的网页来源", "Allowed web origins");
     public static string AdminOriginsDescription => T("允许跨域访问管理接口的完整来源（admin_origins），每行一个，例如 http://localhost:5173；为空时只允许同源。", "Full origins allowed to call the admin API across origins (admin_origins), one per line, such as http://localhost:5173. When empty, only the same origin is allowed.");
     public static string ChangePasswordHeader => T("修改管理密码", "Change admin password");

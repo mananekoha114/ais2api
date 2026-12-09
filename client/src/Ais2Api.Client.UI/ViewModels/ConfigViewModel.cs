@@ -10,6 +10,7 @@ using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Serialization;
+using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Validation;
 using Ais2Api.Client.Core.Workspace;
@@ -53,8 +54,8 @@ public sealed class ConfigFieldErrors : INotifyPropertyChanged
 /// <summary>
 /// The configuration page: every gateway setting with live local validation through
 /// <see cref="ConfigValidator"/> (each problem shown under its setting), the remote lockout guard for
-/// <c>admin_http_enabled</c>, the config folder and the local hot restart. Saving still sends the whole
-/// configuration.
+/// <c>admin_http_enabled</c>, the config folder and the local hot restart. Saving sends a sparse diff
+/// patch so unchanged and redacted fields (such as credentials in <c>proxy</c>) are preserved.
 /// </summary>
 public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
 {
@@ -100,6 +101,10 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     [ObservableProperty] private bool _adminHttpEnabled = GatewayConfigDefaults.AdminHttpEnabled;
     [ObservableProperty] private string _apiKey = string.Empty;
     [ObservableProperty] private string _cookieImportKey = string.Empty;
+    [ObservableProperty] private bool _hasConfiguredApiKey;
+    [ObservableProperty] private bool _hasConfiguredCookieImportKey;
+    [ObservableProperty] private bool _clearApiKey;
+    [ObservableProperty] private bool _clearCookieImportKey;
     [ObservableProperty] private string _adminOriginsText = string.Empty;
 
     // Browser
@@ -169,6 +174,38 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
 
     partial void OnRestartRequiredChanged(bool value) => OnPropertyChanged(nameof(CanLocalHotRestart));
 
+    partial void OnApiKeyChanged(string value)
+    {
+        if (!string.IsNullOrEmpty(value) && ClearApiKey)
+        {
+            ClearApiKey = false;
+        }
+    }
+
+    partial void OnClearApiKeyChanged(bool value)
+    {
+        if (value && !string.IsNullOrEmpty(ApiKey))
+        {
+            ApiKey = string.Empty;
+        }
+    }
+
+    partial void OnCookieImportKeyChanged(string value)
+    {
+        if (!string.IsNullOrEmpty(value) && ClearCookieImportKey)
+        {
+            ClearCookieImportKey = false;
+        }
+    }
+
+    partial void OnClearCookieImportKeyChanged(bool value)
+    {
+        if (value && !string.IsNullOrEmpty(CookieImportKey))
+        {
+            CookieImportKey = string.Empty;
+        }
+    }
+
     protected override void OnPropertyChanged(PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
@@ -227,6 +264,10 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         AdminOriginsText = c.AdminOrigins is { Count: > 0 } ? string.Join(Environment.NewLine, c.AdminOrigins) : string.Empty;
 
         AdminHttpEnabled = c.AdminHttpEnabled ?? GatewayConfigDefaults.AdminHttpEnabled;
+        HasConfiguredApiKey = !string.IsNullOrEmpty(c.ApiKey);
+        HasConfiguredCookieImportKey = !string.IsNullOrEmpty(c.CookieImportKey);
+        ClearApiKey = false;
+        ClearCookieImportKey = false;
         ApiKey = string.Equals(c.ApiKey, "***", StringComparison.Ordinal) ? string.Empty : (c.ApiKey ?? string.Empty);
         CookieImportKey = string.Equals(c.CookieImportKey, "***", StringComparison.Ordinal) ? string.Empty : (c.CookieImportKey ?? string.Empty);
         CookieImportMaxAccounts = c.CookieImportMaxAccounts ?? GatewayConfigDefaults.CookieImportMaxAccounts;
@@ -344,6 +385,276 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         };
     }
 
+    /// <summary>
+    /// Builds a sparse diff <see cref="GatewayConfigDto"/> containing only fields that changed relative
+    /// to the last loaded snapshot, omitting unaltered or redacted <c>proxy</c> values and emitting
+    /// <c>""</c> for <c>api_key</c> / <c>cookie_import_key</c> when explicitly cleared.
+    /// </summary>
+    public GatewayConfigDto BuildPatchDto()
+    {
+        GatewayConfigDto draft = BuildDraftConfig();
+        GatewayConfigDto? loaded = _loadedConfig;
+
+        string? apiKeyPatch = ClearApiKey
+            ? string.Empty
+            : (!string.IsNullOrEmpty(ApiKey) ? ApiKey : null);
+        string? cookieImportKeyPatch = ClearCookieImportKey
+            ? string.Empty
+            : (!string.IsNullOrEmpty(CookieImportKey) ? CookieImportKey : null);
+
+        string draftProxy = draft.Proxy ?? string.Empty;
+        string? proxyPatch;
+        if (IsRedactedProxy(draftProxy))
+        {
+            proxyPatch = null;
+        }
+        else if (loaded is null)
+        {
+            proxyPatch = draftProxy;
+        }
+        else
+        {
+            string loadedProxy = (loaded.Proxy ?? string.Empty).Trim();
+            proxyPatch = string.Equals(draftProxy, loadedProxy, StringComparison.Ordinal) ? null : draftProxy;
+        }
+
+        if (loaded is null)
+        {
+            return draft with
+            {
+                ApiKey = apiKeyPatch,
+                CookieImportKey = cookieImportKeyPatch,
+                Proxy = proxyPatch,
+            };
+        }
+
+        string loadedBind = (loaded.Bind ?? GatewayConfigDefaults.Bind).Trim();
+        int loadedPort = loaded.Port ?? GatewayConfigDefaults.Port;
+        string loadedDataDir = (loaded.DataDir ?? string.Empty).Trim();
+        IReadOnlyList<string> loadedOrigins = loaded.AdminOrigins ?? [];
+        bool loadedAdminHttp = loaded.AdminHttpEnabled ?? GatewayConfigDefaults.AdminHttpEnabled;
+        int loadedCookieMaxAccounts = loaded.CookieImportMaxAccounts ?? GatewayConfigDefaults.CookieImportMaxAccounts;
+        int loadedCookieTimeout = loaded.CookieImportTimeoutSeconds ?? GatewayConfigDefaults.CookieImportTimeoutSeconds;
+        string loadedBrowserExe = (loaded.BrowserExecutable ?? string.Empty).Trim();
+        bool loadedProxyRelay = loaded.BrowserProxyRelay ?? GatewayConfigDefaults.BrowserProxyRelay;
+        bool loadedHeadless = loaded.Headless ?? GatewayConfigDefaults.Headless;
+        int loadedBrowserIdle = loaded.BrowserIdleSeconds ?? GatewayConfigDefaults.BrowserIdleSeconds;
+        bool loadedIgnoreUnsupported = loaded.IgnoreUnsupportedParameters ?? GatewayConfigDefaults.IgnoreUnsupportedParameters;
+        bool loadedSearchDropFunctions = loaded.SearchModelDropFunctions ?? GatewayConfigDefaults.SearchModelDropFunctions;
+        bool loadedContinuationRetry = loaded.ContinuationRetryEnabled ?? GatewayConfigDefaults.ContinuationRetryEnabled;
+        int loadedKeepalive = loaded.NonstreamKeepaliveSeconds ?? GatewayConfigDefaults.NonstreamKeepaliveSeconds;
+        int loadedRetention = loaded.RequestRetentionDays ?? GatewayConfigDefaults.RequestRetentionDays;
+
+        LimitsDto? limitsPatch = BuildLimitsPatch(draft.Limits, loaded.Limits);
+        CooldownConfigDto? cooldownPatch = BuildCooldownPatch(draft.Cooldown, loaded.Cooldown);
+
+        return new GatewayConfigDto
+        {
+            Bind = string.Equals(draft.Bind, loadedBind, StringComparison.Ordinal) ? null : draft.Bind,
+            Port = draft.Port == loadedPort ? null : draft.Port,
+            DataDir = string.Equals(draft.DataDir, loadedDataDir, StringComparison.Ordinal) ? null : draft.DataDir,
+            AdminOrigins = SequencesEqual(draft.AdminOrigins ?? [], loadedOrigins) ? null : draft.AdminOrigins,
+            AdminHttpEnabled = draft.AdminHttpEnabled == loadedAdminHttp ? null : draft.AdminHttpEnabled,
+            ApiKey = apiKeyPatch,
+            CookieImportKey = cookieImportKeyPatch,
+            CookieImportMaxAccounts = draft.CookieImportMaxAccounts == loadedCookieMaxAccounts ? null : draft.CookieImportMaxAccounts,
+            CookieImportTimeoutSeconds = draft.CookieImportTimeoutSeconds == loadedCookieTimeout ? null : draft.CookieImportTimeoutSeconds,
+            BrowserExecutable = string.Equals(draft.BrowserExecutable, loadedBrowserExe, StringComparison.Ordinal) ? null : draft.BrowserExecutable,
+            Proxy = proxyPatch,
+            BrowserProxyRelay = draft.BrowserProxyRelay == loadedProxyRelay ? null : draft.BrowserProxyRelay,
+            Headless = draft.Headless == loadedHeadless ? null : draft.Headless,
+            BrowserIdleSeconds = draft.BrowserIdleSeconds == loadedBrowserIdle ? null : draft.BrowserIdleSeconds,
+            IgnoreUnsupportedParameters = draft.IgnoreUnsupportedParameters == loadedIgnoreUnsupported ? null : draft.IgnoreUnsupportedParameters,
+            SearchModelDropFunctions = draft.SearchModelDropFunctions == loadedSearchDropFunctions ? null : draft.SearchModelDropFunctions,
+            ContinuationRetryEnabled = draft.ContinuationRetryEnabled == loadedContinuationRetry ? null : draft.ContinuationRetryEnabled,
+            NonstreamKeepaliveSeconds = draft.NonstreamKeepaliveSeconds == loadedKeepalive ? null : draft.NonstreamKeepaliveSeconds,
+            RequestRetentionDays = draft.RequestRetentionDays == loadedRetention ? null : draft.RequestRetentionDays,
+            ModelAliases = JsonEquals(
+                draft.ModelAliases ?? [],
+                loaded.ModelAliases ?? [],
+                UiJsonContext.Default.DictionaryStringString)
+                ? null
+                : (draft.ModelAliases ?? []),
+            ConfiguredModels = JsonEquals(
+                draft.ConfiguredModels ?? [],
+                loaded.ConfiguredModels ?? [],
+                UiJsonContext.Default.ListJsonElement)
+                ? null
+                : (draft.ConfiguredModels ?? []),
+            TierQuotas = JsonEquals(
+                draft.TierQuotas ?? [],
+                loaded.TierQuotas ?? [],
+                UiJsonContext.Default.DictionaryStringDictionaryStringTierLimitDto)
+                ? null
+                : (draft.TierQuotas ?? []),
+            Limits = limitsPatch,
+            Cooldown = cooldownPatch,
+        };
+    }
+
+    internal static bool IsRedactedProxy(string? proxy)
+    {
+        if (string.IsNullOrWhiteSpace(proxy))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = proxy.AsSpan().Trim();
+        int schemeEnd = span.IndexOf("://", StringComparison.Ordinal);
+        ReadOnlySpan<char> authority = schemeEnd >= 0 ? span[(schemeEnd + 3)..] : span;
+        int pathStart = authority.IndexOfAny('/', '?', '#');
+        if (pathStart >= 0)
+        {
+            authority = authority[..pathStart];
+        }
+
+        return authority.StartsWith("***@", StringComparison.Ordinal);
+    }
+
+    private static LimitsDto? BuildLimitsPatch(LimitsDto? draft, LimitsDto? loaded)
+    {
+        if (draft is null)
+        {
+            return null;
+        }
+
+        ulong loadedRequestBytes = loaded?.RequestBytes ?? GatewayConfigDefaults.RequestBytes;
+        ulong loadedObjectBytes = loaded?.ObjectBytes ?? GatewayConfigDefaults.ObjectBytes;
+        ulong loadedRelayBytes = loaded?.RelayBytes ?? GatewayConfigDefaults.RelayBytes;
+        int loadedQueueSize = loaded?.QueueSize ?? GatewayConfigDefaults.QueueSize;
+        int loadedQueueSeconds = loaded?.QueueSeconds ?? GatewayConfigDefaults.QueueSeconds;
+        int loadedResponseHeaderSeconds = loaded?.ResponseHeaderSeconds ?? GatewayConfigDefaults.ResponseHeaderSeconds;
+        int loadedGenerationSeconds = loaded?.GenerationSeconds ?? GatewayConfigDefaults.GenerationSeconds;
+        int loadedStreamIdleSeconds = loaded?.StreamIdleSeconds ?? GatewayConfigDefaults.StreamIdleSeconds;
+        int loadedMaxAttempts = loaded?.MaxAttempts ?? GatewayConfigDefaults.MaxAttempts;
+        int loadedMaxContinuationRetries = loaded?.MaxContinuationRetries ?? GatewayConfigDefaults.MaxContinuationRetries;
+
+        var patch = new LimitsDto
+        {
+            RequestBytes = draft.RequestBytes == loadedRequestBytes ? null : draft.RequestBytes,
+            ObjectBytes = draft.ObjectBytes == loadedObjectBytes ? null : draft.ObjectBytes,
+            RelayBytes = draft.RelayBytes == loadedRelayBytes ? null : draft.RelayBytes,
+            QueueSize = draft.QueueSize == loadedQueueSize ? null : draft.QueueSize,
+            QueueSeconds = draft.QueueSeconds == loadedQueueSeconds ? null : draft.QueueSeconds,
+            ResponseHeaderSeconds = draft.ResponseHeaderSeconds == loadedResponseHeaderSeconds ? null : draft.ResponseHeaderSeconds,
+            GenerationSeconds = draft.GenerationSeconds == loadedGenerationSeconds ? null : draft.GenerationSeconds,
+            StreamIdleSeconds = draft.StreamIdleSeconds == loadedStreamIdleSeconds ? null : draft.StreamIdleSeconds,
+            MaxAttempts = draft.MaxAttempts == loadedMaxAttempts ? null : draft.MaxAttempts,
+            MaxContinuationRetries = draft.MaxContinuationRetries == loadedMaxContinuationRetries ? null : draft.MaxContinuationRetries,
+        };
+
+        return patch.RequestBytes is null &&
+               patch.ObjectBytes is null &&
+               patch.RelayBytes is null &&
+               patch.QueueSize is null &&
+               patch.QueueSeconds is null &&
+               patch.ResponseHeaderSeconds is null &&
+               patch.GenerationSeconds is null &&
+               patch.StreamIdleSeconds is null &&
+               patch.MaxAttempts is null &&
+               patch.MaxContinuationRetries is null
+            ? null
+            : patch;
+    }
+
+    private static CooldownConfigDto? BuildCooldownPatch(CooldownConfigDto? draft, CooldownConfigDto? loaded)
+    {
+        if (draft is null)
+        {
+            return null;
+        }
+
+        bool loadedEnabled = loaded?.Enabled ?? GatewayConfigDefaults.CooldownEnabled;
+        int loadedMinute = loaded?.RateLimitMinuteSeconds ?? GatewayConfigDefaults.CooldownRateLimitMinuteSeconds;
+        int loadedModel = loaded?.RateLimitModelSeconds ?? GatewayConfigDefaults.CooldownRateLimitModelSeconds;
+        int loadedDay = loaded?.RateLimitDaySeconds ?? GatewayConfigDefaults.CooldownRateLimitDaySeconds;
+        bool loadedDailyReset = loaded?.DailyResetCooldownEnabled ?? GatewayConfigDefaults.CooldownDailyResetEnabled;
+        int loadedPermission = loaded?.PermissionSeconds ?? GatewayConfigDefaults.CooldownPermissionSeconds;
+        int loadedAuth = loaded?.AuthSeconds ?? GatewayConfigDefaults.CooldownAuthSeconds;
+        bool loadedRetryAfter = loaded?.RespectRetryAfter ?? GatewayConfigDefaults.CooldownRespectRetryAfter;
+        int loadedProbe = loaded?.ProbeIntervalSeconds ?? GatewayConfigDefaults.CooldownProbeIntervalSeconds;
+        int loadedCongestion = loaded?.CongestionWindowSeconds ?? GatewayConfigDefaults.CooldownCongestionWindowSeconds;
+
+        var patch = new CooldownConfigDto
+        {
+            Enabled = draft.Enabled == loadedEnabled ? null : draft.Enabled,
+            RateLimitMinuteSeconds = draft.RateLimitMinuteSeconds == loadedMinute ? null : draft.RateLimitMinuteSeconds,
+            RateLimitModelSeconds = draft.RateLimitModelSeconds == loadedModel ? null : draft.RateLimitModelSeconds,
+            RateLimitDaySeconds = draft.RateLimitDaySeconds == loadedDay ? null : draft.RateLimitDaySeconds,
+            DailyResetCooldownEnabled = draft.DailyResetCooldownEnabled == loadedDailyReset ? null : draft.DailyResetCooldownEnabled,
+            PermissionSeconds = draft.PermissionSeconds == loadedPermission ? null : draft.PermissionSeconds,
+            AuthSeconds = draft.AuthSeconds == loadedAuth ? null : draft.AuthSeconds,
+            RespectRetryAfter = draft.RespectRetryAfter == loadedRetryAfter ? null : draft.RespectRetryAfter,
+            ProbeIntervalSeconds = draft.ProbeIntervalSeconds == loadedProbe ? null : draft.ProbeIntervalSeconds,
+            CongestionWindowSeconds = draft.CongestionWindowSeconds == loadedCongestion ? null : draft.CongestionWindowSeconds,
+        };
+
+        return patch.Enabled is null &&
+               patch.RateLimitMinuteSeconds is null &&
+               patch.RateLimitModelSeconds is null &&
+               patch.RateLimitDaySeconds is null &&
+               patch.DailyResetCooldownEnabled is null &&
+               patch.PermissionSeconds is null &&
+               patch.AuthSeconds is null &&
+               patch.RespectRetryAfter is null &&
+               patch.ProbeIntervalSeconds is null &&
+               patch.CongestionWindowSeconds is null
+            ? null
+            : patch;
+    }
+
+    private static bool SequencesEqual(IReadOnlyList<string> left, IReadOnlyList<string> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool JsonEquals<T>(T left, T right, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
+    {
+        string leftJson = JsonSerializer.Serialize(left, typeInfo);
+        string rightJson = JsonSerializer.Serialize(right, typeInfo);
+        return string.Equals(leftJson, rightJson, StringComparison.Ordinal);
+    }
+
+    private static GatewayConfigDto MergeLoadedConfig(
+        GatewayConfigDto? previous,
+        GatewayConfigDto draft,
+        GatewayConfigDto patch)
+    {
+        string? nextApiKey = patch.ApiKey switch
+        {
+            null => previous?.ApiKey,
+            "" => null,
+            _ => "***",
+        };
+        string? nextCookieImportKey = patch.CookieImportKey switch
+        {
+            null => previous?.CookieImportKey,
+            "" => null,
+            _ => "***",
+        };
+        string? nextProxy = patch.Proxy ?? previous?.Proxy;
+
+        return draft with
+        {
+            ApiKey = nextApiKey,
+            CookieImportKey = nextCookieImportKey,
+            Proxy = nextProxy,
+        };
+    }
+
     private Dictionary<string, string>? ParseAliases() =>
         string.IsNullOrWhiteSpace(ModelAliasesJson)
             ? null
@@ -412,6 +723,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
 
         AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         GatewayConfigDto draft = BuildDraftConfig();
+        GatewayConfigDto patchDto = BuildPatchDto();
 
         bool? confirmRemoteLockout = null;
         bool isRemoteSession = Context.ActiveGateway?.Profile.Kind == GatewayProfileKind.RemoteWss ||
@@ -433,14 +745,29 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
             confirmRemoteLockout = true;
         }
 
-        JsonElement patch = JsonSerializer.SerializeToElement(draft, AcpJsonContext.Default.GatewayConfigDto);
+        JsonElement patch = JsonSerializer.SerializeToElement(patchDto, AcpJsonContext.Default.GatewayConfigDto);
         await session.ValidateConfigAsync(patch).ConfigureAwait(false);
         ConfigSavedDto saved = await session.PatchConfigAsync(patch, confirmRemoteLockout).ConfigureAwait(false);
 
         Context.Dispatcher.Post(() =>
         {
-            _loadedConfig = draft;
-            RestartRequired = saved.RestartRequired;
+            GatewayConfigDto nextLoaded = MergeLoadedConfig(_loadedConfig, draft, patchDto);
+            _applying = true;
+            try
+            {
+                _loadedConfig = nextLoaded;
+                HasConfiguredApiKey = !string.IsNullOrEmpty(nextLoaded.ApiKey);
+                HasConfiguredCookieImportKey = !string.IsNullOrEmpty(nextLoaded.CookieImportKey);
+                ClearApiKey = false;
+                ClearCookieImportKey = false;
+                ApiKey = string.Empty;
+                CookieImportKey = string.Empty;
+                RestartRequired = saved.RestartRequired;
+            }
+            finally
+            {
+                _applying = false;
+            }
         });
 
         string detail = saved.RestartRequired
@@ -453,7 +780,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     public Task SaveAndHotRestartAsync() => RunSafelyAsync(async () =>
     {
         await SaveAsync().ConfigureAwait(false);
-        if (HasError || HasValidationIssues)
+        if (LastException is not null || HasError || HasValidationIssues)
         {
             return;
         }
@@ -472,6 +799,21 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
             using (Context.BeginIntentionalLocalLifecycle())
             {
                 await host.RestartAsync().ConfigureAwait(false);
+            }
+
+            string effectiveDataDir = PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
+            GatewayWorkspaceEntry? localEntry = Context.Workspace.GetGateway(WorkspaceConnectViewModel.LocalProfileId);
+            if (localEntry is not null &&
+                !string.Equals(localEntry.Profile.DataDir, effectiveDataDir, StringComparison.Ordinal))
+            {
+                bool shouldReconnect = localEntry.Session is not null ||
+                    string.Equals(Context.Workspace.ActiveGatewayId, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal);
+                Context.Workspace.UpdateProfile(localEntry.Profile with { DataDir = effectiveDataDir });
+                if (shouldReconnect)
+                {
+                    await Context.Workspace.DisconnectAsync(WorkspaceConnectViewModel.LocalProfileId).ConfigureAwait(false);
+                    await Context.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId).ConfigureAwait(false);
+                }
             }
 
             Context.Dispatcher.Post(() => RestartRequired = false);

@@ -32,6 +32,7 @@ void import_legacy_usage(sqlite3 *state, const fs::path &usage_path);
 void correct_legacy_usage(sqlite3 *usage);
 void drop_legacy_usage(sqlite3 *state);
 void finish_usage_open(sqlite3 *usage, const std::vector<std::string> &account_ids);
+BrowserFingerprint read_fingerprint(sqlite3 *db, std::string_view id);
 std::string sqlite_path(const fs::path &path) {
     auto u = path.u8string();
     return std::string(reinterpret_cast<const char *>(u.data()), u.size());
@@ -669,6 +670,130 @@ void Store::put_account(const Account &a) {
         throw Error(400, "invalid_account", "Account ID required");
     copy.storage_state = state(copy.storage_state);
     impl_->run([&] { impl_->put(copy); });
+}
+json::array Store::import_vault_accounts(const std::vector<VaultAccountRecord> &input,
+                                         const Config &config) {
+    std::vector<VaultAccountRecord> records = input;
+    for (auto &rec : records) {
+        if (rec.account.id.empty())
+            throw Error(400, "invalid_vault_payload", "Vault account entry missing id");
+        rec.account.storage_state = state(rec.account.storage_state);
+        if (rec.seed && (*rec.seed < 10000 || *rec.seed > 99999))
+            throw Error(400, "invalid_vault_payload", "Vault fingerprint seed must be in 10000..99999");
+        if (rec.timezone && !rec.timezone->empty() && !valid_timezone(*rec.timezone))
+            throw Error(400, "invalid_timezone", "Timezone must be an IANA name such as Asia/Shanghai");
+        if (rec.locale && !rec.locale->empty() && !valid_locale(*rec.locale))
+            throw Error(400, "invalid_locale", "Locale must be a language tag such as zh-CN");
+        if (rec.backend && !rec.backend->empty()) {
+            if (!valid_account_backend(*rec.backend))
+                throw Error(400, "invalid_vault_payload", "Invalid vault account backend");
+            if (*rec.backend == "spidermonkey" && !spidermonkey_available())
+                *rec.backend = "auto";
+        }
+        if (!rec.benefit_tier.empty() && !known_tier(rec.benefit_tier))
+            throw Error(400, "invalid_vault_payload", "Invalid vault benefit_tier");
+        if (rec.firefox_identity) {
+            const auto *id_seed = rec.firefox_identity->if_contains("seed");
+            if (!id_seed || !(id_seed->is_int64() || id_seed->is_uint64()))
+                throw Error(400, "invalid_vault_payload", "Vault firefox_identity missing integer seed");
+            const std::int64_t seed_num = id_seed->is_int64()
+                ? id_seed->as_int64()
+                : static_cast<std::int64_t>(std::min<std::uint64_t>(
+                      id_seed->as_uint64(),
+                      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())));
+            if (seed_num < 10000 || seed_num > 99999)
+                throw Error(400, "invalid_vault_payload", "Vault firefox_identity seed must be in 10000..99999");
+        }
+    }
+
+    const std::string fallback_backend(adopted_backend(config.browser_backend));
+    return impl_->run([&] {
+        json::array summaries;
+        exec(impl_->db, "BEGIN IMMEDIATE");
+        try {
+            const auto now = unix_seconds();
+            for (const auto &rec : records) {
+                impl_->put(rec.account);
+                auto fp = read_fingerprint(impl_->db, rec.account.id);
+                if (rec.seed && *rec.seed != fp.seed) {
+                    Statement s(impl_->db, "UPDATE fingerprints SET seed=?,firefox='' WHERE account=?");
+                    s.integer(1, *rec.seed);
+                    s.text(2, rec.account.id);
+                    s.row();
+                    fp.seed = *rec.seed;
+                }
+                if (rec.timezone || rec.locale) {
+                    if (rec.timezone) fp.timezone = *rec.timezone;
+                    if (rec.locale) fp.locale = *rec.locale;
+                    Statement s(impl_->db, "UPDATE fingerprints SET timezone=?,locale=? WHERE account=?");
+                    s.text(1, fp.timezone);
+                    s.text(2, fp.locale);
+                    s.text(3, rec.account.id);
+                    s.row();
+                }
+                if (rec.backend && !rec.backend->empty()) {
+                    Statement s(impl_->db, "UPDATE fingerprints SET backend=? WHERE account=?");
+                    s.text(1, *rec.backend);
+                    s.text(2, rec.account.id);
+                    s.row();
+                    Statement switched(impl_->db, "DELETE FROM account_backend_switches WHERE account_id=?");
+                    switched.text(1, rec.account.id);
+                    switched.row();
+                }
+                if (!rec.benefit_tier.empty()) {
+                    Statement s(impl_->db,
+                                "INSERT INTO account_tiers(account,tier,checked_at) "
+                                "SELECT id,?,? FROM accounts WHERE id=? "
+                                "ON CONFLICT(account) DO UPDATE SET tier=excluded.tier,checked_at=excluded.checked_at");
+                    s.text(1, rec.benefit_tier);
+                    s.integer(2, now);
+                    s.text(3, rec.account.id);
+                    s.row();
+                }
+                if (rec.firefox_identity) {
+                    const auto *id_seed = rec.firefox_identity->if_contains("seed");
+                    const std::int64_t seed_num = id_seed->is_int64()
+                        ? id_seed->as_int64()
+                        : static_cast<std::int64_t>(id_seed->as_uint64());
+                    Statement s(impl_->db, "UPDATE fingerprints SET firefox=? WHERE account=? AND seed=?");
+                    s.text(1, json::serialize(*rec.firefox_identity));
+                    s.text(2, rec.account.id);
+                    s.integer(3, seed_num);
+                    s.row();
+                }
+            }
+            {
+                Statement adopt(impl_->db, "UPDATE fingerprints SET backend=? WHERE backend=''");
+                adopt.text(1, fallback_backend);
+                adopt.row();
+            }
+            for (const auto &rec : records) {
+                const auto final_fp = read_fingerprint(impl_->db, rec.account.id);
+                const std::string final_backend =
+                    final_fp.backend.empty() ? fallback_backend : final_fp.backend;
+                std::string tier;
+                {
+                    Statement ts(impl_->db, "SELECT tier FROM account_tiers WHERE account=?");
+                    ts.text(1, rec.account.id);
+                    if (ts.row()) tier = ts.str(0);
+                }
+                summaries.push_back(json::object{
+                    {"id", rec.account.id},
+                    {"name", rec.account.name},
+                    {"email", rec.account.email},
+                    {"auth_user", rec.account.auth_user},
+                    {"disabled", rec.account.disabled},
+                    {"benefit_tier", std::move(tier)},
+                    {"backend", final_backend},
+                    {"effective_backend", effective_backend(final_backend, config.browser_backend)}});
+            }
+            exec(impl_->db, "COMMIT");
+        } catch (...) {
+            exec(impl_->db, "ROLLBACK");
+            throw;
+        }
+        return summaries;
+    });
 }
 std::optional<json::object> Store::refresh_cookies(std::string_view id, const json::object &expected,
                                                    const json::array &cookies) {
@@ -1887,13 +2012,56 @@ void Store::recover_requests() {
 }
 void Store::prune_requests(std::int64_t before) {
     impl_->usage->run([&] {
+        constexpr int batch_limit = 1000;
+        constexpr int max_batches = 100;
         exec(impl_->usage->db, "BEGIN IMMEDIATE");
         try {
-            Statement s(impl_->usage->db, "DELETE FROM request_history WHERE seq IN (SELECT seq FROM request_history WHERE terminal=1 AND created_at<? LIMIT 1000)");
-            s.integer(1, before); s.row();
-            if (sqlite3_changes(impl_->usage->db)) {
-                Statement m(impl_->usage->db, "UPDATE meta SET v=CAST(MAX(CAST(v AS INTEGER),?) AS TEXT) WHERE k='usage_detail_since'");
-                m.integer(1, before); m.row();
+            bool deleted_any = false;
+            bool drained = false;
+            std::int64_t max_deleted_created_at = 0;
+            for (int batch = 0; batch < max_batches; ++batch) {
+                std::int64_t batch_max = 0;
+                {
+                    Statement q(impl_->usage->db,
+                                "SELECT MAX(created_at) FROM ("
+                                "SELECT created_at FROM request_history WHERE terminal=1 AND created_at<? "
+                                "ORDER BY created_at ASC, seq ASC LIMIT 1000)");
+                    q.integer(1, before);
+                    if (q.row() && sqlite3_column_type(q.p, 0) != SQLITE_NULL)
+                        batch_max = static_cast<std::int64_t>(sqlite3_column_int64(q.p, 0));
+                }
+                Statement s(impl_->usage->db,
+                            "DELETE FROM request_history WHERE seq IN ("
+                            "SELECT seq FROM request_history WHERE terminal=1 AND created_at<? "
+                            "ORDER BY created_at ASC, seq ASC LIMIT 1000)");
+                s.integer(1, before);
+                s.row();
+                const int deleted = sqlite3_changes(impl_->usage->db);
+                if (deleted > 0) {
+                    deleted_any = true;
+                    max_deleted_created_at = std::max(max_deleted_created_at, batch_max);
+                }
+                if (deleted < batch_limit) {
+                    drained = true;
+                    break;
+                }
+            }
+            if (deleted_any) {
+                std::int64_t next_since = before;
+                if (!drained) {
+                    Statement rem(impl_->usage->db,
+                                  "SELECT MIN(created_at) FROM request_history WHERE terminal=1 AND created_at<?");
+                    rem.integer(1, before);
+                    if (rem.row() && sqlite3_column_type(rem.p, 0) != SQLITE_NULL) {
+                        const auto oldest_remaining =
+                            static_cast<std::int64_t>(sqlite3_column_int64(rem.p, 0));
+                        next_since = std::min(max_deleted_created_at, oldest_remaining);
+                    }
+                }
+                Statement m(impl_->usage->db,
+                            "UPDATE meta SET v=CAST(MAX(CAST(v AS INTEGER),?) AS TEXT) WHERE k='usage_detail_since'");
+                m.integer(1, next_since);
+                m.row();
             }
             exec(impl_->usage->db, "COMMIT");
         } catch (...) { exec(impl_->usage->db, "ROLLBACK"); throw; }

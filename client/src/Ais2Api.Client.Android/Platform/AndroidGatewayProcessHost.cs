@@ -52,39 +52,68 @@ public sealed class AndroidGatewayProcessHost : IGatewayProcessHost
         RunCliJsonAsync(["init", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
 
     public Task<JsonElement> DoctorAsync(CancellationToken cancellationToken = default) =>
-        RunCliJsonAsync(["doctor", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+        RunCliJsonAsync(BuildConfigCliArguments("doctor"), null, cancellationToken);
 
     public Task<JsonElement> DiagnosticsReportAsync(CancellationToken cancellationToken = default) =>
-        RunCliJsonAsync(["diagnostics", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir], null, cancellationToken);
+        RunCliJsonAsync(BuildConfigCliArguments("diagnostics"), null, cancellationToken);
+
+    private IReadOnlyList<string> BuildConfigCliArguments(string command)
+    {
+        var args = new List<string> { command, "--config", Paths.ConfigFile };
+        if (!File.Exists(Paths.ConfigFile))
+        {
+            args.Add("--data-dir");
+            args.Add(Paths.DataDir);
+        }
+
+        return args;
+    }
+
+    private string EffectiveDataDir() =>
+        PathResolutionRules.ResolveEffectiveDataDir(Paths.ConfigFile, Paths.DataDir);
 
     public async Task<JsonElement> RunSetupAsync(
         string? backend = null,
         Action<string>? onProgressLine = null,
         CancellationToken cancellationToken = default)
     {
-        bool restartAfter = CurrentState.Running && !CurrentState.AttachedExternal;
-        if (restartAfter)
-        {
-            await StopOwnedAsync(cancellationToken).ConfigureAwait(false);
-        }
-
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var args = new List<string> { "setup", "--yes", "--config", Paths.ConfigFile, "--data-dir", Paths.DataDir };
-            if (!string.IsNullOrWhiteSpace(backend))
+            bool restartAfter = CurrentState.Running && !CurrentState.AttachedExternal;
+            if (restartAfter)
             {
-                args.Add("--backend");
-                args.Add(backend.Trim());
+                await StopOwnedLockedAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return await RunCliJsonAsync(args, onProgressLine, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var args = new List<string> { "setup", "--yes", "--config", Paths.ConfigFile };
+                if (!File.Exists(Paths.ConfigFile))
+                {
+                    args.Add("--data-dir");
+                    args.Add(Paths.DataDir);
+                }
+
+                if (!string.IsNullOrWhiteSpace(backend))
+                {
+                    args.Add("--backend");
+                    args.Add(backend.Trim());
+                }
+
+                return await RunCliJsonAsync(args, onProgressLine, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (restartAfter && Volatile.Read(ref _disposed) == 0 && !cancellationToken.IsCancellationRequested)
+                {
+                    await StartOrAttachLockedAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
-            if (restartAfter && Volatile.Read(ref _disposed) == 0 && !cancellationToken.IsCancellationRequested)
-            {
-                await StartOrAttachAsync(CancellationToken.None).ConfigureAwait(false);
-            }
+            _gate.Release();
         }
     }
 
@@ -93,38 +122,7 @@ public sealed class AndroidGatewayProcessHost : IGatewayProcessHost
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            bool existedBefore = File.Exists(Paths.ConfigFile);
-
-            var intent = new Intent(_context, typeof(GatewayForegroundService));
-            intent.SetAction(GatewayForegroundService.ActionStart);
-            _context.StartForegroundService(intent);
-
-            long deadline = Environment.TickCount64 + (long)_startupTimeout.TotalMilliseconds;
-            while (Environment.TickCount64 < deadline)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                StatusDto? status = await GatewayForegroundService
-                    .TryProbeLocalIpcStatusAsync(Paths.DataDir, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (status is { Running: true })
-                {
-                    GatewayHostState current = CurrentState;
-                    return new GatewayBootstrapResult
-                    {
-                        LocalBaseUrl = GatewayForegroundService.ReadLocalBaseUrl(Paths.ConfigFile),
-                        DataDir = Paths.DataDir,
-                        InitializedNow = !existedBefore,
-                        AttachedExternal = current.AttachedExternal,
-                    };
-                }
-
-                await Task.Delay(150, cancellationToken).ConfigureAwait(false);
-            }
-
-            throw new TimeoutException(
-                $"Timed out waiting {_startupTimeout.TotalSeconds:0}s for Android GatewayForegroundService startup.");
+            return await StartOrAttachLockedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -132,25 +130,67 @@ public sealed class AndroidGatewayProcessHost : IGatewayProcessHost
         }
     }
 
+    private async Task<GatewayBootstrapResult> StartOrAttachLockedAsync(CancellationToken cancellationToken)
+    {
+        bool existedBefore = File.Exists(Paths.ConfigFile);
+
+        var intent = new Intent(_context, typeof(GatewayForegroundService));
+        intent.SetAction(GatewayForegroundService.ActionStart);
+        _context.StartForegroundService(intent);
+
+        long deadline = Environment.TickCount64 + (long)_startupTimeout.TotalMilliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            string effectiveDataDir = EffectiveDataDir();
+            StatusDto? status = await GatewayForegroundService
+                .TryProbeLocalIpcStatusAsync(effectiveDataDir, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (status is { Running: true })
+            {
+                GatewayHostState current = CurrentState;
+                return new GatewayBootstrapResult
+                {
+                    LocalBaseUrl = GatewayForegroundService.ReadLocalBaseUrl(Paths.ConfigFile),
+                    DataDir = effectiveDataDir,
+                    InitializedNow = !existedBefore,
+                    AttachedExternal = current.AttachedExternal,
+                };
+            }
+
+            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+        }
+
+        throw new TimeoutException(
+            $"Timed out waiting {_startupTimeout.TotalSeconds:0}s for Android GatewayForegroundService startup.");
+    }
+
     public async Task StopOwnedAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var intent = new Intent(_context, typeof(GatewayForegroundService));
-            intent.SetAction(GatewayForegroundService.ActionStop);
-            _context.StartService(intent);
-
-            long deadline = Environment.TickCount64 + 6000;
-            while (Environment.TickCount64 < deadline && CurrentState.Running)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                await Task.Delay(120, cancellationToken).ConfigureAwait(false);
-            }
+            await StopOwnedLockedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private async Task StopOwnedLockedAsync(CancellationToken cancellationToken)
+    {
+        var intent = new Intent(_context, typeof(GatewayForegroundService));
+        intent.SetAction(GatewayForegroundService.ActionStop);
+        _context.StartService(intent);
+
+        long deadline = Environment.TickCount64 + 6000;
+        while (Environment.TickCount64 < deadline && CurrentState.Running)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(120, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -159,7 +199,7 @@ public sealed class AndroidGatewayProcessHost : IGatewayProcessHost
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await GatewayForegroundService.TrySendAcpServiceStopAsync(Paths.DataDir, cancellationToken)
+            await GatewayForegroundService.TrySendAcpServiceStopAsync(EffectiveDataDir(), cancellationToken)
                 .ConfigureAwait(false);
             AndroidGatewayStateBus.Publish(new GatewayHostState
             {

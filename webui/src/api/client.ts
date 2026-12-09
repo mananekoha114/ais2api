@@ -91,9 +91,10 @@ async function parseError(response: Response): Promise<ApiError> {
 }
 
 export async function rawRequest(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
+  const sentKey = options.adminKey ?? session.adminKey
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    Authorization: `Bearer ${options.adminKey ?? session.adminKey}`,
+    Authorization: `Bearer ${sentKey}`,
     ...options.headers,
   }
   let body: string | undefined
@@ -112,10 +113,18 @@ export async function rawRequest(method: string, path: string, options: RequestO
   }
   if (!response.ok) {
     const error = await parseError(response)
+    // Only mutate the active session when this response belongs to the current key;
+    // stale responses from before a password change or re-login must not sign out
+    // or re-lock the new session.
+    const sameSession = Boolean(session.adminKey) && session.adminKey === sentKey
     // A rejected key while signed in ends the session (key rotated or revoked).
-    if (response.status === 401 && options.adminKey === undefined && session.adminKey) signOut('管理密钥已失效，请重新登录。')
+    if (response.status === 401 && options.adminKey === undefined && sameSession) {
+      signOut('管理密钥已失效，请重新登录。')
+    }
     // The default password only unlocks the password change; App routes there.
-    if (error.reason === 'admin_password_change_required' && session.adminKey) session.mustChangePassword = true
+    if (error.reason === 'admin_password_change_required' && sameSession) {
+      session.mustChangePassword = true
+    }
     throw error
   }
   return response
@@ -139,11 +148,19 @@ export const enc = encodeURIComponent
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, ms)
-    signal?.addEventListener('abort', () => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => {
       clearTimeout(timer)
       reject(new DOMException('Aborted', 'AbortError'))
-    })
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 
 /**

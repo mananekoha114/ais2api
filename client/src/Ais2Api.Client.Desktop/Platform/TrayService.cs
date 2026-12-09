@@ -378,6 +378,8 @@ public sealed class TrayService : IDisposable
     private readonly IClassicDesktopStyleApplicationLifetime _desktopLifetime;
     private ITrayPeer? _peer;
     private bool _exitingExplicitly;
+    private int _cleanExitInProgress;
+    private int _confirmExitInProgress;
     private bool _disposed;
 
     public TrayService(
@@ -422,19 +424,29 @@ public sealed class TrayService : IDisposable
 
     public async Task RequestCleanExitAsync()
     {
-        _exitingExplicitly = true;
-        using (_shell.NotificationCenter.BeginIntentionalLocalLifecycle())
+        if (Interlocked.Exchange(ref _cleanExitInProgress, 1) != 0)
         {
-            if (_shell.Context.LocalGatewayHost is { IsSupported: true } host &&
-                host.CurrentState.Running &&
-                !host.CurrentState.AttachedExternal)
-            {
-                await host.StopOwnedAsync().ConfigureAwait(true);
-            }
+            return;
         }
 
-        await _shell.DisposeAsync().ConfigureAwait(true);
-        _desktopLifetime.Shutdown(0);
+        _exitingExplicitly = true;
+        try
+        {
+            using (_shell.NotificationCenter.BeginIntentionalLocalLifecycle())
+            {
+                if (_shell.Context.LocalGatewayHost is { IsSupported: true } host &&
+                    host.CurrentState.Running &&
+                    !host.CurrentState.AttachedExternal)
+                {
+                    await host.StopOwnedAsync().ConfigureAwait(true);
+                }
+            }
+        }
+        finally
+        {
+            await _shell.DisposeAsync().ConfigureAwait(true);
+            _desktopLifetime.Shutdown(0);
+        }
     }
 
     internal TrayMenuState BuildMenuState()
@@ -571,25 +583,33 @@ public sealed class TrayService : IDisposable
 
     private void OnMainWindowClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (_exitingExplicitly)
+        if (HandleMainWindowClosing(e.CloseReason, e.IsProgrammatic))
         {
-            return;
+            e.Cancel = true;
+        }
+    }
+
+    internal bool HandleMainWindowClosing(WindowCloseReason closeReason, bool isProgrammatic)
+    {
+        if (_exitingExplicitly ||
+            isProgrammatic ||
+            closeReason is WindowCloseReason.OSShutdown or WindowCloseReason.ApplicationShutdown)
+        {
+            return false;
         }
 
         // macOS standard: close button hides window preserving Dock + MenuBar icon.
         if (OperatingSystem.IsMacOS())
         {
-            e.Cancel = true;
             _mainWindow.Hide();
-            return;
+            return true;
         }
 
         // Windows & Linux with tray host: minimize to tray when enabled.
         if (_shell.Context.SystemIntegration.SupportsTray && _shell.Context.Settings.Current.CloseToTray)
         {
-            e.Cancel = true;
             _mainWindow.Hide();
-            return;
+            return true;
         }
 
         // Anti-ghost-process guard (Linux without tray or CloseToTray disabled):
@@ -598,23 +618,37 @@ public sealed class TrayService : IDisposable
             host.CurrentState.Running &&
             !host.CurrentState.AttachedExternal)
         {
-            e.Cancel = true;
             _ = ConfirmAndExitWithoutTrayAsync();
+            return true;
         }
+
+        return false;
     }
 
-    private async Task ConfirmAndExitWithoutTrayAsync()
+    internal async Task ConfirmAndExitWithoutTrayAsync()
     {
-        bool stopService = await _shell.Context.Dialogs.ConfirmAsync(
-                Tr.ExitClientTitle,
-                Tr.ExitClientMessage,
-                Tr.StopAndExit,
-                Tr.Cancel)
-            .ConfigureAwait(true);
-
-        if (stopService)
+        if (Interlocked.CompareExchange(ref _confirmExitInProgress, 1, 0) != 0)
         {
-            await RequestCleanExitAsync().ConfigureAwait(true);
+            return;
+        }
+
+        try
+        {
+            bool stopService = await _shell.Context.Dialogs.ConfirmAsync(
+                    Tr.ExitClientTitle,
+                    Tr.ExitClientMessage,
+                    Tr.StopAndExit,
+                    Tr.Cancel)
+                .ConfigureAwait(true);
+
+            if (stopService)
+            {
+                await RequestCleanExitAsync().ConfigureAwait(true);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _confirmExitInProgress, 0);
         }
     }
 

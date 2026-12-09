@@ -131,20 +131,34 @@
           <ToggleSwitch IsChecked="{Binding AdminHttpEnabled}" AutomationProperties.Name="{x:Static l:Tr.AdminHttpHeader}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="key_multiple" Header="{x:Static l:Tr.ApiKeyHeader}" Description="{x:Static l:Tr.ApiKeyDescription}" ErrorText="{Binding FieldErrors[api_key]}">
-          <TextBox Classes="revealPasswordButton field"
-                   Width="240"
-                   PasswordChar="●"
-                   Text="{Binding ApiKey}"
-                   PlaceholderText="{x:Static l:Tr.KeepSecretPlaceholder}"
-                   AutomationProperties.Name="{x:Static l:Tr.ApiKeyHeader}" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBox Classes="revealPasswordButton field"
+                     Width="240"
+                     PasswordChar="●"
+                     Text="{Binding ApiKey}"
+                     PlaceholderText="{x:Static l:Tr.KeepSecretPlaceholder}"
+                     AutomationProperties.Name="{x:Static l:Tr.ApiKeyHeader}" />
+            <CheckBox Content="{x:Static l:Tr.ClearSecretKey}"
+                      IsChecked="{Binding ClearApiKey}"
+                      IsEnabled="{Binding HasConfiguredApiKey}"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="{x:Static l:Tr.ClearApiKeyAutomationName}" />
+          </StackPanel>
         </c:SettingsCard>
         <c:SettingsCard Icon="person_key" Header="{x:Static l:Tr.CookieImportKeyHeader}" Description="{x:Static l:Tr.CookieImportKeyDescription}" ErrorText="{Binding FieldErrors[cookie_import_key]}">
-          <TextBox Classes="revealPasswordButton field"
-                   Width="240"
-                   PasswordChar="●"
-                   Text="{Binding CookieImportKey}"
-                   PlaceholderText="{x:Static l:Tr.KeepSecretPlaceholder}"
-                   AutomationProperties.Name="{x:Static l:Tr.CookieImportKeyHeader}" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBox Classes="revealPasswordButton field"
+                     Width="240"
+                     PasswordChar="●"
+                     Text="{Binding CookieImportKey}"
+                     PlaceholderText="{x:Static l:Tr.KeepSecretPlaceholder}"
+                     AutomationProperties.Name="{x:Static l:Tr.CookieImportKeyHeader}" />
+            <CheckBox Content="{x:Static l:Tr.ClearSecretKey}"
+                      IsChecked="{Binding ClearCookieImportKey}"
+                      IsEnabled="{Binding HasConfiguredCookieImportKey}"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="{x:Static l:Tr.ClearCookieImportKeyAutomationName}" />
+          </StackPanel>
         </c:SettingsCard>
         <c:SettingsCard Icon="link"
                         Header="{x:Static l:Tr.AdminOriginsHeader}"

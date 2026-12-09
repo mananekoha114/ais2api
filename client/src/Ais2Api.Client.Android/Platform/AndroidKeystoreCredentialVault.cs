@@ -61,7 +61,7 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            AndroidKeystoreVaultDocument doc = LoadDocumentLocked();
+            AndroidKeystoreVaultDocument doc = LoadDocumentLocked(throwOnError: true);
             doc.Entries[key] = EncryptSecret(secret);
             SaveDocumentLocked(doc);
         }
@@ -83,7 +83,7 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            AndroidKeystoreVaultDocument doc = LoadDocumentLocked();
+            AndroidKeystoreVaultDocument doc = LoadDocumentLocked(throwOnError: false);
             if (!doc.Entries.TryGetValue(key, out AndroidKeystoreVaultEntry? entry))
             {
                 return null;
@@ -136,7 +136,7 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
                 return;
             }
 
-            AndroidKeystoreVaultDocument doc = LoadDocumentLocked();
+            AndroidKeystoreVaultDocument doc = LoadDocumentLocked(throwOnError: true);
             if (doc.Entries.Remove(key))
             {
                 SaveDocumentLocked(doc);
@@ -148,7 +148,7 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         }
     }
 
-    private AndroidKeystoreVaultDocument LoadDocumentLocked()
+    private AndroidKeystoreVaultDocument LoadDocumentLocked(bool throwOnError)
     {
         if (!File.Exists(_vaultFilePath))
         {
@@ -158,11 +158,28 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         try
         {
             byte[] bytes = File.ReadAllBytes(_vaultFilePath);
-            return JsonSerializer.Deserialize(bytes, AndroidJsonContext.Default.AndroidKeystoreVaultDocument)
-                ?? new AndroidKeystoreVaultDocument();
+            AndroidKeystoreVaultDocument? doc = JsonSerializer.Deserialize(
+                bytes,
+                AndroidJsonContext.Default.AndroidKeystoreVaultDocument);
+            if (doc is null)
+            {
+                if (throwOnError)
+                {
+                    throw new InvalidDataException("Android Keystore credential vault payload deserialized to null.");
+                }
+
+                return new AndroidKeystoreVaultDocument();
+            }
+
+            return doc;
         }
         catch
         {
+            if (throwOnError)
+            {
+                throw;
+            }
+
             return new AndroidKeystoreVaultDocument();
         }
     }
@@ -176,11 +193,31 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         }
 
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(document, AndroidJsonContext.Default.AndroidKeystoreVaultDocument);
-        string tempPath = $"{_vaultFilePath}.tmp.{Environment.ProcessId}";
-        File.WriteAllBytes(tempPath, json);
-        File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.Move(tempPath, _vaultFilePath, overwrite: true);
-        File.SetUnixFileMode(_vaultFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        string tempPath = $"{_vaultFilePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tempPath, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            }))
+            {
+                fs.Write(json);
+                fs.Flush(flushToDisk: true);
+            }
+
+            File.Move(tempPath, _vaultFilePath, overwrite: true);
+            File.SetUnixFileMode(_vaultFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
     }
 
     private static AndroidKeystoreVaultEntry EncryptSecret(string plaintext)
@@ -206,7 +243,7 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         }
         finally
         {
-            Array.Clear(plainBytes, 0, plainBytes.Length);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(plainBytes);
         }
     }
 
@@ -229,7 +266,7 @@ public sealed class AndroidKeystoreCredentialVault : ICredentialVault
         }
         finally
         {
-            Array.Clear(plainBytes, 0, plainBytes.Length);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(plainBytes);
         }
     }
 

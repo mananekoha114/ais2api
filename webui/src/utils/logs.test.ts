@@ -357,4 +357,54 @@ describe('redacted export', () => {
     expect(exported).not.toContain('very_secret_cookie_value')
     expect(exported).not.toContain('acc_abc123')
   })
+
+  it('redacts API/cookie/proxy headers, proxy URL credentials, query secrets, SAPISIDHASH, and sensitive arrays', () => {
+    const raw = [
+      'x-api-key: synthetic-api-key-value',
+      'X-Goog-Api-Key: synthetic-goog-key-value',
+      'X-Cookie-Import-Key: synthetic-import-key',
+      'Proxy-Authorization: Basic dXNlcjpwYXNz',
+      'dialing http://alice:s3cr3t@proxy.example.com:8080 and https://u:p@127.0.0.1:8443',
+      'socks5://user1:pass1@10.0.0.1:1080 and socks5h://user2:pass2@proxy.local:1080 and http://127.0.0.1:7890',
+      'GET https://example.com/v1/models?key=my_secret_key&api_key=second_secret&token=tok_val&access_token=acc_tok&alt=sse',
+      'auth SAPISIDHASH 1700000000_abcdef0123456789 SAPISID1PHASH 1700000000_1111aaaa_u SAPISID3PHASH=1700000000_2222bbbb',
+    ]
+    const out = redactRawLines(raw)
+    expect(out[0]).toBe('x-api-key: [redacted]')
+    expect(out[1]).toBe('X-Goog-Api-Key: [redacted]')
+    expect(out[2]).toBe('X-Cookie-Import-Key: [redacted]')
+    expect(out[3]).toBe('Proxy-Authorization: [redacted]')
+    expect(out[4]).toBe('dialing http://[redacted]@proxy.example.com:8080 and https://[redacted]@127.0.0.1:8443')
+    expect(out[5]).toBe('socks5://[redacted]@10.0.0.1:1080 and socks5h://[redacted]@proxy.local:1080 and http://127.0.0.1:7890')
+    expect(out[6]).toBe('GET https://example.com/v1/models?key=[redacted]&api_key=[redacted]&token=[redacted]&access_token=[redacted]&alt=sse')
+    expect(out[7]).toBe('auth SAPISIDHASH [redacted] SAPISID1PHASH [redacted] SAPISID3PHASH=[redacted]')
+
+    const redactedRecords = redactJournalRecords([
+      {
+        event: 'debug_dump',
+        'x-api-key': 'raw-x-api-key',
+        'x-goog-api-key': 'raw-goog-key',
+        'X-Cookie-Import-Key': 'raw-cookie-import-key',
+        'Proxy-Authorization': 'Basic c2VjcmV0',
+        cookies: ['raw-cookie-1', 'raw-cookie-2'],
+        api_keys: ['raw-key-a', { label: 'primary', value: 'raw-key-b' }],
+        proxy: 'http://bob:pass@proxy.example.com:8080',
+        url: 'https://example.com/v1?key=secret_q&alt=sse',
+        input_tokens: 42,
+      },
+    ])
+
+    expect(redactedRecords[0]).toEqual({
+      event: 'debug_dump',
+      'x-api-key': '[redacted]',
+      'x-goog-api-key': '[redacted]',
+      'X-Cookie-Import-Key': '[redacted]',
+      'Proxy-Authorization': '[redacted]',
+      cookies: ['[redacted]', '[redacted]'],
+      api_keys: ['[redacted]', { label: '[redacted]', value: '[redacted]' }],
+      proxy: 'http://[redacted]@proxy.example.com:8080',
+      url: 'https://example.com/v1?key=[redacted]&alt=sse',
+      input_tokens: 42,
+    })
+  })
 })

@@ -214,7 +214,22 @@ void atomic_write(const fs::path &path, std::string_view contents, bool secret) 
     temporary += ".tmp-" + random_hex(8);
     try {
 #ifdef _WIN32
-        HANDLE h = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        SECURITY_DESCRIPTOR sd{};
+        SECURITY_ATTRIBUTES sa{};
+        std::optional<UserAcl> user_acl;
+        SECURITY_ATTRIBUTES *security_attrs = nullptr;
+        if (secret) {
+            user_acl.emplace(false);
+            if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+                !SetSecurityDescriptorDacl(&sd, TRUE, user_acl->acl, FALSE) ||
+                !SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
+                throw Error(500, "permissions", "Cannot protect temporary file");
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = &sd;
+            sa.bInheritHandle = FALSE;
+            security_attrs = &sa;
+        }
+        HANDLE h = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, security_attrs, CREATE_NEW,
                                FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE)
             throw Error(500, "write_failed", "Cannot create temporary file");
@@ -233,8 +248,6 @@ void atomic_write(const fs::path &path, std::string_view contents, bool secret) 
         CloseHandle(h);
         if (!flushed)
             throw Error(500, "write_failed", "Cannot flush temporary file");
-        if (secret)
-            restrict_access(temporary, false);
         if (!MoveFileExW(temporary.c_str(), path.c_str(),
                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             throw Error(500, "write_failed", "Cannot replace file");
@@ -246,19 +259,30 @@ void atomic_write(const fs::path &path, std::string_view contents, bool secret) 
         while (offset < contents.size()) {
             auto n = ::write(fd, contents.data() + offset, contents.size() - offset);
             if (n < 0) {
+                if (errno == EINTR) continue;
+                ::close(fd);
+                throw Error(500, "write_failed", "Cannot write temporary file");
+            }
+            if (n == 0) {
                 ::close(fd);
                 throw Error(500, "write_failed", "Cannot write temporary file");
             }
             offset += static_cast<std::size_t>(n);
         }
-        const bool flushed = ::fsync(fd) == 0;
+        int sync_rc = 0;
+        do {
+            sync_rc = ::fsync(fd);
+        } while (sync_rc < 0 && errno == EINTR);
         ::close(fd);
-        if (!flushed)
+        if (sync_rc != 0)
             throw Error(500, "write_failed", "Cannot flush temporary file");
         fs::rename(temporary, path);
         int parent = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY);
         if (parent >= 0) {
-            ::fsync(parent);
+            int dir_rc = 0;
+            do {
+                dir_rc = ::fsync(parent);
+            } while (dir_rc < 0 && errno == EINTR);
             ::close(parent);
         }
         (void)secret;

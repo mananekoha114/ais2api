@@ -178,9 +178,12 @@ public abstract partial class ModuleViewModelBase : ObservableObject
         _reentrancyDepth.Value++;
         if (!isNested)
         {
-            IsBusy = true;
-            ErrorMessage = string.Empty;
             LastException = null;
+            Context.Dispatcher.Post(() =>
+            {
+                IsBusy = true;
+                ErrorMessage = string.Empty;
+            });
         }
 
         try
@@ -199,7 +202,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
         {
             LastException = ex;
             string formatted = FormatException(ex);
-            ErrorMessage = formatted;
+            Context.Dispatcher.Post(() => ErrorMessage = formatted);
             Context.Diagnostics.RecordException("operation", "operation_failed", ex, ("page", Module));
             Context.Notifications.Notify(NotificationSeverity.Error, Title, formatted);
         }
@@ -208,7 +211,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
             _reentrancyDepth.Value--;
             if (!isNested)
             {
-                IsBusy = false;
+                Context.Dispatcher.Post(() => IsBusy = false);
                 _operationLock.Release();
             }
         }

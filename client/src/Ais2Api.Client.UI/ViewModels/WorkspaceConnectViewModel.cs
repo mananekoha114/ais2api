@@ -61,6 +61,9 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
     public string Icon => Kind == GatewayProfileKind.LocalIpc ? "server" : "cloud";
     public string EndpointDisplay { get; }
     public string Description => $"{KindLabel} · {EndpointDisplay}";
+    public bool IsInsecureCleartext =>
+        Kind == GatewayProfileKind.RemoteWss &&
+        GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(EndpointDisplay);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConnected), nameof(Tone), nameof(StateText))]
@@ -233,7 +236,13 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRe
             throw new InvalidOperationException(Tr.EnterLocalDataDir);
         }
 
-        if (Context.Workspace.GetGateway(LocalProfileId) is null)
+        GatewayWorkspaceEntry? existing = Context.Workspace.GetGateway(LocalProfileId);
+        GatewayProfile? previousProfile = existing?.Profile;
+        string? previousActiveId = Context.Workspace.ActiveGatewayId;
+        bool addedProfile = false;
+        bool updatedProfile = false;
+
+        if (existing is null)
         {
             Context.Workspace.AddProfile(new GatewayProfile
             {
@@ -242,14 +251,61 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRe
                 Kind = GatewayProfileKind.LocalIpc,
                 DataDir = dataDir,
             });
+            addedProfile = true;
+        }
+        else if (!string.Equals(existing.Profile.DataDir, dataDir, StringComparison.Ordinal))
+        {
+            Context.Workspace.UpdateProfile(existing.Profile with { DataDir = dataDir });
+            updatedProfile = true;
         }
 
         Context.Workspace.SetActiveGateway(LocalProfileId);
-        return await Context.Workspace.ConnectAsync(LocalProfileId).ConfigureAwait(false);
+        try
+        {
+            return await Context.Workspace.ConnectAsync(LocalProfileId).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (addedProfile)
+            {
+                try
+                {
+                    await Context.Workspace.RemoveProfileAsync(LocalProfileId).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort rollback on connect failure.
+                }
+            }
+            else if (updatedProfile && previousProfile is not null)
+            {
+                try
+                {
+                    Context.Workspace.UpdateProfile(previousProfile);
+                }
+                catch
+                {
+                    // Best-effort rollback on connect failure.
+                }
+            }
+
+            if (!string.IsNullOrEmpty(previousActiveId) && Context.Workspace.GetGateway(previousActiveId) is not null)
+            {
+                Context.Workspace.SetActiveGateway(previousActiveId);
+            }
+
+            Context.Dispatcher.Post(RefreshProfiles);
+            throw;
+        }
     }
 
     /// <summary>Adds a remote profile, keeps its admin key in the vault and connects; throws when the input is invalid or the connection fails.</summary>
-    internal async Task<AcpSessionClient> AddRemoteGatewayAsync(string name, string endpoint, string adminKey, bool remember)
+    internal async Task<AcpSessionClient> AddRemoteGatewayAsync(
+        string name,
+        string endpoint,
+        string adminKey,
+        bool remember,
+        bool allowInsecureCleartext = false)
     {
         endpoint = endpoint.Trim();
         if (string.IsNullOrWhiteSpace(endpoint) || !Uri.TryCreate(endpoint, UriKind.Absolute, out _))
@@ -262,21 +318,70 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRe
             throw new InvalidOperationException(Tr.RemoteNeedsAdminKey);
         }
 
+        if (GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(endpoint) && !allowInsecureCleartext)
+        {
+            throw new InvalidOperationException(Tr.InsecureCleartextBlocked);
+        }
+
         string id = $"remote-{Guid.NewGuid():N}"[..15];
         string credKey = $"gateway:{id}:admin_key";
-        await Context.CredentialVault.SaveSecretAsync(credKey, adminKey, sessionOnly: !remember).ConfigureAwait(false);
+        string? previousActiveId = Context.Workspace.ActiveGatewayId;
+        bool savedSecret = false;
+        bool addedProfile = false;
 
-        Context.Workspace.AddProfile(new GatewayProfile
+        try
         {
-            Id = id,
-            Name = string.IsNullOrWhiteSpace(name) ? endpoint : name.Trim(),
-            Kind = GatewayProfileKind.RemoteWss,
-            RemoteEndpoint = endpoint,
-            CredentialKey = credKey,
-        });
+            await Context.CredentialVault.SaveSecretAsync(credKey, adminKey, sessionOnly: !remember).ConfigureAwait(false);
+            savedSecret = true;
 
-        Context.Workspace.SetActiveGateway(id);
-        return await Context.Workspace.ConnectAsync(id).ConfigureAwait(false);
+            Context.Workspace.AddProfile(new GatewayProfile
+            {
+                Id = id,
+                Name = string.IsNullOrWhiteSpace(name) ? endpoint : name.Trim(),
+                Kind = GatewayProfileKind.RemoteWss,
+                RemoteEndpoint = endpoint,
+                CredentialKey = credKey,
+                AllowInsecureCleartext = allowInsecureCleartext,
+            });
+            addedProfile = true;
+
+            Context.Workspace.SetActiveGateway(id);
+            return await Context.Workspace.ConnectAsync(id).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (addedProfile)
+            {
+                try
+                {
+                    await Context.Workspace.RemoveProfileAsync(id).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort rollback on connect failure.
+                }
+            }
+
+            if (savedSecret)
+            {
+                try
+                {
+                    await Context.CredentialVault.DeleteSecretAsync(credKey).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort rollback on connect failure.
+                }
+            }
+
+            if (!string.IsNullOrEmpty(previousActiveId) && Context.Workspace.GetGateway(previousActiveId) is not null)
+            {
+                Context.Workspace.SetActiveGateway(previousActiveId);
+            }
+
+            Context.Dispatcher.Post(RefreshProfiles);
+            throw;
+        }
     }
 
     /// <summary>Refreshes the cards and hands a new connection to the shell.</summary>
