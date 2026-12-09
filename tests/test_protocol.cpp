@@ -6,6 +6,8 @@
 
 #include "ais2api/protocol.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <iostream>
 #include <limits>
 
 using namespace ais2api;
@@ -1569,4 +1571,145 @@ TEST_CASE("PromptFeedback wire chunks decode, merge, and adapt to OpenAI Option 
     // Unblocked promptFeedback does not synthesize a content_filter choice.
     CHECK(openai_response(unblocked, "m", "chat-unblocked").at("choices").as_array().empty());
     CHECK(openai_delta(unblocked, "m", "chat-unblocked").at("choices").as_array().empty());
+}
+
+TEST_CASE("OpenAIStreamState avoids stream: SQLite queries and Store::get_tool is read-only",
+          "[protocol][stream]") {
+    const fs::path dir = fs::temp_directory_path() / ("ais2api-stream-state-" + random_hex(8));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+    } cleanup{dir};
+    Store store(dir);
+
+    auto text_chunk = decode_chunk(response_wire(one(json::array{nullptr, "hello "})));
+    auto tool_a = decode_chunk(
+        response_wire(one(json::array{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                      nullptr, nullptr, nullptr, json::array{"alpha", json::object{{"x", 1}}}})));
+    auto tool_b = decode_chunk(
+        response_wire(one(json::array{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                      nullptr, nullptr, nullptr, json::array{"beta", json::object{{"y", 2}}}})));
+    auto final_chunk = decode_chunk(response_wire(one(json::array{nullptr, "done"}), 1));
+
+    // Text-only stream: zero writes to state.sqlite3
+    {
+        OpenAIStreamState stream_state;
+        const auto v0 = store.state_version();
+        for (int i = 0; i < 10; ++i)
+            (void)openai_delta(text_chunk, "m", "text-stream", &store, "owner", &stream_state);
+        auto end = openai_delta(final_chunk, "m", "text-stream", &store, "owner", &stream_state);
+        CHECK(store.state_version() == v0);
+        CHECK_FALSE(stream_state.saw_tool_calls);
+        CHECK_FALSE(store.get_tool("owner", "stream:text-stream").has_value());
+        CHECK(end.at("choices").as_array()[0].as_object().at("finish_reason") == "stop");
+    }
+
+    // Tool-call stream: per-call metadata stored, zero stream: row in DB, finish_reason=tool_calls
+    {
+        OpenAIStreamState stream_state;
+        auto c0 = openai_delta(tool_a, "m", "tool-stream", &store, "owner", &stream_state);
+        auto c1 = openai_delta(tool_b, "m", "tool-stream", &store, "owner", &stream_state);
+        auto end = openai_delta(final_chunk, "m", "tool-stream", &store, "owner", &stream_state);
+        CHECK(stream_state.saw_tool_calls);
+        CHECK_FALSE(store.get_tool("owner", "stream:tool-stream").has_value());
+        const auto &call0 = c0.at("choices").as_array()[0].as_object().at("delta").as_object().at("tool_calls").as_array()[0].as_object();
+        const auto &call1 = c1.at("choices").as_array()[0].as_object().at("delta").as_object().at("tool_calls").as_array()[0].as_object();
+        CHECK(call0.at("index") == 0);
+        CHECK(call1.at("index") == 1);
+        CHECK(end.at("choices").as_array()[0].as_object().at("finish_reason") == "tool_calls");
+
+        // Store::get_tool is strictly read-only and must not bump state_version().
+        const std::string call0_id = string_or(call0, "id");
+        const auto v_before = store.state_version();
+        REQUIRE(store.get_tool("owner", call0_id).has_value());
+        CHECK(store.state_version() == v_before);
+    }
+}
+
+TEST_CASE("Unified LUT Base64 encode/decode handles round-trips, whitespace, and malformed inputs",
+          "[protocol][base64]") {
+    // Empty and 1/2/3 byte edge cases
+    CHECK(base64_encode("").empty());
+    CHECK(base64_decode("") == std::optional<std::string>(""));
+    CHECK(base64_encode("f") == "Zg==");
+    CHECK(base64_encode("fo") == "Zm8=");
+    CHECK(base64_encode("foo") == "Zm9v");
+
+    // Full 0x00..0xFF binary round-trip
+    std::string all_bytes(256, '\0');
+    for (int i = 0; i < 256; ++i) all_bytes[static_cast<std::size_t>(i)] = static_cast<char>(i);
+    const std::string encoded = base64_encode(all_bytes);
+    auto decoded = base64_decode(encoded, false);
+    REQUIRE(decoded.has_value());
+    CHECK(*decoded == all_bytes);
+
+    // Whitespace handling
+    const std::string spaced = "Zm9v\r\n  YmFy\t";
+    CHECK_FALSE(base64_decode(spaced, false).has_value());
+    CHECK(base64_decode(spaced, true) == std::optional<std::string>("foobar"));
+
+    // Malformed inputs
+    CHECK_FALSE(base64_decode("abc", false).has_value());
+    CHECK_FALSE(base64_decode("ab$d", false).has_value());
+    CHECK_FALSE(base64_decode("AA=A", false).has_value());
+    CHECK_FALSE(base64_decode("AA==AA==", false).has_value());
+    CHECK_FALSE(base64_decode("AA== AA==", true).has_value());
+
+    // Lenient URL-safe decode skips invalid characters
+    CHECK(base64_decode_lenient("Zm9v-_==") == base64_decode("Zm9v+/==").value());
+    CHECK(base64_decode_lenient("  Zm9!v  ") == "foo");
+}
+
+TEST_CASE("Benchmark 500-chunk OpenAI streaming delta throughput", "[.bench]") {
+    const fs::path dir = fs::temp_directory_path() / ("ais2api-bench-proto-" + random_hex(8));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+    } cleanup{dir};
+    Store store(dir);
+
+    auto text_chunk = decode_chunk(response_wire(one(json::array{nullptr, "hello token "})));
+    auto final_chunk = decode_chunk(response_wire(one(json::array{nullptr, "done."}), 1));
+    auto tool_chunk = decode_chunk(
+        response_wire(one(json::array{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                      nullptr, nullptr, nullptr, json::array{"lookup", json::object{{"q", "x"}}}})));
+
+    // Scenario A: 500 text-only chunks with OpenAIStreamState (production path)
+    {
+        OpenAIStreamState stream_state;
+        const auto v0 = store.state_version();
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 499; ++i)
+            (void)openai_delta(text_chunk, "gemini-2.5-pro", "bench-text", &store, "owner", &stream_state);
+        (void)openai_delta(final_chunk, "gemini-2.5-pro", "bench-text", &store, "owner", &stream_state);
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const bool has_stream_row = store.get_tool("owner", "stream:bench-text").has_value();
+        std::cout << "[BENCH] openai_delta 500 text chunks (OpenAIStreamState): " << ms
+                  << " ms, stream_row_in_db=" << (has_stream_row ? 1 : 0)
+                  << ", state_writes=" << (store.state_version() - v0) << "\n";
+        REQUIRE_FALSE(has_stream_row);
+        REQUIRE(store.state_version() == v0);
+    }
+
+    // Scenario B: 500 chunks including 5 tool-call chunks with OpenAIStreamState (production path)
+    {
+        OpenAIStreamState stream_state;
+        const auto v0 = store.state_version();
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 499; ++i) {
+            if (i % 100 == 50)
+                (void)openai_delta(tool_chunk, "gemini-2.5-pro", "bench-tools", &store, "owner", &stream_state);
+            else
+                (void)openai_delta(text_chunk, "gemini-2.5-pro", "bench-tools", &store, "owner", &stream_state);
+        }
+        (void)openai_delta(final_chunk, "gemini-2.5-pro", "bench-tools", &store, "owner", &stream_state);
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const bool has_stream_row = store.get_tool("owner", "stream:bench-tools").has_value();
+        std::cout << "[BENCH] openai_delta 500 chunks (5 tool calls, OpenAIStreamState): " << ms
+                  << " ms, stream_row_in_db=" << (has_stream_row ? 1 : 0)
+                  << ", state_writes=" << (store.state_version() - v0) << "\n";
+        REQUIRE_FALSE(has_stream_row);
+    }
 }

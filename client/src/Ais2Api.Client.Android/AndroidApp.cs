@@ -22,8 +22,9 @@ namespace Ais2Api.Client.Android;
 
 /// <summary>
 /// Process-wide Android entry point. Avalonia 12 moved app builder customization from the activity
-/// to the application class, so bundled notices, the system CA bundle export and the shared shell
-/// factory are prepared here before any activity attaches.
+/// to the application class, so bundled notices and the shared shell factory are prepared here
+/// before any activity attaches; CA bundle export runs lazily on a background thread when the
+/// local gateway starts.
 /// </summary>
 [Application]
 public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
@@ -39,19 +40,13 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
         StartDiagnostics(platformPaths);
         platformPaths.ExtractBundledNotices(Assets);
 
-        try
-        {
-            AndroidCaBundleExporter.EnsureExported(platformPaths.CaBundleFile);
-        }
-        catch
-        {
-            // Retry during GatewayForegroundService startup if early export fails.
-        }
-
         Ais2ApiApp.DefaultShellFactory = () => CreateAndroidShell(platformPaths);
 
-        return base.CustomizeAppBuilder(builder)
-            .LogToTrace();
+        AppBuilder appBuilder = base.CustomizeAppBuilder(builder);
+#if DEBUG
+        appBuilder = appBuilder.LogToTrace();
+#endif
+        return appBuilder;
     }
 
     /// <summary>

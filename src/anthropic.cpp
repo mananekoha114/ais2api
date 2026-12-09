@@ -456,26 +456,7 @@ std::string_view stop_reason(std::string_view finish, bool calls) {
 
 // Decodes base64 leniently (skipping other characters) to count PDF pages.
 std::size_t pdf_pages(std::string_view data) {
-    static constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::array<int, 256> table{};
-    table.fill(-1);
-    for (std::size_t i = 0; i < alphabet.size(); ++i) table[static_cast<unsigned char>(alphabet[i])] = static_cast<int>(i);
-    std::string bytes;
-    bytes.reserve(data.size() / 4 * 3);
-    unsigned buffer = 0;
-    int bits = 0;
-    for (unsigned char c : data) {
-        if (c == '-') c = '+';
-        else if (c == '_') c = '/';
-        const auto value = table[c];
-        if (value < 0) continue;
-        buffer = (buffer << 6) | static_cast<unsigned>(value);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            bytes.push_back(static_cast<char>((buffer >> bits) & 0xFF));
-        }
-    }
+    const std::string bytes = base64_decode_lenient(data);
     // Page objects are "/Type /Page"; the page tree is "/Type /Pages".
     std::size_t pages = 0;
     for (std::size_t at = bytes.find("/Type"); at != std::string::npos; at = bytes.find("/Type", at + 5)) {

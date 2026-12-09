@@ -539,6 +539,35 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         });
 
     [Fact]
+    public Task ProgressRingDeactivatesWhenHiddenAncestorHiddenOrDetached() =>
+        RunInWindow("Light", 400, panel =>
+        {
+            var container = new StackPanel();
+            var ring = new ProgressRing { IsActive = true };
+            container.Children.Add(ring);
+            panel.Children.Add(container);
+            return () =>
+            {
+                Assert.Contains(":active", ring.Classes);
+
+                ring.IsVisible = false;
+                Assert.DoesNotContain(":active", ring.Classes);
+
+                ring.IsVisible = true;
+                Assert.Contains(":active", ring.Classes);
+
+                container.IsVisible = false;
+                Assert.DoesNotContain(":active", ring.Classes);
+
+                container.IsVisible = true;
+                Assert.Contains(":active", ring.Classes);
+
+                container.Children.Remove(ring);
+                Assert.DoesNotContain(":active", ring.Classes);
+            };
+        });
+
+    [Fact]
     public Task EmptyStateHidesTheMissingParts() =>
         RunInWindow("Dark", 600, panel =>
         {
@@ -718,6 +747,39 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
                 chart.Points = [new("00:00", "1 request", 1)];
                 Assert.Equal(-1, chart.HoverIndex);
                 Assert.Null(ToolTip.GetTip(chart));
+            };
+        });
+
+    [Fact]
+    public Task TrendChartHoverRedrawReusesCachedLayoutAndText() =>
+        RunInWindow("Light", 480, panel =>
+        {
+            var chart = new TrendChart
+            {
+                Points =
+                [
+                    new("00:00", "3 requests", 3),
+                    new("01:00", "7 requests", 7),
+                    new("02:00", "5 requests", 5),
+                ],
+            };
+            panel.Children.Add(chart);
+            return () =>
+            {
+                using var bitmap = new RenderTargetBitmap(new PixelSize(480, 200));
+                bitmap.Render(chart);
+                Assert.Equal(1, chart.CacheRebuildCount);
+
+                Window window = WindowOf(chart);
+                window.MouseMove(chart.TranslatePoint(new Point(80, 40), window)!.Value);
+                bitmap.Render(chart);
+                window.MouseMove(chart.TranslatePoint(new Point(240, 40), window)!.Value);
+                bitmap.Render(chart);
+                window.MouseMove(chart.TranslatePoint(new Point(420, 40), window)!.Value);
+                bitmap.Render(chart);
+
+                // Hovering and re-rendering must reuse cached layout, tick texts, and axis labels.
+                Assert.Equal(1, chart.CacheRebuildCount);
             };
         });
 

@@ -113,18 +113,6 @@ private:
         std::lock_guard lock(mutex_);
         last_error_ = std::move(reason);
     }
-    static std::string base64(std::string_view input) {
-        static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        std::string out;
-        unsigned bits = 0, count = 0;
-        for (unsigned char c : input) {
-            bits = (bits << 8) | c; count += 8;
-            while (count >= 6) { count -= 6; out += alphabet[(bits >> count) & 63]; }
-        }
-        if (count) out += alphabet[(bits << (6 - count)) & 63];
-        while (out.size() % 4) out += '=';
-        return out;
-    }
     boost::asio::awaitable<void> accept() {
         for (;;) {
             error_code ec;
@@ -232,7 +220,7 @@ private:
     boost::asio::awaitable<std::string> http_connect(tcp::socket& socket, const std::string& host) {
         const auto authority = (host.find(':') != std::string::npos ? "[" + host + "]" : host) + ":443";
         std::string request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n";
-        if (upstream_.credentials) request += "Proxy-Authorization: Basic " + base64(upstream_.username + ":" + upstream_.password) + "\r\n";
+        if (upstream_.credentials) request += "Proxy-Authorization: Basic " + ais2api::base64_encode(upstream_.username + ":" + upstream_.password) + "\r\n";
         request += "\r\n";
         co_await boost::asio::async_write(socket, boost::asio::buffer(request), boost::asio::use_awaitable);
         std::string head;

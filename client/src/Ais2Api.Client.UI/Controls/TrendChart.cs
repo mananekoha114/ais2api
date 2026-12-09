@@ -81,8 +81,29 @@ public class TrendChart : Control
     public static readonly StyledProperty<IBrush?> HoverBrushProperty =
         AvaloniaProperty.Register<TrendChart, IBrush?>(nameof(HoverBrush));
 
+    private sealed record AxisLabelRender(FormattedText Label, double X, double Y);
+
+    private sealed class RenderCache
+    {
+        public required IReadOnlyList<TrendPoint> Points { get; init; }
+        public required int PointCount { get; init; }
+        public required Size Size { get; init; }
+        public required TrendValueFormat ValueFormat { get; init; }
+        public required IBrush LabelBrush { get; init; }
+        public required IBrush GridBrush { get; init; }
+        public required FontFamily FontFamily { get; init; }
+        public required CultureInfo Culture { get; init; }
+        public required TrendChartLayout Layout { get; init; }
+        public required FormattedText[] TickTexts { get; init; }
+        public required AxisLabelRender[] AxisLabels { get; init; }
+        public required Pen GridPen { get; init; }
+    }
+
     private TrendChartLayout? _layout;
+    private RenderCache? _renderCache;
     private int _hoverIndex = -1;
+
+    internal int CacheRebuildCount { get; private set; }
 
     static TrendChart()
     {
@@ -232,32 +253,31 @@ public class TrendChart : Control
     {
         IReadOnlyList<TrendPoint>? points = Points;
         Size size = Bounds.Size;
-        _layout = null;
         if (points is null || points.Count == 0 || size.Width <= 0 || size.Height <= 0)
         {
+            _layout = null;
+            _renderCache = null;
             return;
         }
 
         // Transparent fill makes the gaps between bars take the pointer too.
         context.FillRectangle(Brushes.Transparent, new Rect(size));
-        var typeface = new Typeface(TextElement.GetFontFamily(this));
+        FontFamily fontFamily = TextElement.GetFontFamily(this);
         IBrush labelBrush = LabelBrush ?? Brushes.Gray;
-        FormattedText Text(string text) =>
-            new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, LabelSize, labelBrush);
+        IBrush gridBrush = GridBrush ?? Brushes.LightGray;
+        CultureInfo culture = CultureInfo.CurrentUICulture;
+        TrendValueFormat valueFormat = ValueFormat;
 
-        double max = points.Max(static p => Sanitize(p.Value));
-        FormattedText[] tickTexts = [.. NiceTicks(max).Select(tick => Text(FormatTick(tick, ValueFormat)))];
-        double gutter = Math.Max(24, tickTexts.Max(static t => t.Width) + 8);
-        TrendChartLayout layout = Layout(points, size.Width, size.Height, gutter);
+        RenderCache cache = GetOrBuildRenderCache(points, size, valueFormat, labelBrush, gridBrush, fontFamily, culture);
+        TrendChartLayout layout = cache.Layout;
         _layout = layout;
 
         double top = layout.Ticks[^1] > 0 ? layout.Ticks[^1] : 1;
-        var gridPen = new Pen(GridBrush ?? Brushes.LightGray, 1);
         for (int i = 0; i < layout.Ticks.Count; i++)
         {
             double y = Math.Round(layout.PlotBottom - (layout.Ticks[i] / top * (layout.PlotBottom - layout.PlotTop))) + 0.5;
-            context.DrawLine(gridPen, new Point(layout.PlotLeft, y), new Point(layout.PlotRight, y));
-            FormattedText label = tickTexts[i];
+            context.DrawLine(cache.GridPen, new Point(layout.PlotLeft, y), new Point(layout.PlotRight, y));
+            FormattedText label = cache.TickTexts[i];
             context.DrawText(label, new Point(layout.PlotLeft - 8 - label.Width, y - (label.Height / 2)));
         }
 
@@ -277,14 +297,86 @@ public class TrendChart : Control
                 var corner = new Vector(r, r);
                 context.DrawRectangle(barBrush, null, new RoundedRect(new Rect(bar.X, bar.Y, bar.Width, bar.Height), corner, corner, default, default));
             }
+        }
 
-            if (i % layout.LabelEvery == 0)
+        foreach (AxisLabelRender axisLabel in cache.AxisLabels)
+        {
+            context.DrawText(axisLabel.Label, new Point(axisLabel.X, axisLabel.Y));
+        }
+    }
+
+    private RenderCache GetOrBuildRenderCache(
+        IReadOnlyList<TrendPoint> points,
+        Size size,
+        TrendValueFormat valueFormat,
+        IBrush labelBrush,
+        IBrush gridBrush,
+        FontFamily fontFamily,
+        CultureInfo culture)
+    {
+        if (_renderCache is { } cached &&
+            ReferenceEquals(cached.Points, points) &&
+            cached.PointCount == points.Count &&
+            cached.Size == size &&
+            cached.ValueFormat == valueFormat &&
+            ReferenceEquals(cached.LabelBrush, labelBrush) &&
+            ReferenceEquals(cached.GridBrush, gridBrush) &&
+            Equals(cached.FontFamily, fontFamily) &&
+            Equals(cached.Culture, culture))
+        {
+            return cached;
+        }
+
+        var typeface = new Typeface(fontFamily);
+        FormattedText CreateText(string text) =>
+            new(text, culture, FlowDirection.LeftToRight, typeface, LabelSize, labelBrush);
+
+        double max = points.Max(static p => Sanitize(p.Value));
+        IReadOnlyList<double> niceTicks = NiceTicks(max);
+        var tickTexts = new FormattedText[niceTicks.Count];
+        double maxTickWidth = 0;
+        for (int i = 0; i < niceTicks.Count; i++)
+        {
+            FormattedText tickText = CreateText(FormatTick(niceTicks[i], valueFormat));
+            tickTexts[i] = tickText;
+            if (tickText.Width > maxTickWidth)
             {
-                FormattedText label = Text(points[i].AxisLabel);
-                double x = Math.Clamp(bar.Center - (label.Width / 2), 0, Math.Max(0, size.Width - label.Width));
-                context.DrawText(label, new Point(x, layout.PlotBottom + ((AxisBand - label.Height) / 2)));
+                maxTickWidth = tickText.Width;
             }
         }
+
+        double gutter = Math.Max(24, maxTickWidth + 8);
+        TrendChartLayout layout = Layout(points, size.Width, size.Height, gutter);
+
+        var axisLabels = new List<AxisLabelRender>((layout.Bars.Count / layout.LabelEvery) + 1);
+        for (int i = 0; i < layout.Bars.Count; i += layout.LabelEvery)
+        {
+            TrendBar bar = layout.Bars[i];
+            FormattedText label = CreateText(points[i].AxisLabel);
+            double x = Math.Clamp(bar.Center - (label.Width / 2), 0, Math.Max(0, size.Width - label.Width));
+            double y = layout.PlotBottom + ((AxisBand - label.Height) / 2);
+            axisLabels.Add(new AxisLabelRender(label, x, y));
+        }
+
+        var next = new RenderCache
+        {
+            Points = points,
+            PointCount = points.Count,
+            Size = size,
+            ValueFormat = valueFormat,
+            LabelBrush = labelBrush,
+            GridBrush = gridBrush,
+            FontFamily = fontFamily,
+            Culture = culture,
+            Layout = layout,
+            TickTexts = tickTexts,
+            AxisLabels = [.. axisLabels],
+            GridPen = new Pen(gridBrush, 1),
+        };
+
+        _renderCache = next;
+        CacheRebuildCount++;
+        return next;
     }
 
     protected override Size MeasureOverride(Size availableSize) =>
@@ -295,6 +387,7 @@ public class TrendChart : Control
         base.OnPropertyChanged(change);
         if (change.Property == PointsProperty)
         {
+            _renderCache = null;
             SetHover(-1);
         }
     }

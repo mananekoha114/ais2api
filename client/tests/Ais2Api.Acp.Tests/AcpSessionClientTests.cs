@@ -733,6 +733,235 @@ public sealed class AcpSessionClientTests
             transport.WriteFrameAsync(new AcpFrame(AcpFrameType.Ping, 0, new byte[] { 1, 2, 3 })).AsTask());
     }
 
+    [Fact]
+    public async Task KeepAliveLoop_SleepsRemainingIdleInterval_InsteadOfPollingEverySecond()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        int pingCount = 0;
+        var firstPingTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+            while (true)
+            {
+                AcpFrame? frame = await serverT.ReadFrameAsync();
+                if (frame is null)
+                {
+                    break;
+                }
+
+                if (frame.Value.Type == AcpFrameType.Ping)
+                {
+                    Interlocked.Increment(ref pingCount);
+                    await serverT.WriteFrameAsync(new AcpFrame(AcpFrameType.Pong, 0, frame.Value.Payload));
+                    firstPingTcs.TrySetResult();
+                }
+            }
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = TimeSpan.FromMilliseconds(350),
+            KeepAliveTimeout = TimeSpan.FromSeconds(2),
+        });
+
+        await client.ConnectAsync();
+        await firstPingTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(Volatile.Read(ref pingCount) >= 1);
+        // Sleeping the remaining idle interval wakes once per idle interval rather than polling at high frequency.
+        Assert.InRange(client.KeepAliveLoopIterations, 1, 2);
+
+        await client.DisposeAsync();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task SubscribeEventsAsync_DeduplicatesAlreadySubscribedTopics()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        var receivedSubscribeBatches = new List<List<string>>();
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+            while (true)
+            {
+                AcpFrame? frame = await serverT.ReadFrameAsync();
+                if (frame is null)
+                {
+                    break;
+                }
+
+                if (frame.Value.Type == AcpFrameType.RpcRequest)
+                {
+                    AcpRpcRequestEnvelope req = JsonSerializer.Deserialize(
+                        frame.Value.Payload.Span,
+                        AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+                    Assert.Equal(AcpMethods.EventsSubscribe, req.Method);
+                    EventsSubscriptionRequest subReq = req.Params!.Value.Deserialize(
+                        AcpJsonContext.Default.EventsSubscriptionRequest)!;
+                    receivedSubscribeBatches.Add(subReq.Topics);
+
+                    var resp = new AcpRpcResponseEnvelope
+                    {
+                        Ok = true,
+                        Data = JsonSerializer.SerializeToElement(
+                            new EventsSubscriptionResponse { Subscribed = subReq.Topics },
+                            AcpJsonContext.Default.EventsSubscriptionResponse),
+                    };
+                    await SendJsonAsync(serverT, AcpFrameType.RpcResponse, frame.Value.StreamId, resp, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+                }
+            }
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        await client.ConnectAsync();
+
+        // First call subscribes both topics.
+        await client.SubscribeEventsAsync([AcpTopics.ServiceState, AcpTopics.RequestLive]);
+        // Duplicate call sends zero RPCs.
+        await client.SubscribeEventsAsync([AcpTopics.ServiceState, AcpTopics.RequestLive]);
+        // Partial overlap sends only the missing topic.
+        await client.SubscribeEventsAsync([AcpTopics.ServiceState, AcpTopics.AccountState]);
+
+        Assert.Equal(2, receivedSubscribeBatches.Count);
+        Assert.Equal([AcpTopics.ServiceState, AcpTopics.RequestLive], receivedSubscribeBatches[0]);
+        Assert.Equal([AcpTopics.AccountState], receivedSubscribeBatches[1]);
+
+        await client.DisposeAsync();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LogsTailStream_DropsOldestUnderBackpressure_WhileVaultExportStaysLossless()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        var logsChunksSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vaultChunksSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+            while (true)
+            {
+                AcpFrame? frame = await serverT.ReadFrameAsync();
+                if (frame is null)
+                {
+                    break;
+                }
+
+                if (frame.Value.Type == AcpFrameType.RpcRequest)
+                {
+                    AcpRpcRequestEnvelope req = JsonSerializer.Deserialize(
+                        frame.Value.Payload.Span,
+                        AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+
+                    if (req.Method is AcpMethods.LogsTail or AcpMethods.VaultExport)
+                    {
+                        for (int i = 1; i <= 20; i++)
+                        {
+                            byte[] chunk = Encoding.UTF8.GetBytes($"chunk-{i}");
+                            await serverT.WriteFrameAsync(new AcpFrame(AcpFrameType.StreamChunk, frame.Value.StreamId, chunk));
+                        }
+
+                        var okResp = new AcpRpcResponseEnvelope
+                        {
+                            Ok = true,
+                            Data = JsonSerializer.SerializeToElement(new AcpEmptyParams(), AcpJsonContext.Default.AcpEmptyParams),
+                        };
+                        await SendJsonAsync(serverT, AcpFrameType.RpcResponse, frame.Value.StreamId, okResp, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+
+                        if (req.Method == AcpMethods.LogsTail)
+                        {
+                            logsChunksSent.TrySetResult();
+                        }
+                        else
+                        {
+                            vaultChunksSent.TrySetResult();
+                        }
+                    }
+                }
+                else if (frame.Value.Type == AcpFrameType.Ping)
+                {
+                    await serverT.WriteFrameAsync(new AcpFrame(AcpFrameType.Pong, 0, frame.Value.Payload));
+                }
+            }
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        })
+        {
+            LogsStreamChannelCapacity = 4,
+        };
+
+        await client.ConnectAsync();
+
+        // 1. logs.tail uses bounded drop-oldest channel: 20 chunks into capacity 4 drops 16 oldest without blocking ReadLoopAsync.
+        await using AcpStreamCall logsStream = await client.OpenStreamAsync(
+            AcpMethods.LogsTail,
+            new LogsTailRequest { Source = string.Empty },
+            AcpJsonContext.Default.LogsTailRequest);
+        await logsChunksSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await logsStream.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Prove ReadLoopAsync was never blocked by sending a Ping before reading the logs channel.
+        TimeSpan rtt = await client.PingAsync();
+        Assert.True(rtt >= TimeSpan.Zero);
+
+        var receivedLogs = new List<string>();
+        await foreach (ReadOnlyMemory<byte> chunk in logsStream.ReadChunksAsync())
+        {
+            receivedLogs.Add(Encoding.UTF8.GetString(chunk.Span));
+        }
+
+        Assert.Equal(["chunk-17", "chunk-18", "chunk-19", "chunk-20"], receivedLogs);
+        Assert.Equal(16, logsStream.DroppedChunks);
+        Assert.Equal(16, client.DroppedStreamChunks);
+
+        // 2. vault.export remains unbounded and lossless (all 20 chunks delivered, 0 dropped).
+        await using AcpStreamCall vaultStream = await client.OpenStreamAsync(
+            AcpMethods.VaultExport,
+            new VaultExportRequest { Passphrase = "test" },
+            AcpJsonContext.Default.VaultExportRequest);
+        await vaultChunksSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await vaultStream.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var receivedVault = new List<string>();
+        await foreach (ReadOnlyMemory<byte> chunk in vaultStream.ReadChunksAsync())
+        {
+            receivedVault.Add(Encoding.UTF8.GetString(chunk.Span));
+        }
+
+        Assert.Equal(20, receivedVault.Count);
+        Assert.Equal("chunk-1", receivedVault[0]);
+        Assert.Equal("chunk-20", receivedVault[^1]);
+        Assert.Equal(0, vaultStream.DroppedChunks);
+
+        await client.DisposeAsync();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
+    }
+
     private static ValueTask SendJsonAsync<T>(
         IAcpTransport transport,
         AcpFrameType type,

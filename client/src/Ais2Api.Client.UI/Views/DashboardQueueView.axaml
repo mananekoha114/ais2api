@@ -45,7 +45,7 @@
       <Setter Property="MinWidth" Value="88" />
     </Style>
     <Style Selector="StackPanel.metric > TextBlock.value">
-      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeSubtitle}" />
+      <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeSubtitle}" />
       <Setter Property="LineHeight" Value="28" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="FontFeatures" Value="+tnum" />

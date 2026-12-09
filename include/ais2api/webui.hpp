@@ -10,6 +10,7 @@ struct Asset {
     std::string_view content_type;
     std::string_view body;
     bool immutable;
+    std::string_view gzip_body{};
 };
 bool enabled();
 // Exact embedded assets and known Vue history routes only. Never reads disk.

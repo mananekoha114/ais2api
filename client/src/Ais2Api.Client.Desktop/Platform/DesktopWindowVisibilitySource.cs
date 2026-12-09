@@ -31,6 +31,8 @@ public sealed class DesktopWindowVisibilitySource : IClientVisibilitySource, IDi
 
     public bool IsVisibleInForeground => _isVisibleInForeground;
 
+    public event Action<bool>? VisibilityChanged;
+
     public void Attach(Window window)
     {
         ArgumentNullException.ThrowIfNull(window);
@@ -58,13 +60,24 @@ public sealed class DesktopWindowVisibilitySource : IClientVisibilitySource, IDi
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
-        _isVisibleInForeground = false;
+        SetVisibility(false);
         DetachCurrent();
     }
 
     private void UpdateState(Window window)
     {
-        _isVisibleInForeground = window.IsVisible && window.WindowState != WindowState.Minimized;
+        SetVisibility(window.IsVisible && window.WindowState != WindowState.Minimized);
+    }
+
+    private void SetVisibility(bool next)
+    {
+        if (_isVisibleInForeground == next)
+        {
+            return;
+        }
+
+        _isVisibleInForeground = next;
+        VisibilityChanged?.Invoke(next);
     }
 
     private void DetachCurrent()
@@ -87,7 +100,7 @@ public sealed class DesktopWindowVisibilitySource : IClientVisibilitySource, IDi
         }
 
         _disposed = true;
-        _isVisibleInForeground = false;
+        SetVisibility(false);
         DetachCurrent();
     }
 }

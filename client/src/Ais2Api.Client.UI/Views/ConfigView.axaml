@@ -33,7 +33,7 @@
       <Setter Property="AcceptsReturn" Value="True" />
       <Setter Property="TextWrapping" Value="Wrap" />
       <Setter Property="MinHeight" Value="120" />
-      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
       <Setter Property="FontSize" Value="12" />
     </Style>
   </UserControl.Styles>

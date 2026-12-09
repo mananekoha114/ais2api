@@ -687,3 +687,197 @@ TEST_CASE("Gemini model routes extract names containing colons and streaming usa
     if (thread.joinable()) thread.join();
     REQUIRE_FALSE(failure);
 }
+
+TEST_CASE("Batch B: /ready cache invalidates immediately, prepare_media fast-paths text, diagnostics offloads, and WebUI supports keep-alive and gzip",
+          "[http][batch-b]") {
+    struct FastBackend final : GenerationBackend {
+        void generate(const Request &, const Account &, const EventSink &sink, std::stop_token) override {
+            sink(GenerationEvent(GenerationEvent::Kind::chunk,
+                                 {{"candidates", json::array{json::object{
+                                      {"index", 0},
+                                      {"content", json::object{{"role", "model"},
+                                                               {"parts", json::array{json::object{{"text", "fast-ok"}}}}}},
+                                      {"finishReason", "STOP"}}}}}));
+        }
+        json::array models(const Account &, std::stop_token = {}) override { return {}; }
+        json::object probe(const Account &, std::stop_token = {}) override { return {{"ready", true}}; }
+        json::object diagnostics() override { return {}; }
+        void close() override {}
+    };
+
+    const fs::path dir = fs::temp_directory_path() / ("ais2api-batch-b-" + random_hex(8));
+    fs::create_directories(dir);
+    struct DirGuard {
+        fs::path p;
+        ~DirGuard() { std::error_code ec; fs::remove_all(p, ec); }
+    } dir_guard{dir};
+
+    const fs::path dummy_browser = dir / "fake-browser";
+    atomic_write(dummy_browser, "placeholder");
+
+    net::io_context probe_io;
+    tcp::acceptor port_probe(probe_io, {tcp::v4(), 0});
+    const auto free_port = port_probe.local_endpoint().port();
+    port_probe.close();
+
+    Config config;
+    config.data_dir = dir / "data";
+    config.config_file = dir / "config.json";
+    config.port = free_port;
+    config.api_key = "batchb-api-" + random_hex(12);
+    config.admin_key = "batchb-admin-" + random_hex(12);
+    config.admin_http_enabled = true;
+    config.browser_executable = dummy_browser;
+    config.configured_models = {"gemini-2.5-flash"};
+    atomic_write(config.config_file, json::serialize(config.to_json()), true);
+
+    std::exception_ptr failure;
+    std::jthread thread([&] {
+        try { serve_with_backend(config, std::make_unique<FastBackend>()); }
+        catch (...) { failure = std::current_exception(); }
+    });
+    struct StopGuard {
+        const Config &cfg;
+        std::jthread &th;
+        ~StopGuard() {
+            try { local_call(cfg, {{"command", "stop"}}); } catch (...) {}
+            if (th.joinable()) th.join();
+        }
+    } stop_guard{config, thread};
+
+    bool started = false;
+    for (const auto deadline = Clock::now() + 30s; Clock::now() < deadline;) {
+        try { started = bool_or(local_call(config, {{"command", "status"}}), "running"); }
+        catch (const Error &) {}
+        if (started) break;
+        std::this_thread::sleep_for(20ms);
+    }
+    REQUIRE(started);
+
+    auto call = [&](http::verb method, std::string_view target, std::string body = {},
+                    std::string auth = {}) {
+        net::io_context io;
+        tcp::socket socket(io);
+        socket.connect({net::ip::make_address("127.0.0.1"), config.port});
+        http::request<http::string_body> req(method, target, 11);
+        req.set(http::field::host, "127.0.0.1");
+        req.set(http::field::content_type, "application/json");
+        if (!auth.empty()) req.set(http::field::authorization, "Bearer " + auth);
+        req.body() = std::move(body);
+        req.prepare_payload();
+        http::write(socket, req);
+        boost::beast::flat_buffer buf;
+        http::response<http::string_body> res;
+        http::read(socket, buf, res);
+        return res;
+    };
+
+    // 1. /ready starts 503 (0 accounts), then immediately flips 200 on import and 503 on delete (< 2s TTL!)
+    REQUIRE(call(http::verb::get, "/ready").result_int() == 503);
+    REQUIRE(call(http::verb::get, "/ready").result_int() == 503); // cache hit
+
+    const std::string import_payload =
+        json::serialize(json::object{{"input", "SAPISID=synthetic-ready-cache"}, {"name", "ReadyTest"}});
+    auto imported = call(http::verb::post, "/api/admin/v1/accounts/import", import_payload, config.admin_key);
+    REQUIRE(imported.result_int() == 200);
+    const auto acct_id = string_or(json::parse(imported.body()).as_object().at("accounts").as_array()[0].as_object(), "id");
+    REQUIRE(call(http::verb::get, "/ready").result_int() == 200);
+    REQUIRE(call(http::verb::get, "/ready").result_int() == 200); // cache hit
+
+    // 2. prepare_media fast path: array content with no https:// image_url succeeds cleanly
+    const std::string text_array_body = json::serialize(json::object{
+        {"model", "gemini-2.5-flash"},
+        {"messages", json::array{json::object{
+            {"role", "user"},
+            {"content", json::array{json::object{{"type", "text"}, {"text", "fast path text"}}}}}}}});
+    auto gen_res = call(http::verb::post, "/v1/chat/completions", text_array_body, config.api_key);
+    CHECK(gen_res.result_int() == 200);
+    CHECK(gen_res.body().find("fast-ok") != std::string::npos);
+
+    // Deleting the account must invalidate /ready cache immediately (< 2s TTL)
+    REQUIRE(call(http::verb::delete_, "/api/admin/v1/accounts/" + acct_id, {}, config.admin_key).result_int() == 200);
+    CHECK(call(http::verb::get, "/ready").result_int() == 503);
+
+    // 3. Offloaded diagnostics routes return complete payloads
+    auto diag_get = call(http::verb::get, "/api/admin/v1/diagnostics", {}, config.admin_key);
+    REQUIRE(diag_get.result_int() == 200);
+    auto diag_obj = json::parse(diag_get.body()).as_object();
+    CHECK(diag_obj.contains("status"));
+    CHECK(diag_obj.contains("runtime"));
+
+    auto diag_export = call(http::verb::post, "/api/admin/v1/diagnostics/export", "{}", config.admin_key);
+    REQUIRE(diag_export.result_int() == 200);
+    auto export_obj = json::parse(diag_export.body()).as_object();
+    CHECK(export_obj.contains("service"));
+    CHECK(export_obj.contains("runtime"));
+
+    // 4. Verify 5-field webui::Asset layout compiles cleanly
+    webui::Asset sample{"/sample.js", "application/javascript", "console.log(1);", true, {}};
+    CHECK(sample.gzip_body.empty());
+
+    // 5. Embedded WebUI keep-alive reuse and Accept-Encoding: gzip / q=0 negotiation
+    if (webui::enabled()) {
+        net::io_context io;
+        tcp::socket socket(io);
+        socket.connect({net::ip::make_address("127.0.0.1"), config.port});
+        boost::beast::flat_buffer buf;
+
+        auto send_on_same_socket = [&](http::verb method, std::string_view target,
+                                       std::string_view accept_enc) {
+            http::request<http::empty_body> req(method, target, 11);
+            req.set(http::field::host, "127.0.0.1");
+            req.keep_alive(true);
+            if (!accept_enc.empty()) req.set(http::field::accept_encoding, accept_enc);
+            http::write(socket, req);
+            http::response_parser<http::string_body> parser;
+            parser.skip(method == http::verb::head);
+            http::read(socket, buf, parser);
+            return parser.release();
+        };
+
+        auto w1 = send_on_same_socket(http::verb::get, "/", "gzip, deflate");
+        REQUIRE(w1.result_int() == 200);
+        CHECK(w1.keep_alive());
+
+        // Second request on the exact same TCP socket proves bounded keep-alive reuse!
+        auto w2 = send_on_same_socket(http::verb::get, "/", "gzip;q=0");
+        REQUIRE(w2.result_int() == 200);
+        CHECK(w2.keep_alive());
+        CHECK(w2.find(http::field::content_encoding) == w2.end());
+
+        // Verify live pre-gzip negotiation, magic bytes, HEAD length, and gzip;q=0 fallback
+        // on a deterministic >1 KiB asset over the same keep-alive connection.
+        auto gz_asset = webui::find("/THIRD_PARTY_LICENSES.txt");
+        REQUIRE(gz_asset.has_value());
+        REQUIRE_FALSE(gz_asset->gzip_body.empty());
+
+        auto gz_get = send_on_same_socket(http::verb::get, "/THIRD_PARTY_LICENSES.txt", "gzip, deflate");
+        REQUIRE(gz_get.result_int() == 200);
+        CHECK(gz_get.keep_alive());
+        CHECK(gz_get[http::field::content_encoding] == "gzip");
+        CHECK(gz_get[http::field::vary] == "Accept-Encoding");
+        REQUIRE(gz_get.body().size() >= 2);
+        CHECK(static_cast<unsigned char>(gz_get.body()[0]) == 0x1fu);
+        CHECK(static_cast<unsigned char>(gz_get.body()[1]) == 0x8bu);
+        CHECK(gz_get.body() == gz_asset->gzip_body);
+
+        auto gz_head = send_on_same_socket(http::verb::head, "/THIRD_PARTY_LICENSES.txt", "gzip");
+        REQUIRE(gz_head.result_int() == 200);
+        CHECK(gz_head.keep_alive());
+        CHECK(gz_head[http::field::content_encoding] == "gzip");
+        CHECK(gz_head[http::field::vary] == "Accept-Encoding");
+        CHECK(gz_head[http::field::content_length] == std::to_string(gz_asset->gzip_body.size()));
+        CHECK(gz_head.body().empty());
+
+        auto gz_q0 = send_on_same_socket(http::verb::get, "/THIRD_PARTY_LICENSES.txt", "gzip;q=0");
+        REQUIRE(gz_q0.result_int() == 200);
+        CHECK(gz_q0.keep_alive());
+        CHECK(gz_q0.find(http::field::content_encoding) == gz_q0.end());
+        CHECK(gz_q0[http::field::vary] == "Accept-Encoding");
+        CHECK(gz_q0.body() == gz_asset->body);
+    }
+
+    CHECK_NOTHROW(local_call(config, {{"command", "stop"}}));
+    if (thread.joinable()) thread.join();
+    REQUIRE_FALSE(failure);
+}

@@ -116,26 +116,14 @@ public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
             return;
         }
 
-        KeyListDto list = await session.ListKeysAsync().ConfigureAwait(false);
-        ConfigViewDto? cfg = null;
-        try
-        {
-            cfg = await session.GetConfigAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            // Keep key list even if config fetch fails.
-        }
+        Task<KeyListDto> listTask = session.ListKeysAsync();
+        Task<ConfigViewDto?> cfgTask = TryGetConfigAsync(session);
+        Task<ModelCatalogDto?> catalogTask = TryGetModelCatalogAsync(session);
 
-        ModelCatalogDto? catalog = null;
-        try
-        {
-            catalog = await session.GetModelCatalogAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            // The examples keep the default model without a catalog.
-        }
+        await Task.WhenAll(listTask, cfgTask, catalogTask).ConfigureAwait(false);
+        KeyListDto list = await listTask.ConfigureAwait(false);
+        ConfigViewDto? cfg = await cfgTask.ConfigureAwait(false);
+        ModelCatalogDto? catalog = await catalogTask.ConfigureAwait(false);
 
         Context.Dispatcher.Post(() =>
         {
@@ -174,6 +162,32 @@ public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
             OnPropertyChanged(nameof(HasKeys));
         });
     });
+
+    private static async Task<ConfigViewDto?> TryGetConfigAsync(AcpSessionClient session)
+    {
+        try
+        {
+            return await session.GetConfigAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Keep key list even if config fetch fails.
+            return null;
+        }
+    }
+
+    private static async Task<ModelCatalogDto?> TryGetModelCatalogAsync(AcpSessionClient session)
+    {
+        try
+        {
+            return await session.GetModelCatalogAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // The examples keep the default model without a catalog.
+            return null;
+        }
+    }
 
     private void ApplySampleModels(ModelCatalogDto? catalog)
     {
@@ -237,7 +251,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
             return;
         }
 
-        LastCreatedSecret = created.Secret;
+        Context.Dispatcher.Post(() => LastCreatedSecret = created.Secret);
         try
         {
             await Context.Dialogs.ShowAsync(new DialogRequest(Tr.KeyCreated, string.Empty)
@@ -250,7 +264,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
         }
         finally
         {
-            LastCreatedSecret = string.Empty;
+            Context.Dispatcher.Post(() => LastCreatedSecret = string.Empty);
         }
     }
 

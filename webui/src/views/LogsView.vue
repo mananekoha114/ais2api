@@ -46,11 +46,14 @@ interface Line {
   accountId?: string
   searchText: string
   time?: number
+  timeText?: string
   tone: LogTone
 }
 
 const MAX_LINES = 20000
+const TRIM_SLACK = 1024
 const RENDER_LIMIT = 1500
+const QUERY_DEBOUNCE_MS = 150
 const JOURNAL_TAIL_COUNT = 500
 const RAW_TAIL_BYTES = 262144
 
@@ -63,6 +66,8 @@ const tailOnly = ref(true)
 const following = ref(true)
 const wrap = ref(true)
 const query = ref('')
+const debouncedQuery = ref('')
+let queryTimer: ReturnType<typeof setTimeout> | undefined
 const levelFilter = ref<LevelFilter>('all')
 const category = ref<LogCategory>('all')
 const hideRoutineHttp = ref(true)
@@ -80,7 +85,10 @@ const atBottom = ref(true)
 const viewport = ref<HTMLElement>()
 
 // Lines live outside Vue's reactivity; `version` is bumped once per frame.
+// `lineHead` tracks the logical window start so full-buffer appends compact
+// lazily every `TRIM_SLACK` evictions instead of slicing 20k items per batch.
 let lines: Line[] = []
+let lineHead = 0
 let focusLines: Line[] = []
 let counter = 0
 const version = ref(0)
@@ -130,6 +138,7 @@ function toJournalLine(entry: JournalEntry): Line {
   const event = String(record.event ?? 'record')
   const level = effectiveLevel(record)
   const text = summarizeJournal(record)
+  const time = typeof record.timestamp === 'number' ? record.timestamp : undefined
   return {
     n: counter++,
     cursor: entry.cursor,
@@ -142,7 +151,8 @@ function toJournalLine(entry: JournalEntry): Line {
     requestId: typeof record.request_id === 'string' ? record.request_id : undefined,
     accountId: typeof record.account_id === 'string' ? record.account_id : undefined,
     searchText: searchableJournalText(record, text),
-    time: typeof record.timestamp === 'number' ? record.timestamp : undefined,
+    time,
+    timeText: formatTimestamp(time),
     text,
     tone: journalTone(record),
   }
@@ -171,12 +181,20 @@ function append(batch: LogBatch) {
       lines.push(toJournalLine(entry))
     }
   }
-  if (lines.length > MAX_LINES) lines = lines.slice(lines.length - MAX_LINES)
+  const overflow = lines.length - lineHead - MAX_LINES
+  if (overflow > 0) {
+    lineHead += overflow
+    if (lineHead >= TRIM_SLACK) {
+      lines = lines.slice(lineHead)
+      lineHead = 0
+    }
+  }
   schedule()
 }
 
 function resetBuffer() {
   lines = []
+  lineHead = 0
   partial = ''
   decoder = new TextDecoder()
   rawTruncatedHead.value = false
@@ -428,8 +446,27 @@ onMounted(async () => {
   restart()
 })
 
+watch(query, (value) => {
+  if (queryTimer !== undefined) {
+    clearTimeout(queryTimer)
+    queryTimer = undefined
+  }
+  if (!value.trim()) {
+    debouncedQuery.value = ''
+    return
+  }
+  queryTimer = setTimeout(() => {
+    queryTimer = undefined
+    debouncedQuery.value = value
+  }, QUERY_DEBOUNCE_MS)
+})
+
 onBeforeUnmount(() => {
   unmounted = true
+  if (queryTimer !== undefined) {
+    clearTimeout(queryTimer)
+    queryTimer = undefined
+  }
   mountController?.abort()
   mountController = null
   sourcesController?.abort()
@@ -442,7 +479,14 @@ onBeforeUnmount(() => {
 
 // ---------- Filtering & Rendering ----------
 
-function activeDataset(): Line[] {
+interface DatasetWindow {
+  readonly items: Line[]
+  readonly start: number
+  readonly length: number
+}
+
+const activeDataset = computed<DatasetWindow>(() => {
+  void version.value
   if (!sourceId.value && hasFocus.value) {
     const req = focusRequestId.value
     const acc = focusAccountId.value
@@ -456,53 +500,72 @@ function activeDataset(): Line[] {
       if (key) seen.add(key)
       merged.push(line)
     }
-    for (const line of lines) {
+    for (let i = lineHead; i < lines.length; i++) {
+      const line = lines[i]
       if (!matchesFocus(line)) continue
       const key = keyOf(line)
       if (key && seen.has(key)) continue
       if (key) seen.add(key)
       merged.push(line)
     }
-    return merged
+    return { items: merged, start: 0, length: merged.length }
   }
-  return lines
-}
-
-const baseLines = computed(() => {
-  void version.value
-  const dataset = activeDataset()
-  if (sourceId.value) return dataset
-  return dataset.filter((line) => {
-    if (hideRoutineHttp.value && !focusRequestId.value && line.routineHttp) return false
-    if (category.value !== 'all' && line.category !== category.value) return false
-    return true
-  })
+  return { items: lines, start: lineHead, length: lines.length - lineHead }
 })
 
-const levelCounts = computed(() => {
+const baseState = computed(() => {
+  const { items, start } = activeDataset.value
+  const raw = Boolean(sourceId.value)
+  const hideHttp = hideRoutineHttp.value && !focusRequestId.value
+  const cat = category.value
+  const filterJournal = !raw && (hideHttp || cat !== 'all')
   let warn = 0
   let err = 0
-  for (const line of baseLines.value) {
+  if (!filterJournal) {
+    for (let i = start; i < items.length; i++) {
+      const line = items[i]
+      if (line.level === 'error' || (!line.level && line.tone === 'critical')) err++
+      else if (line.level === 'warn' || (!line.level && line.tone === 'caution')) warn++
+    }
+    return { items, start, length: items.length - start, counts: { warn, error: err, warnAndError: warn + err } }
+  }
+  const filtered: Line[] = []
+  for (let i = start; i < items.length; i++) {
+    const line = items[i]
+    if (hideHttp && line.routineHttp) continue
+    if (cat !== 'all' && line.category !== cat) continue
+    filtered.push(line)
     if (line.level === 'error' || (!line.level && line.tone === 'critical')) err++
     else if (line.level === 'warn' || (!line.level && line.tone === 'caution')) warn++
   }
-  return { warn, error: err, warnAndError: warn + err }
+  return { items: filtered, start: 0, length: filtered.length, counts: { warn, error: err, warnAndError: warn + err } }
 })
+
+const levelCounts = computed(() => baseState.value.counts)
 
 const visible = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  const matched = baseLines.value.filter((line) => {
-    if (!matchesLevelFilter(line.level, line.tone, levelFilter.value)) return false
-    if (q && !line.searchText.includes(q)) return false
-    return true
-  })
-  return { total: matched.length, rows: matched.slice(-RENDER_LIMIT) }
+  const { items, start, length } = baseState.value
+  const level = levelFilter.value
+  const q = debouncedQuery.value.trim().toLowerCase()
+  if (level === 'all' && !q) {
+    const sliceStart = Math.max(start, items.length - RENDER_LIMIT)
+    return { total: length, rows: items.slice(sliceStart) }
+  }
+  const matched: Line[] = []
+  for (let i = start; i < items.length; i++) {
+    const line = items[i]
+    if (!matchesLevelFilter(line.level, line.tone, level)) continue
+    if (q && !line.searchText.includes(q)) continue
+    matched.push(line)
+  }
+  return { total: matched.length, rows: matched.length > RENDER_LIMIT ? matched.slice(-RENDER_LIMIT) : matched }
 })
 
-const hasBuffer = computed(() => {
-  void version.value
-  return activeDataset().length > 0
-})
+const hasBuffer = computed(() => activeDataset.value.length > 0)
+
+function toggleExpand(n: number) {
+  expanded.value = expanded.value === n ? null : n
+}
 
 function onScroll() {
   const el = viewport.value
@@ -533,7 +596,8 @@ const stateLabel = computed(
 
 function download(redacted: boolean) {
   const isJournal = !sourceId.value
-  const dataset = activeDataset()
+  const { items, start } = activeDataset.value
+  const dataset = start === 0 ? items : items.slice(start)
   const body = isJournal
     ? exportJournalJsonl(
         dataset.map((l) => l.record ?? {}),
@@ -550,6 +614,7 @@ function download(redacted: boolean) {
 
 function clearView() {
   lines = []
+  lineHead = 0
   focusLines = []
   expanded.value = null
   version.value++
@@ -674,13 +739,18 @@ function clearView() {
               :key="line.n"
               class="line journal"
               :class="[line.tone, { open: expanded === line.n }]"
-              @click="expanded = expanded === line.n ? null : line.n"
+              role="button"
+              tabindex="0"
+              :aria-expanded="expanded === line.n"
+              @click="toggleExpand(line.n)"
+              @keydown.enter.self="toggleExpand(line.n)"
+              @keydown.space.self.prevent="toggleExpand(line.n)"
             >
-              <span class="time">{{ formatTimestamp(line.time) }}</span>
+              <span class="time">{{ line.timeText }}</span>
               <span class="event">{{ line.event }}</span>
               <span v-if="line.label" class="event-label">{{ line.label }}</span>
               <span class="text">{{ line.text }}</span>
-              <div v-if="expanded === line.n" class="detail-box" @click.stop>
+              <div v-if="expanded === line.n" class="detail-box" @click.stop @keydown.enter.stop @keydown.space.stop>
                 <div v-if="line.requestId || line.accountId" class="detail-actions">
                   <button
                     v-if="line.requestId"
@@ -707,7 +777,7 @@ function clearView() {
             <div v-for="line in visible.rows" :key="line.n" class="line raw" :class="line.tone">{{ line.text || ' ' }}</div>
           </template>
           <p v-if="!visible.rows.length && state !== 'connecting' && !focusLoading" class="empty t-secondary">
-            {{ query || levelFilter !== 'all' || category !== 'all' || hasFocus ? '没有匹配的日志' : '暂无日志' }}
+            {{ debouncedQuery || levelFilter !== 'all' || category !== 'all' || hasFocus ? '没有匹配的日志' : '暂无日志' }}
           </p>
         </div>
         <button v-if="!atBottom" type="button" class="btn accent jump" @click="scrollToEnd"><FIcon name="arrow_down" />最新</button>
@@ -829,6 +899,10 @@ function clearView() {
 }
 .journal {
   cursor: pointer;
+}
+.journal:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .journal .time {
   color: var(--text-tertiary);

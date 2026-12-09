@@ -433,4 +433,131 @@ describe('LogsView', () => {
       vi.useRealTimers()
     }
   })
+
+  it('supports keyboard Enter/Space expand with aria-expanded without interfering with child buttons', async () => {
+    const view = await mountLogs()
+    await flushRaf()
+
+    const row = () => view.findAll('.line.journal')[1]
+    expect(row().attributes('role')).toBe('button')
+    expect(row().attributes('tabindex')).toBe('0')
+    expect(row().attributes('aria-expanded')).toBe('false')
+    expect(row().find('.detail-box').exists()).toBe(false)
+
+    // Enter expands the journal row
+    await row().trigger('keydown', { key: 'Enter' })
+    expect(row().attributes('aria-expanded')).toBe('true')
+    expect(row().find('.detail-box').exists()).toBe(true)
+
+    // Keydowns on child action buttons inside .detail-box must not collapse the row
+    const traceBtn = row().findAll('.detail-actions button').find((b) => b.text().includes('追踪此请求'))!
+    const spaceEvt = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    traceBtn.element.dispatchEvent(spaceEvt)
+    await flushPromises()
+    expect(row().attributes('aria-expanded')).toBe('true')
+    expect(spaceEvt.defaultPrevented).toBe(false)
+
+    const enterEvt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    traceBtn.element.dispatchEvent(enterEvt)
+    await flushPromises()
+    expect(row().attributes('aria-expanded')).toBe('true')
+
+    // Space directly on the row collapses it and prevents viewport page-scroll
+    const rowSpaceEvt = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    row().element.dispatchEvent(rowSpaceEvt)
+    await flushPromises()
+    expect(rowSpaceEvt.defaultPrevented).toBe(true)
+    expect(row().attributes('aria-expanded')).toBe('false')
+    expect(row().find('.detail-box').exists()).toBe(false)
+  })
+
+  it('keeps total and warn/error counts exact across 20k logical-head window and lazy compaction', async () => {
+    let pushBatch!: (batch: LogBatch, next: string) => void
+    streamMock.readLogStream.mockReset().mockImplementation((options: ReadLogStreamOptions) => {
+      activeStreamOptions = options
+      options.onOpen?.()
+      pushBatch = options.onBatch
+      return new Promise<string>((resolve) => {
+        options.signal.addEventListener('abort', () => resolve('end'), { once: true })
+      })
+    })
+
+    const view = await mountLogs()
+    await flushRaf()
+
+    const makeEntries = (start: number, count: number, level: 'info' | 'warn' | 'error') =>
+      Array.from({ length: count }, (_, idx) => {
+        const i = start + idx
+        return {
+          cursor: String(i + 1),
+          record: {
+            id: `id-${i}`,
+            timestamp: 1765000000 + i,
+            event: 'generation',
+            level,
+            model: 'gemini-3.1-flash-lite',
+          },
+        }
+      })
+
+    // Fill 20,000 entries: first 1,500 are 'error', next 500 are 'warn', rest 18,000 are 'info'
+    pushBatch({ entries: makeEntries(0, 1500, 'error'), next_cursor: '1500', has_more: false }, '1500')
+    pushBatch({ entries: makeEntries(1500, 500, 'warn'), next_cursor: '2000', has_more: false }, '2000')
+    pushBatch({ entries: makeEntries(2000, 18000, 'info'), next_cursor: '20000', has_more: false }, '20000')
+    await flushRaf()
+    expect(view.find('.truncated').text()).toContain('仅显示最近 1500 条（共 20000 条匹配）')
+    expect(view.find('.level-summary').text()).toBe('警告 500 · 错误 1500')
+
+    // Push 500 more 'info' (< TRIM_SLACK=1024): logical head advances without compacting, evicting 500 errors
+    pushBatch({ entries: makeEntries(20000, 500, 'info'), next_cursor: '20500', has_more: false }, '20500')
+    await flushRaf()
+    expect(view.find('.truncated').text()).toContain('仅显示最近 1500 条（共 20000 条匹配）')
+    expect(view.find('.level-summary').text()).toBe('警告 500 · 错误 1000')
+
+    // Push 1,200 more (200 'warn' + 1,000 'info'): crosses TRIM_SLACK=1024 and triggers compaction;
+    // total evicted = 1,700 (all 1,500 initial errors + 200 initial warns -> 300 old warns + 200 new warns = 500 warns, 0 errors)
+    pushBatch({ entries: makeEntries(20500, 200, 'warn'), next_cursor: '20700', has_more: false }, '20700')
+    pushBatch({ entries: makeEntries(20700, 1000, 'info'), next_cursor: '21700', has_more: false }, '21700')
+    await flushRaf()
+    expect(view.find('.truncated').text()).toContain('仅显示最近 1500 条（共 20000 条匹配）')
+    expect(view.find('.level-summary').text()).toBe('警告 500 · 错误 0')
+  })
+
+  it('debounces search input by 150ms, flushes immediately on clear, and clears timer on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const view = await mountLogs()
+      await vi.advanceTimersByTimeAsync(25)
+
+      expect(view.findAll('.line.journal')).toHaveLength(5)
+
+      const input = view.find('input[type="search"]')
+      await input.setValue('spidermonkey_vm')
+
+      // Still unfiltered before 150ms elapses
+      await vi.advanceTimersByTimeAsync(100)
+      expect(view.findAll('.line.journal')).toHaveLength(5)
+
+      // Applies right at 150ms
+      await vi.advanceTimersByTimeAsync(50)
+      expect(view.findAll('.line.journal')).toHaveLength(1)
+      expect(view.text()).toContain('spidermonkey_vm')
+
+      // Clearing search flushes immediately without waiting 150ms
+      await input.setValue('')
+      expect(view.findAll('.line.journal')).toHaveLength(5)
+
+      // Unmounting with a pending debounce timer cleans up cleanly
+      await input.setValue('req_demo_1')
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+      view.unmount()
+      wrapper = undefined
+      expect(clearTimeoutSpy).toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(500)
+    } finally {
+      wrapper?.unmount()
+      wrapper = undefined
+      vi.useRealTimers()
+    }
+  })
 })

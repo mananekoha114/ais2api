@@ -112,8 +112,132 @@ public sealed partial class AccountRowViewModel : ObservableObject
     public AccountRowViewModel(AccountsViewModel owner, AccountDto dto, bool isPreferred, bool isActiveGeneration, long nowSeconds)
     {
         Owner = owner;
-        Dto = dto;
         Id = dto.Id;
+        UpdateFrom(dto, isPreferred, isActiveGeneration, nowSeconds);
+    }
+
+    /// <summary>The page, for the row menu commands.</summary>
+    public AccountsViewModel Owner { get; }
+
+    public string Id { get; }
+
+    [ObservableProperty]
+    private AccountDto _dto = null!;
+
+    [ObservableProperty]
+    private string _displayName = string.Empty;
+
+    [ObservableProperty]
+    private string _initial = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EmailText))]
+    private string _email = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AuthUserText))]
+    private string _authUser = string.Empty;
+
+    /// <summary>The email, or the ID when the email is unknown.</summary>
+    [ObservableProperty]
+    private string _caption = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanPrefer))]
+    [NotifyPropertyChangedFor(nameof(ToggleDisableText))]
+    [NotifyPropertyChangedFor(nameof(ToggleDisableIcon))]
+    private bool _disabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanPrefer))]
+    private bool _isPreferred;
+
+    [ObservableProperty]
+    private bool _isActiveGeneration;
+
+    [ObservableProperty]
+    private string _stateText = string.Empty;
+
+    [ObservableProperty]
+    private SemanticTone _stateTone;
+
+    [ObservableProperty]
+    private string _stateIcon = string.Empty;
+
+    [ObservableProperty]
+    private bool _isAvailable;
+
+    [ObservableProperty]
+    private string _tierText = string.Empty;
+
+    [ObservableProperty]
+    private bool _tierKnown;
+
+    [ObservableProperty]
+    private string _tierTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _backendText = string.Empty;
+
+    [ObservableProperty]
+    private string _backendTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _seedText = "—";
+
+    [ObservableProperty]
+    private string _fingerprintTitle = string.Empty;
+
+    [ObservableProperty]
+    private double _quotaRatio;
+
+    [ObservableProperty]
+    private string _quotaText = string.Empty;
+
+    [ObservableProperty]
+    private string _quotaTitle = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasExhausted))]
+    [NotifyPropertyChangedFor(nameof(ExhaustedText))]
+    private int _exhaustedCount;
+
+    public bool HasExhausted => ExhaustedCount > 0;
+    public string ExhaustedText => Tr.ModelsUsedUp(ExhaustedCount);
+
+    [ObservableProperty]
+    private string _exhaustedTitle = string.Empty;
+
+    [ObservableProperty]
+    private bool _canClearCooldowns;
+
+    public bool CanPrefer => !IsPreferred && !Disabled;
+    public string ToggleDisableText => Disabled ? Tr.EnableAccount : Tr.DisableAccount;
+    public string ToggleDisableIcon => Disabled ? "person_available" : "person_prohibited";
+    public string EmailText => Email.Length > 0 ? Email : "—";
+    public string AuthUserText => AuthUser.Length > 0 ? AuthUser : "—";
+
+    public ObservableCollection<DailyQuotaRowViewModel> DailyQuotas { get; } = [];
+    public bool HasDailyQuotas => DailyQuotas.Count > 0;
+
+    public ObservableCollection<CooldownRowViewModel> Cooldowns { get; } = [];
+    public bool HasCooldowns => Cooldowns.Count > 0;
+
+    /// <summary>Checked on the backup and sync page to export or sync only some accounts.</summary>
+    [ObservableProperty]
+    private bool _isSelectedForSync;
+
+    partial void OnIsSelectedForSyncChanged(bool value) => Owner.NotifySyncSelectionChanged();
+
+    /// <summary>Checked on the accounts list for batch operations.</summary>
+    [ObservableProperty]
+    private bool _isSelectedForBatch;
+
+    partial void OnIsSelectedForBatchChanged(bool value) => Owner.NotifyBatchSelectionChanged(this);
+
+    internal void UpdateFrom(AccountDto dto, bool isPreferred, bool isActiveGeneration, long nowSeconds)
+    {
+        Dto = dto;
         DisplayName = GatewayFormatters.AccountLabel(dto, dto.Id);
         Initial = GatewayFormatters.AccountInitial(DisplayName);
         Email = dto.Email ?? string.Empty;
@@ -146,6 +270,11 @@ public sealed partial class AccountRowViewModel : ObservableObject
             SeedText = $"#{seed}";
             FingerprintTitle = Tr.FingerprintSummary(seed, OrHost(fingerprint.Timezone), OrHost(fingerprint.Locale));
         }
+        else
+        {
+            SeedText = "—";
+            FingerprintTitle = string.Empty;
+        }
 
         DailyQuotaSummary quota = GatewayFormatters.GetDailyQuotaSummary(dto);
         QuotaRatio = quota.Ratio;
@@ -154,10 +283,11 @@ public sealed partial class AccountRowViewModel : ObservableObject
         ExhaustedCount = quota.ExhaustedCount;
 
         List<string> exhaustedModels = [];
+        List<DailyQuotaRowViewModel> nextDailyQuotas = [];
         foreach (DailyUsageDto row in dto.DailyUsage ?? [])
         {
             string model = GatewayFormatters.ModelId(row.Model);
-            DailyQuotas.Add(new DailyQuotaRowViewModel(
+            nextDailyQuotas.Add(new DailyQuotaRowViewModel(
                 model,
                 GatewayFormatters.QuotaRequestsCell(row.Requests, row.RequestLimit),
                 GatewayFormatters.QuotaTokensCell(row.Tokens, row.TokenLimit),
@@ -169,13 +299,25 @@ public sealed partial class AccountRowViewModel : ObservableObject
             }
         }
 
+        if (!DailyQuotas.SequenceEqual(nextDailyQuotas))
+        {
+            DailyQuotas.Clear();
+            foreach (DailyQuotaRowViewModel q in nextDailyQuotas)
+            {
+                DailyQuotas.Add(q);
+            }
+
+            OnPropertyChanged(nameof(HasDailyQuotas));
+        }
+
         ExhaustedTitle = Tr.QuotaUsedUpFor(exhaustedModels);
 
+        List<CooldownRowViewModel> nextCooldowns = [];
         foreach (CooldownDto failure in dto.Failures ?? [])
         {
             bool indefinite = GatewayFormatters.IsIndefinite(failure.Until);
             bool ended = !indefinite && failure.Until <= nowSeconds;
-            Cooldowns.Add(new CooldownRowViewModel(
+            nextCooldowns.Add(new CooldownRowViewModel(
                 dto.Id,
                 failure.Model,
                 failure.Model == "*" ? Tr.GlobalAllModels : failure.Model,
@@ -187,68 +329,26 @@ public sealed partial class AccountRowViewModel : ObservableObject
                 indefinite ? Tr.PermissionFailuresStay : GatewayFormatters.FormatTimestamp(failure.Until)));
         }
 
+        if (!Cooldowns.SequenceEqual(nextCooldowns))
+        {
+            Cooldowns.Clear();
+            foreach (CooldownRowViewModel c in nextCooldowns)
+            {
+                Cooldowns.Add(c);
+            }
+
+            OnPropertyChanged(nameof(HasCooldowns));
+        }
+
         CanClearCooldowns = Cooldowns.Count > 0 || dto.BackendSwitchedUntil > nowSeconds;
     }
 
-    /// <summary>The page, for the row menu commands.</summary>
-    public AccountsViewModel Owner { get; }
-
-    public AccountDto Dto { get; }
-    public string Id { get; }
-    public string DisplayName { get; }
-    public string Initial { get; }
-    public string Email { get; }
-    public string AuthUser { get; }
-
-    /// <summary>The email, or the ID when the email is unknown.</summary>
-    public string Caption { get; }
-
-    public bool Disabled { get; }
-    public bool IsPreferred { get; }
-    public bool IsActiveGeneration { get; }
-    public string StateText { get; }
-    public SemanticTone StateTone { get; }
-    public string StateIcon { get; }
-    public bool IsAvailable { get; }
-    public string TierText { get; }
-    public bool TierKnown { get; }
-    public string TierTitle { get; }
-    public string BackendText { get; }
-    public string BackendTitle { get; }
-    public string SeedText { get; } = "—";
-    public string FingerprintTitle { get; } = string.Empty;
-    public double QuotaRatio { get; }
-    public string QuotaText { get; }
-    public string QuotaTitle { get; }
-    public int ExhaustedCount { get; }
-    public bool HasExhausted => ExhaustedCount > 0;
-    public string ExhaustedText => Tr.ModelsUsedUp(ExhaustedCount);
-    public string ExhaustedTitle { get; }
-    public bool CanClearCooldowns { get; }
-
-    public bool CanPrefer => !IsPreferred && !Disabled;
-    public string ToggleDisableText => Disabled ? Tr.EnableAccount : Tr.DisableAccount;
-    public string ToggleDisableIcon => Disabled ? "person_available" : "person_prohibited";
-    public string EmailText => Email.Length > 0 ? Email : "—";
-    public string AuthUserText => AuthUser.Length > 0 ? AuthUser : "—";
-
-    public ObservableCollection<DailyQuotaRowViewModel> DailyQuotas { get; } = [];
-    public bool HasDailyQuotas => DailyQuotas.Count > 0;
-
-    public ObservableCollection<CooldownRowViewModel> Cooldowns { get; } = [];
-    public bool HasCooldowns => Cooldowns.Count > 0;
-
-    /// <summary>Checked on the backup and sync page to export or sync only some accounts.</summary>
-    [ObservableProperty]
-    private bool _isSelectedForSync;
-
-    partial void OnIsSelectedForSyncChanged(bool value) => Owner.NotifySyncSelectionChanged();
-
-    /// <summary>Checked on the accounts list for batch operations.</summary>
-    [ObservableProperty]
-    private bool _isSelectedForBatch;
-
-    partial void OnIsSelectedForBatchChanged(bool value) => Owner.NotifyBatchSelectionChanged(this);
+    internal void RefreshLocalizedTexts(long nowSeconds)
+    {
+        UpdateFrom(Dto, IsPreferred, IsActiveGeneration, nowSeconds);
+        OnPropertyChanged(nameof(ExhaustedText));
+        OnPropertyChanged(nameof(ToggleDisableText));
+    }
 
     private static string OrHost(string? value) => string.IsNullOrEmpty(value) ? Tr.FollowHost : value;
 }
@@ -770,6 +870,12 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
             option.RefreshLabel();
         }
 
+        long now = NowSeconds();
+        foreach (AccountRowViewModel row in _allAccounts)
+        {
+            row.RefreshLocalizedTexts(now);
+        }
+
         UpdateQuotaCountdown(_serverQuotaResetsAt);
         UpdateFingerprintTexts();
         OnPropertyChanged(nameof(SyncSelectionText));
@@ -844,28 +950,41 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
     private void ApplyAccounts(AccountsListResponse list, IReadOnlySet<string>? batchSelectionOverride = null)
     {
         long now = NowSeconds();
+        var existingById = new Dictionary<string, AccountRowViewModel>(_allAccounts.Count, StringComparer.Ordinal);
+        foreach (AccountRowViewModel existing in _allAccounts)
+        {
+            existingById[existing.Id] = existing;
+        }
+
         HashSet<string> checkedIds = _allAccounts.Where(static row => row.IsSelectedForSync).Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
         IReadOnlySet<string> batchSelectedIds = batchSelectionOverride
             ?? _allAccounts.Where(static row => row.IsSelectedForBatch).Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
         _batchSelectionGuard = true;
         try
         {
-            _allAccounts.Clear();
+            List<AccountRowViewModel> ordered = [];
             int available = 0;
             // An absent list arrives as null (generated JSON metadata ignores initializers of init-only properties).
             foreach (AccountDto account in list.Accounts ?? [])
             {
-                var row = new AccountRowViewModel(
-                    this,
-                    account,
-                    string.Equals(account.Id, list.PreferredAccountId, StringComparison.Ordinal),
-                    string.Equals(account.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal),
-                    now);
+                bool isPreferred = string.Equals(account.Id, list.PreferredAccountId, StringComparison.Ordinal);
+                bool isActiveGeneration = string.Equals(account.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal);
+                if (existingById.TryGetValue(account.Id, out AccountRowViewModel? row))
+                {
+                    row.UpdateFrom(account, isPreferred, isActiveGeneration, now);
+                }
+                else
+                {
+                    row = new AccountRowViewModel(this, account, isPreferred, isActiveGeneration, now);
+                }
+
                 row.IsSelectedForSync = checkedIds.Contains(account.Id);
                 row.IsSelectedForBatch = batchSelectedIds.Contains(account.Id);
                 available += row.IsAvailable ? 1 : 0;
-                _allAccounts.Add(row);
+                ordered.Add(row);
             }
+
+            SyncCollectionInPlace(_allAccounts, ordered);
 
             if (_lastBatchAnchorId is not null && !_allAccounts.Any(row => string.Equals(row.Id, _lastBatchAnchorId, StringComparison.Ordinal)))
             {
@@ -934,15 +1053,16 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         _selectionGuard = true;
         try
         {
-            Accounts.Clear();
+            var desired = new List<AccountRowViewModel>(_allAccounts.Count);
             foreach (AccountRowViewModel row in _allAccounts)
             {
                 if (MatchesFilter(row) && MatchesQuery(row, query))
                 {
-                    Accounts.Add(row);
+                    desired.Add(row);
                 }
             }
 
+            SyncCollectionInPlace(Accounts, desired);
             SelectedAccount = reselected;
         }
         finally
@@ -955,6 +1075,39 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         {
             // The account was deleted.
             SubPage = AccountsSubPage.None;
+        }
+    }
+
+    private static void SyncCollectionInPlace(
+        ObservableCollection<AccountRowViewModel> target,
+        List<AccountRowViewModel> desired)
+    {
+        var desiredSet = new HashSet<AccountRowViewModel>(desired, ReferenceEqualityComparer.Instance);
+        for (int i = target.Count - 1; i >= 0; i--)
+        {
+            if (!desiredSet.Contains(target[i]))
+            {
+                target.RemoveAt(i);
+            }
+        }
+
+        for (int i = 0; i < desired.Count; i++)
+        {
+            AccountRowViewModel row = desired[i];
+            if (i < target.Count && ReferenceEquals(target[i], row))
+            {
+                continue;
+            }
+
+            int existingIndex = target.IndexOf(row);
+            if (existingIndex >= 0)
+            {
+                target.Move(existingIndex, i);
+            }
+            else
+            {
+                target.Insert(i, row);
+            }
         }
     }
 

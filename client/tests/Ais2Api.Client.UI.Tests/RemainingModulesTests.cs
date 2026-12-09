@@ -242,6 +242,7 @@ public sealed class RemainingModulesTests
         Assert.Equal(SemanticTone.Critical, shell.Logs.VisibleLines[0].Tone);
 
         shell.Logs.KeywordFilter = "boom";
+        shell.Logs.FlushKeywordFilter();
         Assert.Single(shell.Logs.VisibleLines);
 
         // RefreshSourcesAsync always prepends "journal" even when backend returns only raw files,

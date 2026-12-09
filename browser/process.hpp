@@ -57,10 +57,12 @@ private:
     void* process_ = nullptr;
     void* job_ = nullptr;
     void* output_ = nullptr;
+    void* stop_event_ = nullptr;
 #else
     pid_t pid_ = -1;
     int temporary_directory_fd_ = -1;
     int output_ = -1;
+    int wake_pipe_[2] = {-1, -1};
 #endif
 };
 } // namespace ais2api::browser_detail

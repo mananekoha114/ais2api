@@ -29,15 +29,15 @@
   <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource Ais.CriticalSolidBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource AccentButtonBorderBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource Ais.DangerForegroundBrush}" />
+    <Setter Property="Foreground" Value="{StaticResource Ais.DangerForegroundBrush}" />
   </Style>
   <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource Ais.DangerHoverBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource Ais.DangerForegroundBrush}" />
+    <Setter Property="Background" Value="{StaticResource Ais.DangerHoverBrush}" />
+    <Setter Property="Foreground" Value="{StaticResource Ais.DangerForegroundBrush}" />
   </Style>
   <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource Ais.DangerPressedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource Ais.DangerForegroundPressedBrush}" />
+    <Setter Property="Background" Value="{StaticResource Ais.DangerPressedBrush}" />
+    <Setter Property="Foreground" Value="{StaticResource Ais.DangerForegroundPressedBrush}" />
   </Style>
   <Style Selector="Button.danger:disabled /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource ButtonBackgroundDisabled}" />
@@ -49,7 +49,7 @@
   <Style Selector="Button.link">
     <Setter Property="Padding" Value="4,2" />
     <Setter Property="MinHeight" Value="0" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
   </Style>
   <Style Selector="Button.link /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="Transparent" />
@@ -112,7 +112,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="MinHeight" Value="56" />
     <Setter Property="Padding" Value="16,12" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusOverlay}" />
   </Style>
   <Style Selector="Button.list-row /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />

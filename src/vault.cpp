@@ -81,81 +81,14 @@ std::optional<std::int64_t> safe_integer(const json::value &value) {
 } // namespace
 
 std::string base64_encode(std::string_view input) {
-    static constexpr char kAlphabet[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((input.size() + 2) / 3) * 4);
-    std::size_t i = 0;
-    const auto *data = reinterpret_cast<const std::uint8_t *>(input.data());
-    while (i + 3 <= input.size()) {
-        const std::uint32_t n = (static_cast<std::uint32_t>(data[i]) << 16) |
-                                (static_cast<std::uint32_t>(data[i + 1]) << 8) |
-                                static_cast<std::uint32_t>(data[i + 2]);
-        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
-        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
-        out.push_back(kAlphabet[(n >> 6) & 0x3Fu]);
-        out.push_back(kAlphabet[n & 0x3Fu]);
-        i += 3;
-    }
-    const std::size_t rem = input.size() - i;
-    if (rem == 1) {
-        const std::uint32_t n = static_cast<std::uint32_t>(data[i]) << 16;
-        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
-        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
-        out.push_back('=');
-        out.push_back('=');
-    } else if (rem == 2) {
-        const std::uint32_t n = (static_cast<std::uint32_t>(data[i]) << 16) |
-                                (static_cast<std::uint32_t>(data[i + 1]) << 8);
-        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
-        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
-        out.push_back(kAlphabet[(n >> 6) & 0x3Fu]);
-        out.push_back('=');
-    }
-    return out;
+    return ais2api::base64_encode(input);
 }
 
 std::string base64_decode(std::string_view input) {
-    auto decode_char = [](unsigned char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+') return 62;
-        if (c == '/') return 63;
-        return -1;
-    };
-    std::string cleaned;
-    cleaned.reserve(input.size());
-    for (unsigned char c : input) {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
-        cleaned.push_back(static_cast<char>(c));
-    }
-    if (cleaned.size() % 4 != 0)
-        throw Error(400, "invalid_base64", "Base64 payload length must be a multiple of 4");
-    std::string out;
-    out.reserve((cleaned.size() / 4) * 3);
-    for (std::size_t i = 0; i < cleaned.size(); i += 4) {
-        const int a = decode_char(static_cast<unsigned char>(cleaned[i]));
-        const int b = decode_char(static_cast<unsigned char>(cleaned[i + 1]));
-        const bool pad2 = cleaned[i + 2] == '=';
-        const bool pad3 = cleaned[i + 3] == '=';
-        if (a < 0 || b < 0 || (pad2 && !pad3))
-            throw Error(400, "invalid_base64", "Invalid Base64 character or padding");
-        if ((pad2 || pad3) && i + 4 != cleaned.size())
-            throw Error(400, "invalid_base64", "Base64 padding is only allowed at the end");
-        const int c = pad2 ? 0 : decode_char(static_cast<unsigned char>(cleaned[i + 2]));
-        const int d = pad3 ? 0 : decode_char(static_cast<unsigned char>(cleaned[i + 3]));
-        if (c < 0 || d < 0)
-            throw Error(400, "invalid_base64", "Invalid Base64 character");
-        const std::uint32_t n = (static_cast<std::uint32_t>(a) << 18) |
-                                (static_cast<std::uint32_t>(b) << 12) |
-                                (static_cast<std::uint32_t>(c) << 6) |
-                                static_cast<std::uint32_t>(d);
-        out.push_back(static_cast<char>((n >> 16) & 0xFFu));
-        if (!pad2) out.push_back(static_cast<char>((n >> 8) & 0xFFu));
-        if (!pad3) out.push_back(static_cast<char>(n & 0xFFu));
-    }
-    return out;
+    auto decoded = ais2api::base64_decode(input, true);
+    if (!decoded)
+        throw Error(400, "invalid_base64", "Invalid Base64 payload");
+    return std::move(*decoded);
 }
 
 std::string seal_bytes(std::string_view plaintext, std::string_view passphrase,

@@ -920,3 +920,131 @@ TEST_CASE("Post-terminal EOF drain bounds hung streams while preserving fast-EOF
         CHECK(find_diagnostic(events) == events.end());
     }
 }
+
+TEST_CASE("GenerationIO::next_step delivers raw RelayStep bytes and enforces relay invariants",
+          "[browser][relay-step]") {
+    const auto r = request(true);
+    const std::string wire = gf::stream(gf::reply("direct-step-ok", 10, 1));
+
+    SECTION("delivers multi-chunk raw bytes without Base64 or io.next") {
+        const std::size_t mid = wire.size() / 2;
+        std::vector<browser_detail::RelayStep> steps;
+        browser_detail::RelayStep s1;
+        s1.status = 200;
+        s1.benefit_tier = "pro";
+        s1.sequence = 1;
+        s1.bytes = wire.substr(0, mid);
+        steps.push_back(std::move(s1));
+
+        browser_detail::RelayStep s2;
+        s2.status = 200;
+        s2.benefit_tier = "pro";
+        s2.sequence = 2;
+        s2.bytes = wire.substr(mid);
+        steps.push_back(std::move(s2));
+
+        browser_detail::RelayStep done;
+        done.done = true;
+        done.status = 200;
+        done.benefit_tier = "pro";
+        steps.push_back(std::move(done));
+
+        std::size_t cursor = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [](std::string_view) { return std::string("[]"); };
+        io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+        io.next_step = [&](std::uint64_t) {
+            return cursor < steps.size() ? steps[cursor++] : steps.back();
+        };
+        std::vector<GenerationEvent> events;
+        browser_detail::run_generation(
+            r, {}, true, io, [&](GenerationEvent e) { events.push_back(std::move(e)); }, {});
+        bool saw_text = false;
+        for (const auto &e : events) {
+            if (e.kind == GenerationEvent::Kind::chunk &&
+                json::serialize(e.data).find("direct-step-ok") != std::string::npos)
+                saw_text = true;
+        }
+        CHECK(saw_text);
+    }
+
+    SECTION("rejects sequence mismatch, empty bytes, and oversized (>32768) chunks") {
+        auto run_bad = [&](browser_detail::RelayStep bad) -> std::string {
+            browser_detail::GenerationIO io;
+            io.encode = [](std::string_view) { return std::string("[]"); };
+            io.start = [](std::string_view, const std::function<void()> &check) { check(); };
+            io.next_step = [&](std::uint64_t) { return bad; };
+            try {
+                browser_detail::run_generation(r, {}, true, io, [](GenerationEvent) {}, {});
+                return {};
+            } catch (const Error &e) {
+                return e.code;
+            }
+        };
+        browser_detail::RelayStep wrong_seq;
+        wrong_seq.status = 200;
+        wrong_seq.sequence = 2;
+        wrong_seq.bytes = "x";
+        CHECK(run_bad(wrong_seq) == "browser_incompatible");
+
+        browser_detail::RelayStep empty_bytes;
+        empty_bytes.status = 200;
+        empty_bytes.sequence = 1;
+        empty_bytes.bytes = "";
+        CHECK(run_bad(empty_bytes) == "browser_incompatible");
+
+        browser_detail::RelayStep oversized;
+        oversized.status = 200;
+        oversized.sequence = 1;
+        oversized.bytes = std::string(32769, 'a');
+        CHECK(run_bad(oversized) == "browser_incompatible");
+    }
+
+    SECTION("retries empty 403 denial during continuation when benefit_tier is known") {
+        const std::string round1 = gf::stream(gf::reply("first-part", 10, 2, "ckpt-1"));
+        const std::string round2 = gf::stream(gf::reply("second-part", 10, 1));
+        std::size_t attempt = 0, step_idx = 0;
+        browser_detail::GenerationIO io;
+        io.encode = [](std::string_view checkpoint) { return std::string(checkpoint); };
+        io.start = [&](std::string_view, const std::function<void()> &check) {
+            check();
+            ++attempt;
+            step_idx = 0;
+        };
+        io.next_step = [&](std::uint64_t) -> browser_detail::RelayStep {
+            browser_detail::RelayStep s;
+            s.benefit_tier = "pro";
+            if (attempt == 1) {
+                if (step_idx++ == 0) {
+                    s.status = 200;
+                    s.sequence = 1;
+                    s.bytes = round1;
+                } else {
+                    s.status = 200;
+                    s.done = true;
+                }
+                return s;
+            }
+            if (attempt == 2) {
+                s.done = true;
+                s.status = 403;
+                s.error = "upstream_http_403";
+                return s;
+            }
+            if (step_idx++ == 0) {
+                s.status = 200;
+                s.sequence = 1;
+                s.bytes = round2;
+            } else {
+                s.status = 200;
+                s.done = true;
+            }
+            return s;
+        };
+        std::vector<GenerationEvent> events;
+        browser_detail::run_generation(
+            request(false), {}, true, io, [&](GenerationEvent e) { events.push_back(std::move(e)); },
+            {});
+        CHECK(attempt == 3);
+    }
+}

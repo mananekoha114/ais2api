@@ -104,8 +104,12 @@ struct ClientCall {
 };
 ClientCall client_call(std::string id);
 std::string signed_call_id(std::string_view id, const json::value &signature, std::string nonce);
+struct OpenAIStreamState {
+    json::object tool_indices;
+    bool saw_tool_calls = false;
+};
 json::object openai_response(const json::object& gemini, std::string_view model, std::string_view id, Store* store = nullptr, std::string_view principal = {});
-json::object openai_delta(const json::object& gemini_delta, std::string_view model, std::string_view id, Store* store = nullptr, std::string_view principal = {});
+json::object openai_delta(const json::object& gemini_delta, std::string_view model, std::string_view id, Store* store = nullptr, std::string_view principal = {}, OpenAIStreamState* stream_state = nullptr);
 class WireStreamParser {
 public:
     explicit WireStreamParser(std::size_t max_object_bytes = 64 * 1024 * 1024);

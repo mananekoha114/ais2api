@@ -992,6 +992,9 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     server.host_.stop_service();
                     return;
                 }
+                if (try_dispatch_bg_rpc(server, cfg, sid, method, params)) {
+                    return;
+                }
 
                 auto data = dispatch_sync_rpc(server, cfg, method, params);
                 send_frame(encode_json_frame(FrameType::rpc_response, sid, ok_payload(std::move(data))));
@@ -1004,9 +1007,129 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             }
         }
 
+        void dispatch_bg_rpc(Impl &server, std::uint32_t sid, std::function<json::value()> fn) {
+            std::weak_ptr<Session> weak_self = shared_from_this();
+            std::weak_ptr<Impl> weak_srv = owner_;
+            net::post(server.bg_pool_, [weak_self, weak_srv, sid, fn = std::move(fn)]() mutable {
+                auto srv = weak_srv.lock();
+                if (!srv || srv->stopped_) return;
+                std::optional<json::value> result;
+                std::optional<Error> err;
+                try {
+                    result = fn();
+                } catch (const Error &e) {
+                    err = e;
+                } catch (const std::exception &) {
+                    err = Error(500, "internal", "ACP request failed internally");
+                }
+                net::post(srv->io_, [weak_self, sid, result = std::move(result),
+                                     err = std::move(err)]() mutable {
+                    auto self = weak_self.lock();
+                    if (!self || self->closed_ || self->revoked_) return;
+                    if (err) {
+                        self->send_frame(
+                            encode_json_frame(FrameType::rpc_response, sid, error_payload(*err)));
+                    } else {
+                        self->send_frame(encode_json_frame(FrameType::rpc_response, sid,
+                                                           ok_payload(std::move(*result))));
+                    }
+                });
+            });
+        }
+
+        bool try_dispatch_bg_rpc(Impl &server, const Config &cfg, std::uint32_t sid,
+                                 std::string_view method, const json::object &params) {
+            if (method == "domain.status") {
+                dispatch_bg_rpc(server, sid, [&server] {
+                    return server.host_.control({{"command", "status"}});
+                });
+                return true;
+            }
+            if (method == "domain.usage.summary") {
+                std::optional<RequestQuery> filter;
+                if (!params.empty()) filter = parse_request_query(params, true);
+                dispatch_bg_rpc(server, sid, [&server, filter = std::move(filter)] {
+                    return server.host_.store().stats(filter);
+                });
+                return true;
+            }
+            if (method == "domain.usage.requests") {
+                auto filter = parse_request_query(params, false);
+                dispatch_bg_rpc(server, sid, [&server, filter = std::move(filter)] {
+                    return server.host_.store().requests(filter);
+                });
+                return true;
+            }
+            if (method == "domain.usage.timeseries") {
+                auto parsed = parse_timeseries_query(params);
+                dispatch_bg_rpc(server, sid, [&server, query = std::move(parsed.first),
+                                              bucket = parsed.second] {
+                    return server.host_.store().usage_timeseries(query, bucket);
+                });
+                return true;
+            }
+            if (method == "domain.usage.request") {
+                const auto id = string_or(params, "id");
+                if (id.empty()) throw Error(400, "invalid_command", "Request id is required");
+                dispatch_bg_rpc(server, sid, [&server, id] {
+                    return server.host_.store().request(id);
+                });
+                return true;
+            }
+            if (method == "domain.pricing.refresh") {
+                dispatch_bg_rpc(server, sid, [&server] { return server.host_.pricing_refresh(); });
+                return true;
+            }
+            if (method == "domain.quotas.refresh") {
+                dispatch_bg_rpc(server, sid, [&server] { return server.host_.quotas_refresh(); });
+                return true;
+            }
+            if (method == "domain.logs.sources") {
+                auto data_dir = cfg.data_dir;
+                dispatch_bg_rpc(server, sid,
+                                [data_dir = std::move(data_dir)] { return log_sources(data_dir); });
+                return true;
+            }
+            if (method == "domain.logs.read") {
+                auto q = parse_log_query(params);
+                auto data_dir = cfg.data_dir;
+                dispatch_bg_rpc(server, sid, [&server, q = std::move(q),
+                                              data_dir = std::move(data_dir)] {
+                    if (q.use_journal)
+                        return q.tail ? server.host_.journal().read_tail(*q.tail, q.filter)
+                                      : server.host_.journal().read(q.cursor, q.limit, q.filter);
+                    return read_log_source(data_dir, q.source, q.cursor, 49152, q.tail_bytes);
+                });
+                return true;
+            }
+            if (method == "domain.diagnostics.summary") {
+                auto data_dir = cfg.data_dir;
+                dispatch_bg_rpc(server, sid, [&server, data_dir = std::move(data_dir)] {
+                    return json::object{
+                        {"version", version()},
+                        {"build_mode", build_mode()},
+                        {"status", server.host_.control({{"command", "status"}})},
+                        {"browser", server.host_.control({{"command", "browser.diagnostics"}})},
+                        {"runtime", server.host_.control({{"command", "runtime.summary"}})},
+                        {"config", server.host_.control({{"command", "config.show"}})},
+                        {"stats", server.host_.control({{"command", "stats"}})},
+                        {"events", server.host_.control({{"command", "diagnostics.events"}})},
+                        {"logs", log_sources(data_dir)},
+                        {"google_verified", false}};
+                });
+                return true;
+            }
+            if (method == "domain.diagnostics.export") {
+                dispatch_bg_rpc(server, sid, [&server] {
+                    return server.host_.control({{"command", "diagnostics.report"}});
+                });
+                return true;
+            }
+            return false;
+        }
+
         json::value dispatch_sync_rpc(Impl &server, const Config &cfg, std::string_view method,
                                       const json::object &params) {
-            if (method == "domain.status") return server.host_.control({{"command", "status"}});
             if (method == "domain.version") {
                 return json::object{
                     {"version", version()},
@@ -1178,36 +1301,10 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 server.host_.store().revoke_managed_key(id);
                 return json::object{{"ok", true}};
             }
-            if (method == "domain.usage.summary") {
-                if (params.empty()) return server.host_.store().stats(std::nullopt);
-                return server.host_.store().stats(parse_request_query(params, true));
-            }
-            if (method == "domain.usage.requests") {
-                return server.host_.store().requests(parse_request_query(params, false));
-            }
-            if (method == "domain.usage.timeseries") {
-                const auto [query, bucket_seconds] = parse_timeseries_query(params);
-                return server.host_.store().usage_timeseries(query, bucket_seconds);
-            }
-            if (method == "domain.usage.request") {
-                const auto id = string_or(params, "id");
-                if (id.empty()) throw Error(400, "invalid_command", "Request id is required");
-                return server.host_.store().request(id);
-            }
             if (method == "domain.stats.reset")
                 return server.host_.control({{"command", "stats.reset"}});
             if (method == "domain.pricing.status") return server.host_.pricing_status();
-            if (method == "domain.pricing.refresh") return server.host_.pricing_refresh();
             if (method == "domain.quotas.status") return server.host_.quotas_status();
-            if (method == "domain.quotas.refresh") return server.host_.quotas_refresh();
-            if (method == "domain.logs.sources") return log_sources(cfg.data_dir);
-            if (method == "domain.logs.read") {
-                const auto q = parse_log_query(params);
-                if (q.use_journal)
-                    return q.tail ? server.host_.journal().read_tail(*q.tail, q.filter)
-                                  : server.host_.journal().read(q.cursor, q.limit, q.filter);
-                return read_log_source(cfg.data_dir, q.source, q.cursor, 49152, q.tail_bytes);
-            }
             if (method == "domain.config.get")
                 return server.host_.control({{"command", "config.show"}});
             if (method == "domain.config.validate") {
@@ -1238,21 +1335,6 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             }
             if (method == "domain.config.reload")
                 return server.host_.control({{"command", "config.reload"}});
-            if (method == "domain.diagnostics.summary") {
-                return json::object{
-                    {"version", version()},
-                    {"build_mode", build_mode()},
-                    {"status", server.host_.control({{"command", "status"}})},
-                    {"browser", server.host_.control({{"command", "browser.diagnostics"}})},
-                    {"runtime", server.host_.control({{"command", "runtime.summary"}})},
-                    {"config", server.host_.control({{"command", "config.show"}})},
-                    {"stats", server.host_.control({{"command", "stats"}})},
-                    {"events", server.host_.control({{"command", "diagnostics.events"}})},
-                    {"logs", log_sources(cfg.data_dir)},
-                    {"google_verified", false}};
-            }
-            if (method == "domain.diagnostics.export")
-                return server.host_.control({{"command", "diagnostics.report"}});
             if (method == "events.subscribe") {
                 const auto *topics = params.if_contains("topics");
                 if (!topics || !topics->is_array())

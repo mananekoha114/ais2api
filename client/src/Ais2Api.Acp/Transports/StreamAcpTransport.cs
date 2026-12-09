@@ -65,6 +65,11 @@ public abstract class PipeAcpTransportBase : IAcpTransport
             _connected = false;
             throw new AcpDisconnectedException("ACP transport was closed.", ex);
         }
+        catch (InvalidOperationException ex) when (!_connected || Volatile.Read(ref _disposed) != 0)
+        {
+            _connected = false;
+            throw new AcpDisconnectedException("ACP transport was closed.", ex);
+        }
     }
 
     public async ValueTask WriteFrameAsync(AcpFrame frame, CancellationToken cancellationToken = default)
@@ -91,6 +96,11 @@ public abstract class PipeAcpTransportBase : IAcpTransport
             throw new AcpDisconnectedException("ACP transport write failed.", ex);
         }
         catch (ObjectDisposedException ex)
+        {
+            _connected = false;
+            throw new AcpDisconnectedException("ACP transport was closed.", ex);
+        }
+        catch (InvalidOperationException ex) when (!_connected || Volatile.Read(ref _disposed) != 0)
         {
             _connected = false;
             throw new AcpDisconnectedException("ACP transport was closed.", ex);

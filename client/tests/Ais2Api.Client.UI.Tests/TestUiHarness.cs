@@ -324,7 +324,24 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
 
 internal sealed class MutableVisibilitySource(bool isVisible = true) : IClientVisibilitySource
 {
-    public bool IsVisibleInForeground { get; set; } = isVisible;
+    private bool _isVisible = isVisible;
+
+    public bool IsVisibleInForeground
+    {
+        get => _isVisible;
+        set
+        {
+            if (_isVisible == value)
+            {
+                return;
+            }
+
+            _isVisible = value;
+            VisibilityChanged?.Invoke(value);
+        }
+    }
+
+    public event Action<bool>? VisibilityChanged;
 }
 
 /// <summary>

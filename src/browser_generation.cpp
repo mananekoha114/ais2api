@@ -18,35 +18,16 @@ using namespace std::chrono_literals;
     throw Error(502, "browser_incompatible", std::move(message));
 }
 std::string decode64(std::string_view encoded) {
-    constexpr std::string_view alphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     if (encoded.size() > 4 * ((32768 + 2) / 3) || encoded.size() % 4)
         incompatible("Invalid browser relay chunk");
-    std::string bytes;
-    bytes.reserve(encoded.size() * 3 / 4);
-    unsigned bits = 0, count = 0;
-    bool padding = false;
-    for (char c : encoded) {
-        if (c == '=') {
-            padding = true;
-            continue;
-        }
-        const auto n = alphabet.find(c);
-        if (padding || n == std::string_view::npos)
-            incompatible("Invalid base64 browser chunk");
-        bits = (bits << 6) | static_cast<unsigned>(n);
-        count += 6;
-        if (count >= 8) {
-            count -= 8;
-            bytes.push_back(static_cast<char>((bits >> count) & 255));
-        }
-    }
-    if (bytes.size() > 32768)
+    auto decoded = base64_decode(encoded, false);
+    if (!decoded)
+        incompatible("Invalid base64 browser chunk");
+    if (decoded->size() > 32768)
         incompatible("Browser exceeded byte credit");
-    return bytes;
+    return std::move(*decoded);
 }
-bool known_benefit(const json::object &state) {
-    const auto tier = string_or(state, "benefitTier");
+bool known_benefit_tier(std::string_view tier) {
     return tier == "free" || tier == "plus" || tier == "pro" || tier == "ultra";
 }
 std::int64_t elapsed_ms(Clock::time_point from, Clock::time_point to) {
@@ -111,18 +92,47 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                             throw err;
                         }
                     }
-                    auto value = io.next(unacknowledged);
-                    unacknowledged = 0;
-                    check_cancel(cancel);
-                    if (!value.is_object())
-                        incompatible("Browser relay state was lost");
-                    const auto &state = value.as_object();
-                    const auto status_value = state.if_contains("status");
-                    const auto status =
-                        status_value && status_value->is_int64() ? status_value->as_int64() : 0;
-                    const auto pending = state.if_contains("pending");
-                    const bool has_pending = pending && pending->is_object();
-                    const bool is_done = bool_or(state, "done");
+                    RelayStep step;
+                    bool pending_explicit_null = true;
+                    if (io.next_step) {
+                        step = io.next_step(unacknowledged);
+                        unacknowledged = 0;
+                        check_cancel(cancel);
+                        pending_explicit_null = !step.sequence.has_value();
+                    } else {
+                        auto value = io.next(unacknowledged);
+                        unacknowledged = 0;
+                        check_cancel(cancel);
+                        if (!value.is_object())
+                            incompatible("Browser relay state was lost");
+                        const auto &state = value.as_object();
+                        const auto status_value = state.if_contains("status");
+                        step.status =
+                            status_value && status_value->is_int64() ? status_value->as_int64() : 0;
+                        const auto pending = state.if_contains("pending");
+                        pending_explicit_null = pending && pending->is_null();
+                        step.done = bool_or(state, "done");
+                        step.benefit_tier = string_or(state, "benefitTier");
+                        const auto retry_value = state.if_contains("retryAfter");
+                        if (retry_value && retry_value->is_int64() && retry_value->as_int64() > 0) {
+                            step.retry_after = static_cast<unsigned>(
+                                std::min<std::int64_t>(86400, retry_value->as_int64()));
+                        }
+                        if (pending && pending->is_object()) {
+                            auto number = pending->as_object().if_contains("sequence");
+                            if (!number || !number->is_int64() || number->as_int64() < 0)
+                                incompatible("Browser relay sequence mismatch");
+                            step.sequence = static_cast<std::uint64_t>(number->as_int64());
+                            step.bytes = decode64(string_or(pending->as_object(), "bytes"));
+                        } else if (step.done) {
+                            step.error = string_or(state, "error");
+                            step.error_body = string_or(state, "errorBody");
+                        }
+                    }
+                    const auto status = step.status;
+                    const bool has_pending = step.sequence.has_value();
+                    const bool is_done = step.done;
+                    const bool has_known_benefit = known_benefit_tier(step.benefit_tier);
                     if (!headers_received && (status > 0 || has_pending || is_done)) {
                         const auto now = Clock::now();
                         headers_received = true;
@@ -140,33 +150,28 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                     auto classified = [&](Error error) {
                         if (status > 0 && error.upstream_status == 0)
                             error.upstream_status = static_cast<int>(status);
-                        if (error.status == 403 && !known_benefit(state))
+                        if (error.status == 403 && !has_known_benefit)
                             error.code = "benefit_tier_unconfirmed";
                         return error;
                     };
-                    const auto retry_value = state.if_contains("retryAfter");
-                    const auto retry_after =
-                        retry_value && retry_value->is_int64() && retry_value->as_int64() > 0
-                            ? static_cast<unsigned>(
-                                  std::min<std::int64_t>(86400, retry_value->as_int64()))
-                            : 0u;
+                    const unsigned retry_after = std::min<unsigned>(86400u, step.retry_after);
                     if (has_pending) {
                         // Any stream bytes forbid replay, so a large input no
                         // longer needs to stay resident for the rest of the round.
                         if (!received_bytes)
                             std::string().swap(body);
                         received_bytes = true;
-                        auto number = pending->as_object().if_contains("sequence");
-                        if (!number || !number->is_int64() ||
-                            number->as_int64() != static_cast<std::int64_t>(sequence + 1))
+                        if (*step.sequence != sequence + 1)
                             incompatible("Browser relay sequence mismatch");
-                        const auto bytes = decode64(string_or(pending->as_object(), "bytes"));
-                        if (bytes.empty())
+                        if (step.bytes.empty())
                             incompatible("Empty browser relay credit");
-                        if (!parsed_any_chunk) {
-                            if (error_prefix.size() < error_prefix_limit)
-                                error_prefix.append(
-                                    bytes.substr(0, error_prefix_limit - error_prefix.size()));
+                        if (step.bytes.size() > 32768)
+                            incompatible("Browser exceeded byte credit");
+                        const auto &bytes = step.bytes;
+                        if (!parsed_any_chunk && error_prefix.size() < error_prefix_limit) {
+                            const std::size_t take =
+                                std::min(bytes.size(), error_prefix_limit - error_prefix.size());
+                            error_prefix.append(bytes.data(), take);
                             if (auto error = rpc_text_error(error_prefix, retry_after))
                                 throw classified(*error);
                         }
@@ -226,20 +231,18 @@ void run_generation(const Request &request, const Limits &limits, bool retry_ena
                         if (request.stream)
                             activity = Clock::now();
                     } else if (is_done) {
-                        const auto error = string_or(state, "error");
                         if (status == 204)
                             throw Error(502, "upstream_no_content",
                                         "Google returned an empty response");
-                        if (!error.empty()) {
-                            empty_http_denial = status == 403 && !received_bytes && pending &&
-                                                pending->is_null() && known_benefit(state);
-                            const auto error_body = string_or(state, "errorBody");
-                            if (auto rpc = rpc_text_error(error_body, retry_after))
+                        if (!step.error.empty()) {
+                            empty_http_denial = status == 403 && !received_bytes &&
+                                                pending_explicit_null && has_known_benefit;
+                            if (auto rpc = rpc_text_error(step.error_body, retry_after))
                                 throw classified(*rpc);
-                            if (auto http = rpc_status_error(status, retry_after, error_body))
+                            if (auto http = rpc_status_error(status, retry_after, step.error_body))
                                 throw classified(*http);
                             throw Error(502,
-                                        error.starts_with("browser_incompatible")
+                                        step.error.starts_with("browser_incompatible")
                                             ? "browser_incompatible"
                                             : "upstream_error",
                                         "Browser generation transport failed");

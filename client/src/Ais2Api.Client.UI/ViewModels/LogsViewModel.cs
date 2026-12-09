@@ -6,6 +6,8 @@
 
 using System.Buffers;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -76,18 +78,21 @@ public sealed class LogRingBuffer<T>
     public int Capacity { get; }
     public int Count => _queue.Count;
 
-    public bool Add(T item)
+    public bool Add(T item, out T? evicted)
     {
-        bool evicted = false;
         if (_queue.Count >= Capacity)
         {
-            _queue.Dequeue();
-            evicted = true;
+            evicted = _queue.Dequeue();
+            _queue.Enqueue(item);
+            return true;
         }
 
+        evicted = default;
         _queue.Enqueue(item);
-        return evicted;
+        return false;
     }
+
+    public bool Add(T item) => Add(item, out _);
 
     public void ReplaceAll(IEnumerable<T> items)
     {
@@ -100,7 +105,85 @@ public sealed class LogRingBuffer<T>
 
     public void Clear() => _queue.Clear();
 
+    public Queue<T>.Enumerator GetEnumerator() => _queue.GetEnumerator();
+
     public IReadOnlyList<T> Snapshot() => [.. _queue];
+}
+
+/// <summary>
+/// <see cref="ObservableCollection{T}"/> with batched range mutation helpers that avoid emitting
+/// per-item <see cref="NotifyCollectionChangedEventArgs"/> during high-volume log updates.
+/// </summary>
+public sealed class RangeObservableCollection<T> : ObservableCollection<T>
+{
+    public void ReplaceAll(IReadOnlyList<T> items)
+    {
+        CheckReentrancy();
+        List<T> list = (List<T>)Items;
+        list.Clear();
+        if (items.Count > 0)
+        {
+            if (list.Capacity < items.Count)
+            {
+                list.Capacity = items.Count;
+            }
+
+            list.AddRange(items);
+        }
+
+        OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+
+    public void ApplyHeadTrimAndAppend(int removeHeadCount, List<T> itemsToAdd)
+    {
+        if (removeHeadCount <= 0 && itemsToAdd.Count == 0)
+        {
+            return;
+        }
+
+        CheckReentrancy();
+        List<T> list = (List<T>)Items;
+
+        if (removeHeadCount >= list.Count && list.Count > 0)
+        {
+            list.Clear();
+            if (itemsToAdd.Count > 0)
+            {
+                list.AddRange(itemsToAdd);
+            }
+
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+            return;
+        }
+
+        if (removeHeadCount > 0)
+        {
+            List<T> removed = list.GetRange(0, removeHeadCount);
+            list.RemoveRange(0, removeHeadCount);
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(
+                NotifyCollectionChangedAction.Remove,
+                removed,
+                0));
+        }
+
+        if (itemsToAdd.Count > 0)
+        {
+            int startIndex = list.Count;
+            list.AddRange(itemsToAdd);
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(
+                NotifyCollectionChangedAction.Add,
+                itemsToAdd,
+                startIndex));
+        }
+    }
 }
 
 /// <summary>
@@ -127,9 +210,24 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
     private readonly LogRingBuffer<LogLineViewModel> _ring = new(MaxRingLines);
     private readonly object _bufferLock = new();
     private readonly object _rawDecodeLock = new();
+    private readonly Lock _pendingBatchLock = new();
+    private readonly Lock _keywordTimerLock = new();
+    private int _bufferedWarnCount;
+    private int _bufferedErrorCount;
+    private List<LogLineViewModel> _pendingLines = [];
+    private string? _pendingNextCursor;
+    private int _pendingGeneration;
+    private ITimer? _batchFlushTimer;
+    private bool _batchFlushScheduled;
+    private ITimer? _keywordDebounceTimer;
+    private bool _keywordFilterPending;
+    private bool _disposed;
     private Decoder _rawDecoder = Encoding.UTF8.GetDecoder();
     private string _rawPartialLine = string.Empty;
     private int _rawDecodeGeneration;
+
+    internal TimeSpan BatchFlushInterval { get; set; } = TimeSpan.FromMilliseconds(50);
+    internal TimeSpan KeywordDebounceDelay { get; set; } = TimeSpan.FromMilliseconds(150);
 
     private sealed class TailHandle(long generation, CancellationTokenSource cts)
     {
@@ -151,6 +249,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
     private List<LogSourceDto> _sourceDtos = BuildDefaultSourceDtos();
     private TailHandle? _activeTail;
     private long _tailGeneration;
+    private bool _suspendedByBackground;
 
     // The cursor after the last received chunk of the current source; null starts from the tail window.
     // Only used on the UI thread.
@@ -168,7 +267,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
     public override string Title => Tr.LogsTitle;
 
     public ObservableCollection<LogSourceOption> Sources { get; } = [];
-    public ObservableCollection<LogLineViewModel> VisibleLines { get; } = [];
+    public RangeObservableCollection<LogLineViewModel> VisibleLines { get; } = [];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SelectedSourceIndex))]
@@ -334,20 +433,116 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         : IsStreaming ? Tr.WaitingForLines
         : Tr.NoLogsYet;
 
-    partial void OnKeywordFilterChanged(string value) => RebuildVisibleLines();
-    partial void OnSelectedLevelFilterChanged(LogLevelFilter value) => RebuildVisibleLines();
-    partial void OnSelectedCategoryChanged(LogEventCategory value) => RebuildVisibleLines();
-    partial void OnHideRoutineHttpChanged(bool value) => RebuildVisibleLines();
-    partial void OnFocusedRequestIdChanged(string? value) => RebuildVisibleLines();
-    partial void OnFocusedAccountIdChanged(string? value) => RebuildVisibleLines();
+    partial void OnKeywordFilterChanged(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || KeywordDebounceDelay <= TimeSpan.Zero)
+        {
+            CancelKeywordDebounceTimer();
+            RebuildVisibleLines();
+            return;
+        }
+
+        lock (_keywordTimerLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _keywordFilterPending = true;
+            _keywordDebounceTimer ??= Context.Time.CreateTimer(
+                static state => ((LogsViewModel)state!).OnKeywordDebounceTimerElapsed(),
+                this,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+            _keywordDebounceTimer.Change(KeywordDebounceDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    partial void OnSelectedLevelFilterChanged(LogLevelFilter value)
+    {
+        CancelKeywordDebounceTimer();
+        RebuildVisibleLines();
+    }
+
+    partial void OnSelectedCategoryChanged(LogEventCategory value)
+    {
+        CancelKeywordDebounceTimer();
+        RebuildVisibleLines();
+    }
+
+    partial void OnHideRoutineHttpChanged(bool value)
+    {
+        CancelKeywordDebounceTimer();
+        RebuildVisibleLines();
+    }
+
+    partial void OnFocusedRequestIdChanged(string? value)
+    {
+        CancelKeywordDebounceTimer();
+        RebuildVisibleLines();
+    }
+
+    partial void OnFocusedAccountIdChanged(string? value)
+    {
+        CancelKeywordDebounceTimer();
+        RebuildVisibleLines();
+    }
+
     partial void OnSelectedLineChanged(LogLineViewModel? value) => UpdateSelectedLineDetails();
+
+    internal void FlushKeywordFilter()
+    {
+        CancelKeywordDebounceTimer();
+        RebuildVisibleLines();
+    }
+
+    private void CancelKeywordDebounceTimer()
+    {
+        lock (_keywordTimerLock)
+        {
+            _keywordFilterPending = false;
+            _keywordDebounceTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnKeywordDebounceTimerElapsed()
+    {
+        lock (_keywordTimerLock)
+        {
+            if (_disposed || !_keywordFilterPending)
+            {
+                return;
+            }
+        }
+
+        Context.Dispatcher.Post(() =>
+        {
+            bool shouldRebuild;
+            lock (_keywordTimerLock)
+            {
+                shouldRebuild = !_disposed && _keywordFilterPending;
+                _keywordFilterPending = false;
+            }
+
+            if (shouldRebuild)
+            {
+                RebuildVisibleLines();
+            }
+        });
+    }
 
     partial void OnSelectedSourceIdChanged(string value)
     {
         // The lines and the cursor belong to the old source; a running stream moves to the new one.
         int nextGeneration = Interlocked.Increment(ref _sourceGeneration);
         _resumeCursor = null;
+        DiscardPendingBatches();
         ResetRawDecodeState(nextGeneration);
+        lock (_tailLock)
+        {
+            _suspendedByBackground = false;
+        }
         NoticeMessage = string.Empty;
         ErrorMessage = string.Empty;
 
@@ -476,7 +671,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
             return;
         }
 
-        await StopTailAsync().ConfigureAwait(false);
+        await StopTailCoreAsync(clearBackgroundSuspension: true).ConfigureAwait(false);
 
         AcpSessionClient? session = GetConnectedSession();
         if (session is null)
@@ -560,12 +755,64 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
     }
 
     [RelayCommand]
-    public async Task StopTailAsync()
+    public Task StopTailAsync() => StopTailCoreAsync(clearBackgroundSuspension: true);
+
+    /// <summary>
+    /// Pauses an active live tail when the app moves into the background while preserving
+    /// <see cref="_resumeCursor"/> so returning to the foreground resumes seamlessly without gaps.
+    /// </summary>
+    public async Task SuspendTailForBackgroundAsync()
+    {
+        bool shouldSuspend;
+        lock (_tailLock)
+        {
+            shouldSuspend = !IsLocalSource && (_activeTail is not null || IsStreaming);
+            if (shouldSuspend)
+            {
+                _suspendedByBackground = true;
+            }
+        }
+
+        if (shouldSuspend)
+        {
+            await StopTailCoreAsync(clearBackgroundSuspension: false).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Resumes a live tail that was suspended by <see cref="SuspendTailForBackgroundAsync"/>.
+    /// </summary>
+    public async Task ResumeTailFromBackgroundAsync()
+    {
+        bool shouldResume;
+        lock (_tailLock)
+        {
+            shouldResume = _suspendedByBackground;
+            _suspendedByBackground = false;
+        }
+
+        if (!shouldResume || IsLocalSource)
+        {
+            return;
+        }
+
+        if (GetConnectedSession() is not null && !IsStreaming)
+        {
+            await StartTailAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task StopTailCoreAsync(bool clearBackgroundSuspension)
     {
         TailHandle? handle;
         Task? task;
         lock (_tailLock)
         {
+            if (clearBackgroundSuspension)
+            {
+                _suspendedByBackground = false;
+            }
+
             handle = _activeTail;
             _activeTail = null;
             task = handle?.LoopTask;
@@ -758,14 +1005,143 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     private void IngestStreamChunk(ReadOnlyMemory<byte> chunk, int generation)
     {
-        if (chunk.IsEmpty)
+        if (!TryParseStreamChunk(chunk, generation, out List<LogLineViewModel> parsedLines, out string? nextCursor))
         {
             return;
         }
 
-        string text = Encoding.UTF8.GetString(chunk.Span);
-        var parsedLines = new List<LogLineViewModel>();
+        Context.Dispatcher.Post(() => ApplyParsedLinesBatch(parsedLines, nextCursor, generation));
+    }
+
+    internal void EnqueueStreamChunk(ReadOnlyMemory<byte> chunk, int generation)
+    {
+        if (!TryParseStreamChunk(chunk, generation, out List<LogLineViewModel> parsedLines, out string? nextCursor))
+        {
+            return;
+        }
+
+        if (BatchFlushInterval <= TimeSpan.Zero)
+        {
+            Context.Dispatcher.Post(() => ApplyParsedLinesBatch(parsedLines, nextCursor, generation));
+            return;
+        }
+
+        bool flushImmediately = false;
+        lock (_pendingBatchLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_pendingLines.Count == 0 && _pendingNextCursor is null)
+            {
+                _pendingGeneration = generation;
+            }
+            else if (_pendingGeneration != generation)
+            {
+                _pendingLines.Clear();
+                _pendingNextCursor = null;
+                _pendingGeneration = generation;
+            }
+
+            if (parsedLines.Count > 0)
+            {
+                _pendingLines.AddRange(parsedLines);
+            }
+
+            if (!string.IsNullOrEmpty(nextCursor))
+            {
+                _pendingNextCursor = nextCursor;
+            }
+
+            if (_pendingLines.Count >= 500)
+            {
+                _batchFlushScheduled = false;
+                _batchFlushTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                flushImmediately = true;
+            }
+            else if (!_batchFlushScheduled)
+            {
+                _batchFlushScheduled = true;
+                _batchFlushTimer ??= Context.Time.CreateTimer(
+                    static state => ((LogsViewModel)state!).OnBatchFlushTimerElapsed(),
+                    this,
+                    Timeout.InfiniteTimeSpan,
+                    Timeout.InfiniteTimeSpan);
+                _batchFlushTimer.Change(BatchFlushInterval, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        if (flushImmediately)
+        {
+            Context.Dispatcher.Post(FlushPendingBatches);
+        }
+    }
+
+    internal void FlushPendingBatches()
+    {
+        List<LogLineViewModel>? batch = null;
         string? nextCursor = null;
+        int generation = 0;
+
+        lock (_pendingBatchLock)
+        {
+            _batchFlushScheduled = false;
+            _batchFlushTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (_pendingLines.Count == 0 && string.IsNullOrEmpty(_pendingNextCursor))
+            {
+                return;
+            }
+
+            batch = _pendingLines;
+            _pendingLines = [];
+            nextCursor = _pendingNextCursor;
+            _pendingNextCursor = null;
+            generation = _pendingGeneration;
+        }
+
+        ApplyParsedLinesBatch(batch, nextCursor, generation);
+    }
+
+    private void DiscardPendingBatches()
+    {
+        lock (_pendingBatchLock)
+        {
+            _batchFlushScheduled = false;
+            _batchFlushTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _pendingLines.Clear();
+            _pendingNextCursor = null;
+        }
+    }
+
+    private void OnBatchFlushTimerElapsed()
+    {
+        lock (_pendingBatchLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+        }
+
+        Context.Dispatcher.Post(FlushPendingBatches);
+    }
+
+    private bool TryParseStreamChunk(
+        ReadOnlyMemory<byte> chunk,
+        int generation,
+        out List<LogLineViewModel> parsedLines,
+        out string? nextCursor)
+    {
+        parsedLines = [];
+        nextCursor = null;
+        if (chunk.IsEmpty)
+        {
+            return false;
+        }
+
+        string text = Encoding.UTF8.GetString(chunk.Span);
 
         try
         {
@@ -810,43 +1186,99 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
             AddPlainTextLines(text, parsedLines);
         }
 
-        if (parsedLines.Count == 0 && string.IsNullOrEmpty(nextCursor))
-        {
-            return;
-        }
+        return parsedLines.Count > 0 || !string.IsNullOrEmpty(nextCursor);
+    }
 
-        Context.Dispatcher.Post(() =>
+    private void ApplyParsedLinesBatch(List<LogLineViewModel> parsedLines, string? nextCursor, int generation)
+    {
+        lock (_bufferLock)
         {
-            lock (_bufferLock)
+            if (generation != Volatile.Read(ref _sourceGeneration))
             {
-                if (generation != Volatile.Read(ref _sourceGeneration))
-                {
-                    return;
-                }
+                return;
+            }
 
-                if (!string.IsNullOrEmpty(nextCursor))
-                {
-                    _resumeCursor = nextCursor;
-                }
+            if (!string.IsNullOrEmpty(nextCursor))
+            {
+                _resumeCursor = nextCursor;
+            }
 
-                string filter = KeywordFilter.Trim();
-                foreach (LogLineViewModel item in parsedLines)
+            string filter = KeywordFilter.Trim();
+            int headRemoveCount = 0;
+            int toAddHeadIndex = 0;
+            var toAdd = new List<LogLineViewModel>(parsedLines.Count);
+
+            foreach (LogLineViewModel item in parsedLines)
+            {
+                bool evicted = AddToRingLocked(item, out LogLineViewModel? evictedItem);
+                if (evicted && evictedItem is not null)
                 {
-                    bool evicted = _ring.Add(item);
-                    if (MatchesAllFilters(item, filter))
+                    if (headRemoveCount < VisibleLines.Count &&
+                        ReferenceEquals(VisibleLines[headRemoveCount], evictedItem))
                     {
-                        if (evicted && VisibleLines.Count >= MaxRingLines)
-                        {
-                            VisibleLines.RemoveAt(0);
-                        }
-
-                        VisibleLines.Add(item);
+                        headRemoveCount++;
+                    }
+                    else if (toAddHeadIndex < toAdd.Count &&
+                             ReferenceEquals(toAdd[toAddHeadIndex], evictedItem))
+                    {
+                        toAddHeadIndex++;
                     }
                 }
 
-                UpdateLineCountSummary();
+                if (MatchesAllFilters(item, filter))
+                {
+                    toAdd.Add(item);
+                }
             }
-        });
+
+            if (toAddHeadIndex > 0)
+            {
+                toAdd.RemoveRange(0, toAddHeadIndex);
+            }
+
+            VisibleLines.ApplyHeadTrimAndAppend(headRemoveCount, toAdd);
+            UpdateLineCountSummary();
+        }
+    }
+
+    private bool AddToRingLocked(LogLineViewModel item, out LogLineViewModel? evicted)
+    {
+        bool wasEvicted = _ring.Add(item, out evicted);
+        if (wasEvicted && evicted is not null)
+        {
+            AdjustToneCountLocked(evicted.Tone, -1);
+        }
+
+        AdjustToneCountLocked(item.Tone, 1);
+        return wasEvicted;
+    }
+
+    private void ClearRingLocked()
+    {
+        _ring.Clear();
+        _bufferedWarnCount = 0;
+        _bufferedErrorCount = 0;
+    }
+
+    private void ReplaceRingLocked(IEnumerable<LogLineViewModel> items)
+    {
+        ClearRingLocked();
+        foreach (LogLineViewModel item in items)
+        {
+            AddToRingLocked(item, out _);
+        }
+    }
+
+    private void AdjustToneCountLocked(SemanticTone tone, int delta)
+    {
+        if (tone == SemanticTone.Critical)
+        {
+            _bufferedErrorCount += delta;
+        }
+        else if (tone == SemanticTone.Caution)
+        {
+            _bufferedWarnCount += delta;
+        }
     }
 
     /// <summary>Indents a JSON text for reading; other text comes back unchanged.</summary>
@@ -959,7 +1391,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
             }
 
             merged.Sort(static (a, b) => CompareCursors(a.Cursor, b.Cursor));
-            _ring.ReplaceAll(merged);
+            ReplaceRingLocked(merged);
         }
     }
 
@@ -981,12 +1413,12 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         {
             ErrorMessage = string.Empty;
             NoticeMessage = string.Empty;
-            _ring.Clear();
+            ClearRingLocked();
 
             IReadOnlyList<string> lines = Context.Diagnostics.ReadLines();
             for (int i = 0; i < lines.Count; i++)
             {
-                _ring.Add(FormatClientEventLine(lines[i], i + 1));
+                AddToRingLocked(FormatClientEventLine(lines[i], i + 1), out _);
             }
 
             IReadOnlyList<(string Name, string Text)> crashes = Context.Diagnostics.ReadCrashReports();
@@ -1000,7 +1432,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
                 string summary = string.Equals(firstLine, name, StringComparison.Ordinal)
                     ? name
                     : $"{name} · {firstLine}";
-                _ring.Add(new LogLineViewModel(
+                AddToRingLocked(new LogLineViewModel(
                     string.Empty,
                     string.Empty,
                     Tr.CrashReportEvent,
@@ -1010,7 +1442,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
                     IsRaw: false,
                     EventName: "crash_report",
                     Level: "error",
-                    Category: LogEventCategory.System));
+                    Category: LogEventCategory.System), out _);
             }
 
             RebuildVisibleLines();
@@ -1129,7 +1561,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
                     await foreach (ReadOnlyMemory<byte> chunk in stream.ReadChunksAsync(ct).ConfigureAwait(false))
                     {
                         recoveryCount = 0;
-                        IngestStreamChunk(chunk, generation);
+                        EnqueueStreamChunk(chunk, generation);
                     }
 
                     break;
@@ -1192,9 +1624,10 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
             handle.DisposeCtsOnce();
 
-            // A newer stream may already be running; only this one's end pauses the page.
+            // Flush any lines buffered in the 50ms staging window before marking the stream paused.
             Context.Dispatcher.Post(() =>
             {
+                FlushPendingBatches();
                 if (Volatile.Read(ref _activeTail) is null)
                 {
                     IsStreaming = false;
@@ -1316,9 +1749,10 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     private void ClearLines()
     {
+        DiscardPendingBatches();
         lock (_bufferLock)
         {
-            _ring.Clear();
+            ClearRingLocked();
             VisibleLines.Clear();
             SelectedLine = null;
             UpdateLineCountSummary();
@@ -1330,16 +1764,25 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         lock (_bufferLock)
         {
             string filter = KeywordFilter.Trim();
-            VisibleLines.Clear();
-            foreach (LogLineViewModel line in _ring.Snapshot())
+            var filtered = new List<LogLineViewModel>(_ring.Count);
+            bool selectedStillVisible = false;
+            LogLineViewModel? selected = SelectedLine;
+
+            foreach (LogLineViewModel line in _ring)
             {
                 if (MatchesAllFilters(line, filter))
                 {
-                    VisibleLines.Add(line);
+                    filtered.Add(line);
+                    if (selected is not null && ReferenceEquals(line, selected))
+                    {
+                        selectedStillVisible = true;
+                    }
                 }
             }
 
-            if (SelectedLine is not null && !VisibleLines.Contains(SelectedLine))
+            VisibleLines.ReplaceAll(filtered);
+
+            if (selected is not null && !selectedStillVisible)
             {
                 SelectedLine = null;
             }
@@ -1380,24 +1823,14 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     private void UpdateLineCountSummary()
     {
-        int warns = 0;
-        int errors = 0;
+        int warns;
+        int errors;
         int visibleCount;
         int bufferedCount;
         lock (_bufferLock)
         {
-            foreach (LogLineViewModel line in _ring.Snapshot())
-            {
-                if (line.Tone == SemanticTone.Critical)
-                {
-                    errors++;
-                }
-                else if (line.Tone == SemanticTone.Caution)
-                {
-                    warns++;
-                }
-            }
-
+            warns = _bufferedWarnCount;
+            errors = _bufferedErrorCount;
             visibleCount = VisibleLines.Count;
             bufferedCount = _ring.Count;
         }
@@ -1546,6 +1979,28 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     public async ValueTask DisposeAsync()
     {
+        ITimer? batchTimer;
+        lock (_pendingBatchLock)
+        {
+            _disposed = true;
+            _batchFlushScheduled = false;
+            _pendingLines.Clear();
+            _pendingNextCursor = null;
+            batchTimer = _batchFlushTimer;
+            _batchFlushTimer = null;
+        }
+
+        ITimer? keywordTimer;
+        lock (_keywordTimerLock)
+        {
+            _keywordFilterPending = false;
+            keywordTimer = _keywordDebounceTimer;
+            _keywordDebounceTimer = null;
+        }
+
+        batchTimer?.Dispose();
+        keywordTimer?.Dispose();
+
         await StopTailAsync().ConfigureAwait(false);
     }
 }

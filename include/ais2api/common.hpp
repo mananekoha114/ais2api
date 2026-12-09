@@ -60,6 +60,9 @@ inline std::int64_t unix_seconds() {
         .count();
 }
 std::string random_hex(std::size_t bytes);
+std::string base64_encode(std::string_view input);
+std::optional<std::string> base64_decode(std::string_view input, bool ignore_whitespace = false);
+std::string base64_decode_lenient(std::string_view input);
 std::string sha256(std::string_view input);
 // Incremental SHA-256 for inputs that are not contiguous in memory.
 class Sha256 {

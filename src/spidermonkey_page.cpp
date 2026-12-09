@@ -13,7 +13,6 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
-#include <openssl/evp.h>
 #include <openssl/rand.h>
 
 namespace ais2api::spidermonkey_detail {
@@ -49,13 +48,6 @@ void append_varint(std::string &out, std::uint64_t value) {
         value >>= 7;
     }
     out += static_cast<char>(value);
-}
-std::string base64(std::string_view bytes) {
-    std::string encoded((bytes.size() + 2) / 3 * 4 + 1, '\0');
-    const int size = EVP_EncodeBlock(reinterpret_cast<unsigned char *>(encoded.data()),
-                                     reinterpret_cast<const unsigned char *>(bytes.data()), static_cast<int>(bytes.size()));
-    encoded.resize(static_cast<std::size_t>(size));
-    return encoded;
 }
 std::string lowercase(std::string_view text) {
     std::string out(text);
@@ -187,7 +179,7 @@ std::string new_visit_id() {
         uuid += hex[bytes[index] >> 4];
         uuid += hex[bytes[index] & 15];
     }
-    return "v1_" + base64(uuid);
+    return "v1_" + ais2api::base64_encode(uuid);
 }
 
 std::string encode_jspb_fields(std::string_view text) {
@@ -549,7 +541,7 @@ json::object relay_state(const RelayState &state) {
             {"benefitTier", state.benefit}};
 }
 json::object relay_chunk(std::uint64_t sequence, std::string_view bytes) {
-    return {{"sequence", static_cast<std::int64_t>(sequence)}, {"bytes", base64(bytes)}};
+    return {{"sequence", static_cast<std::int64_t>(sequence)}, {"bytes", ais2api::base64_encode(bytes)}};
 }
 
 namespace {

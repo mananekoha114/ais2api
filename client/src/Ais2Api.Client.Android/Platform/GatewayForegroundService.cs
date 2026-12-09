@@ -93,10 +93,13 @@ public sealed class GatewayForegroundService : Service
     private const int RequestCodeRotateNext = 18451;
     private const int RequestCodeStop = 18452;
     private const long WakeLockTimeoutMs = 6L * 60L * 60L * 1000L;
+    private const long StatusRefreshMinIntervalMs = 500;
 
     private static readonly SemaphoreSlim LifecycleGate = new(1, 1);
 
     private readonly Lock _logWriterLock = new();
+    private readonly Lock _notificationLock = new();
+    private readonly Lock _statusRefreshLock = new();
     private readonly CancellationTokenSource _serviceCts = new();
     private AndroidPlatformPaths? _platformPaths;
     private PlatformPaths? _resolvedPaths;
@@ -110,6 +113,11 @@ public sealed class GatewayForegroundService : Service
     private Task? _watcherTask;
     private int _latestStartId;
     private int _destroying;
+    private bool _statusRefreshInFlight;
+    private bool _statusRefreshPending;
+    private long _lastStatusRefreshTick;
+    private GatewayNotificationContent? _lastNotificationContent;
+    private ClientLanguage? _lastNotificationLanguage;
     private string _localBaseUrl = "http://127.0.0.1:18451";
     private int _activeRequests;
     private int _queuedRequests;
@@ -129,6 +137,12 @@ public sealed class GatewayForegroundService : Service
     /// <summary>Renames the channel (same ID) and posts the notification again in the new language.</summary>
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
+        lock (_notificationLock)
+        {
+            _lastNotificationContent = null;
+            _lastNotificationLanguage = null;
+        }
+
         EnsureNotificationChannel();
         if (_gatewayRunning)
         {
@@ -142,8 +156,15 @@ public sealed class GatewayForegroundService : Service
         string action = intent?.Action ?? ActionStart;
 
         // Satisfy Android's 5-second foreground service contract immediately before any async work.
-        PromoteToForeground(BuildNotification(
-            GatewayNotificationFormatter.Format(_localBaseUrl, _gatewayRunning, _activeRequests, _queuedRequests)));
+        GatewayNotificationContent initialContent =
+            GatewayNotificationFormatter.Format(_localBaseUrl, _gatewayRunning, _activeRequests, _queuedRequests);
+        lock (_notificationLock)
+        {
+            _lastNotificationContent = initialContent;
+            _lastNotificationLanguage = Locale.Current;
+        }
+
+        PromoteToForeground(BuildNotification(initialContent));
 
         switch (action)
         {
@@ -191,6 +212,11 @@ public sealed class GatewayForegroundService : Service
         _gatewayRunning = false;
         _activeRequests = 0;
         _queuedRequests = 0;
+        lock (_notificationLock)
+        {
+            _lastNotificationContent = null;
+            _lastNotificationLanguage = null;
+        }
 
         _ = Task.Run(() => TeardownOnDestroyAsync(owned, activeDataDir));
         base.OnDestroy();
@@ -636,6 +662,11 @@ public sealed class GatewayForegroundService : Service
         _gatewayRunning = false;
         _activeRequests = 0;
         _queuedRequests = 0;
+        lock (_notificationLock)
+        {
+            _lastNotificationContent = null;
+            _lastNotificationLanguage = null;
+        }
         AndroidGatewayStateBus.Publish(new GatewayHostState
         {
             Running = false,
@@ -718,9 +749,9 @@ public sealed class GatewayForegroundService : Service
 
                 using IDisposable sub = client.OnEvent("*", envelope =>
                 {
-                    if (envelope.Topic is AcpTopics.ServiceState or AcpTopics.RequestLive)
+                    if (ShouldTriggerStatusRefresh(envelope))
                     {
-                        _ = RefreshStatusFromWatcherAsync(client, ct);
+                        ScheduleCoalescedStatusRefresh(client, ct);
                     }
                 });
 
@@ -748,10 +779,103 @@ public sealed class GatewayForegroundService : Service
         }
     }
 
+    internal static bool ShouldTriggerStatusRefresh(AcpEventPushEnvelope envelope)
+    {
+        if (string.Equals(envelope.Topic, AcpTopics.ServiceState, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!string.Equals(envelope.Topic, AcpTopics.RequestLive, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (envelope.Data is not { ValueKind: JsonValueKind.Object } data ||
+            !data.TryGetProperty("phase", out JsonElement phaseProp) ||
+            phaseProp.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        string? phase = phaseProp.GetString();
+        return string.Equals(phase, "queued", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(phase, "started", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(phase, "attempt", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(phase, "finished", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(phase, "failed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(phase, "cancelled", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ScheduleCoalescedStatusRefresh(AcpSessionClient client, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || Volatile.Read(ref _destroying) != 0)
+        {
+            return;
+        }
+
+        lock (_statusRefreshLock)
+        {
+            if (_statusRefreshInFlight)
+            {
+                _statusRefreshPending = true;
+                return;
+            }
+
+            _statusRefreshInFlight = true;
+            _statusRefreshPending = false;
+        }
+
+        _ = Task.Run(() => RunCoalescedStatusRefreshLoopAsync(client, ct));
+    }
+
+    private async Task RunCoalescedStatusRefreshLoopAsync(AcpSessionClient client, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && Volatile.Read(ref _destroying) == 0)
+            {
+                long elapsedMs = SysEnvironment.TickCount64 - Volatile.Read(ref _lastStatusRefreshTick);
+                long remainingMs = StatusRefreshMinIntervalMs - elapsedMs;
+                if (remainingMs > 0)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(remainingMs), ct).ConfigureAwait(false);
+                }
+
+                await RefreshStatusFromWatcherAsync(client, ct).ConfigureAwait(false);
+
+                lock (_statusRefreshLock)
+                {
+                    if (!_statusRefreshPending || ct.IsCancellationRequested || Volatile.Read(ref _destroying) != 0)
+                    {
+                        _statusRefreshInFlight = false;
+                        _statusRefreshPending = false;
+                        return;
+                    }
+
+                    _statusRefreshPending = false;
+                }
+            }
+        }
+        catch (SysOperationCanceledException)
+        {
+            // Normal shutdown or watcher disconnect.
+        }
+        finally
+        {
+            lock (_statusRefreshLock)
+            {
+                _statusRefreshInFlight = false;
+                _statusRefreshPending = false;
+            }
+        }
+    }
+
     private async Task RefreshStatusFromWatcherAsync(AcpSessionClient client, CancellationToken ct)
     {
         try
         {
+            Volatile.Write(ref _lastStatusRefreshTick, SysEnvironment.TickCount64);
             StatusDto status = await client.GetStatusAsync(ct).ConfigureAwait(false);
             ApplyStatusToNotification(status);
         }
@@ -794,11 +918,23 @@ public sealed class GatewayForegroundService : Service
         {
             if (GetSystemService(AndroidContext.NotificationService) is NotificationManager nm)
             {
+                ClientLanguage language = Locale.Current;
                 GatewayNotificationContent content = GatewayNotificationFormatter.Format(
                     _localBaseUrl,
                     _gatewayRunning,
                     _activeRequests,
                     _queuedRequests);
+                lock (_notificationLock)
+                {
+                    if (_lastNotificationContent == content && _lastNotificationLanguage == language)
+                    {
+                        return;
+                    }
+
+                    _lastNotificationContent = content;
+                    _lastNotificationLanguage = language;
+                }
+
                 nm.Notify(NotificationId, BuildNotification(content));
             }
         }

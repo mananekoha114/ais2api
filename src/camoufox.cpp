@@ -17,7 +17,6 @@
 #include "../browser/json_text.hpp"
 #include "../browser/process.hpp"
 #include "../browser/proxy_relay.hpp"
-#include <boost/beast/core/detail/base64.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1160,9 +1159,8 @@ struct CamoufoxGateway::Impl {
         try {
             const auto shot = bidi->call("browsingContext.captureScreenshot", {{"context", page}}, {}, 10s, page);
             const auto data = string_or(shot, "data");
-            std::string png(boost::beast::detail::base64::decoded_size(data.size()), '\0');
-            png.resize(boost::beast::detail::base64::decode(png.data(), data.data(), data.size()).first);
-            std::ofstream(stem.string() + ".png", std::ios::binary) << png;
+            if (auto png = ais2api::base64_decode(data, true))
+                std::ofstream(stem.string() + ".png", std::ios::binary) << *png;
         } catch (...) {}
     }
     void navigate(const std::string& url, std::stop_token token) {

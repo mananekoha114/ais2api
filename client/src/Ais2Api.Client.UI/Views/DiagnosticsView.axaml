@@ -47,9 +47,26 @@
       <Setter Property="Padding" Value="16,12" />
     </Style>
     <Style Selector="Border.output SelectableTextBlock">
-      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
       <Setter Property="FontSize" Value="12" />
       <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="ListBox.maintenance-log">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="ListBox.maintenance-log ListBoxItem">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBox.maintenance-log ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBox.maintenance-log ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
     </Style>
   </UserControl.Styles>
 
@@ -224,20 +241,22 @@
             <Border Classes="output">
               <Panel>
                 <TextBlock Classes="secondary" Text="{x:Static l:Tr.NoMaintenanceLog}" IsVisible="{Binding !HasMaintenanceLog}" />
-                <ScrollViewer Name="MaintenanceLogScroller" MaxHeight="280" IsVisible="{Binding HasMaintenanceLog}">
-                  <ItemsControl ItemsSource="{Binding MaintenanceLogLines}">
-                    <ItemsControl.ItemsPanel>
-                      <ItemsPanelTemplate>
-                        <VirtualizingStackPanel />
-                      </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="x:String">
-                        <SelectableTextBlock Text="{Binding}" />
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                </ScrollViewer>
+                <ListBox Name="MaintenanceLogList"
+                         Classes="maintenance-log"
+                         MaxHeight="280"
+                         IsVisible="{Binding HasMaintenanceLog}"
+                         ItemsSource="{Binding MaintenanceLogLines}">
+                  <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <VirtualizingStackPanel />
+                    </ItemsPanelTemplate>
+                  </ListBox.ItemsPanel>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <SelectableTextBlock Text="{Binding}" />
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
               </Panel>
             </Border>
           </c:SettingsExpander>

@@ -8,12 +8,12 @@
   <!-- Form of the "import accounts" dialog; the dialog's primary button submits it. -->
   <UserControl.Styles>
     <Style Selector="TextBlock.field-label">
-      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
       <Setter Property="LineHeight" Value="16" />
       <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
     </Style>
     <Style Selector="TextBox.mono">
-      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
     </Style>
   </UserControl.Styles>
 

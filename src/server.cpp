@@ -26,7 +26,9 @@
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <boost/beast/websocket.hpp>
+#include <openssl/crypto.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <csignal>
 #include <deque>
@@ -150,23 +152,61 @@ struct CookieImportJob {
         }
     }
 };
+struct ConfigSnapshot {
+    Config cfg;
+    std::string api_key_hash;
+    std::string admin_key_hash;
+    std::string cookie_import_key_hash;
+    explicit ConfigSnapshot(Config c)
+        : cfg(std::move(c)),
+          api_key_hash(cfg.api_key.empty() ? std::string{} : sha256(cfg.api_key)),
+          admin_key_hash(cfg.admin_key.empty() ? std::string{} : sha256(cfg.admin_key)),
+          cookie_import_key_hash(cfg.cookie_import_key.empty() ? std::string{}
+                                                               : sha256(cfg.cookie_import_key)) {}
+    std::optional<std::string> authenticate(std::string_view secret) const {
+        if (api_key_hash.empty() || secret.empty() || secret.size() > 4096) return std::nullopt;
+        const auto presented = sha256(secret);
+        if (CRYPTO_memcmp(api_key_hash.data(), presented.data(), api_key_hash.size()) != 0)
+            return std::nullopt;
+        return "config-key-" + api_key_hash;
+    }
+    std::optional<std::string> authenticate_admin(std::string_view secret) const {
+        if (admin_key_hash.empty() || secret.empty() || secret.size() > 4096) return std::nullopt;
+        const auto presented = sha256(secret);
+        if (CRYPTO_memcmp(admin_key_hash.data(), presented.data(), admin_key_hash.size()) != 0)
+            return std::nullopt;
+        return "admin-key-" + admin_key_hash;
+    }
+    std::optional<std::string> authenticate_cookie_import(std::string_view secret) const {
+        if (cookie_import_key_hash.empty() || secret.empty() || secret.size() > 4096)
+            return std::nullopt;
+        const auto presented = sha256(secret);
+        if (CRYPTO_memcmp(cookie_import_key_hash.data(), presented.data(),
+                          cookie_import_key_hash.size()) != 0)
+            return std::nullopt;
+        return "cookie-import-key-" + cookie_import_key_hash;
+    }
+};
 class Service {
   public:
     explicit Service(Config config, std::unique_ptr<GenerationBackend> backend)
-        : config_(std::move(config)), journal_(config_.data_dir),
-          store_(config_.data_dir, [this](json::object record) { log(std::move(record)); }),
+        : config_snapshot_(std::make_shared<const ConfigSnapshot>(std::move(config))),
+          journal_(config_snapshot_->cfg.data_dir),
+          store_(config_snapshot_->cfg.data_dir,
+                 [this](json::object record) { log(std::move(record)); }),
           prices_(store_, [this] { return this->config(); }, !backend),
           quotas_(store_, [this] { return this->config(); }, !backend),
           custom_backend_(bool(backend)),
-          gateway_(backend ? std::move(backend) : std::make_unique<BackendRouter>(config_, store_)),
+          gateway_(backend ? std::move(backend)
+                           : std::make_unique<BackendRouter>(config_snapshot_->cfg, store_)),
           worker_([this](std::stop_token token) { work_loop(token); }) {
         gateway_->set_log_sink([this](json::object record) { log(std::move(record)); });
         store_.recover_requests();
         // Unsettled accounts settle onto "auto".
-        adopt_backends(store_, config_);
+        adopt_backends(store_, config_snapshot_->cfg);
         // serve() holds the instance lock, so no other process uses them.
         try {
-            if (const auto removed = remove_profile_leftovers(config_.data_dir))
+            if (const auto removed = remove_profile_leftovers(config_snapshot_->cfg.data_dir))
                 log({{"event", "runtime_leftovers_removed"}, {"count", removed}});
         } catch (...) {}
     }
@@ -180,6 +220,8 @@ class Service {
             worker_.join();
         token_counter_.stop();
         token_counter_.join();
+        bg_pool_.stop();
+        bg_pool_.join();
         gateway_->close();
         gateway_->set_log_sink({});
         prices_.stop();
@@ -187,9 +229,12 @@ class Service {
         // Queued request history reaches the database while logging still works.
         try { store_.flush_requests(); } catch (...) {}
     }
-    Config config() {
+    std::shared_ptr<const ConfigSnapshot> config_snapshot() {
         std::lock_guard lock(config_mutex_);
-        return config_;
+        return config_snapshot_;
+    }
+    Config config() {
+        return config_snapshot()->cfg;
     }
     Store &store() { return store_; }
     PriceService &prices() { return prices_; }
@@ -197,13 +242,40 @@ class Service {
     // An account list with each account's daily quota view and the next reset.
     json::object with_quota(json::object result) {
         if (auto accounts = result.if_contains("accounts"); accounts && accounts->is_array())
-            annotate_quota(accounts->as_array(), *quotas_.policy(config()));
+            annotate_quota(accounts->as_array(), *quotas_.policy(config_snapshot()->cfg));
         result["quota_resets_at"] = next_quota_reset(unix_seconds());
         return result;
     }
     // Local token counting runs here, off the HTTP thread and outside the
     // generation queue.
     net::thread_pool::executor_type count_executor() { return token_counter_.get_executor(); }
+    // Blocking admin/SQLite/disk work runs here instead of stalling io_context(1).
+    net::thread_pool::executor_type bg_executor() { return bg_pool_.get_executor(); }
+    // Readiness cache (2s TTL + instant invalidation on any config or state.sqlite3 mutation).
+    std::optional<bool> cached_ready() {
+        const auto cfg_epoch = config_epoch_.load(std::memory_order_acquire);
+        const auto store_ver = store_.state_version();
+        std::lock_guard lock(ready_cache_mutex_);
+        if (ready_cache_.valid && ready_cache_.config_epoch == cfg_epoch &&
+            ready_cache_.store_version == store_ver &&
+            Clock::now() - ready_cache_.computed_at < 2s)
+            return ready_cache_.ready;
+        return std::nullopt;
+    }
+    bool compute_and_cache_ready() {
+        const auto cfg_epoch = config_epoch_.load(std::memory_order_acquire);
+        const auto store_ver = store_.state_version();
+        const auto snap = config_snapshot();
+        const auto &cfg = snap->cfg;
+        const auto runtime = doctor(cfg, Config::default_directory(), store_.stored_backends());
+        const bool ready = compute_ready(cfg, runtime);
+        if (config_epoch_.load(std::memory_order_acquire) == cfg_epoch &&
+            store_.state_version() == store_ver) {
+            std::lock_guard lock(ready_cache_mutex_);
+            ready_cache_ = {true, ready, cfg_epoch, store_ver, Clock::now()};
+        }
+        return ready;
+    }
     // Diagnostic counters per browser backend; they never fail the work.
     void count_event(std::string_view backend, std::string_view event) {
         try { store_.record_backend_event(backend, event); } catch (...) {}
@@ -224,7 +296,7 @@ class Service {
         log({{"event", "request_history_error"}, {"request_id", id}, {"code", "request_history_write_failed"}});
     }
     std::optional<std::string> authenticate_generation(std::string_view token) {
-        if (auto principal = config().authenticate(token)) return principal;
+        if (auto principal = config_snapshot()->authenticate(token)) return principal;
         return store_.authenticate_managed(token);
     }
     logs::Journal& journal() { return journal_; }
@@ -272,10 +344,34 @@ class Service {
             try { sink(std::move(topic), std::move(data)); } catch (...) {}
         }
     }
+    void set_stop_callback(std::function<void()> cb) {
+        std::function<void()> fire_now;
+        {
+            std::lock_guard lock(stop_callback_mutex_);
+            if (stopping_ && cb) {
+                fire_now = std::move(cb);
+                stop_callback_ = {};
+            } else {
+                stop_callback_ = std::move(cb);
+            }
+        }
+        if (fire_now) {
+            try { fire_now(); } catch (...) {}
+        }
+    }
     bool stopping() const { return stopping_; }
     void stop() {
         stopping_ = true;
         shutdown_.request_stop();
+        std::function<void()> on_stop;
+        {
+            std::lock_guard lock(stop_callback_mutex_);
+            on_stop = std::move(stop_callback_);
+            stop_callback_ = {};
+        }
+        if (on_stop) {
+            try { on_stop(); } catch (...) {}
+        }
         emit_event("service.state", {{"stopping", true}});
         std::shared_ptr<EventPipe> active_pipe;
         std::optional<ActiveTaskState> active_state;
@@ -512,31 +608,9 @@ class Service {
         auto action = string_or(command, "command");
         if (action == "status") {
             // Every backend the accounts need must be installed.
-            const auto cfg = config();
-            const auto runtime = doctor(cfg, Config::default_directory(), store_.stored_backends());
-            bool browser_exists = bool_or(runtime, "browser_exists");
-            // Injected test backends supply only a regular-file placeholder for /ready.
-            if (!browser_exists && custom_backend_ && !cfg.browser_executable.empty()) {
-                std::error_code ec;
-                browser_exists = fs::is_regular_file(cfg.browser_executable, ec);
-            }
-            const bool ready = (!cfg.api_key.empty() || !store_.managed_keys().empty()) &&
-                               store_.choose("readiness", {}, false, nullptr, cfg.cooldown).has_value() && browser_exists;
-            std::lock_guard lock(queue_mutex_);
-            return {{"running", true},
-                    {"version", version()},
-                    {"build_mode", build_mode()},
-                    {"logging_healthy", logging_healthy_.load()},
-                    {"usage_healthy", usage_healthy_.load()},
-                    {"pending_logs", pending_logs_.load()},
-                    {"uptime_seconds", std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-started_).count()},
-                    {"active", bool(active_)},
-                    {"active_generation_account_id", active_account_id_.empty() ? json::value(nullptr) : json::value(active_account_id_)},
-                    {"queued", queue_.size()},
-                    {"connections", live_connections.load()},
-                    {"ready", ready},
-                    {"deprecations", runtime.at("deprecations")},
-                    {"verification", "not_a_generation_check"}};
+            const auto snap = config_snapshot();
+            const auto runtime = doctor(snap->cfg, Config::default_directory(), store_.stored_backends());
+            return status_with_runtime(snap->cfg, runtime);
         }
         if (action == "stop") {
             stop();
@@ -558,9 +632,13 @@ class Service {
                     throw Error(
                         409, "restart_required",
                         "Browser, listener, storage and transport-limit changes require a restart");
-                std::lock_guard lock(config_mutex_);
-                config_ = std::move(next);
-                pending_config_.reset();
+                auto next_snap = std::make_shared<const ConfigSnapshot>(std::move(next));
+                {
+                    std::lock_guard lock(config_mutex_);
+                    config_snapshot_ = std::move(next_snap);
+                    pending_config_.reset();
+                }
+                config_epoch_.fetch_add(1, std::memory_order_release);
             }
             emit_event("config.changed", {{"action", "reload"}, {"restart_required", false}});
             return {{"status", "reloaded"}};
@@ -587,9 +665,13 @@ class Service {
                 restart = restart_required(previous, next);
                 next.save();
                 if (!restart) {
-                    std::lock_guard lock(config_mutex_);
-                    config_ = next;
-                    pending_config_.reset();
+                    auto next_snap = std::make_shared<const ConfigSnapshot>(next);
+                    {
+                        std::lock_guard lock(config_mutex_);
+                        config_snapshot_ = std::move(next_snap);
+                        pending_config_.reset();
+                    }
+                    config_epoch_.fetch_add(1, std::memory_order_release);
                 } else {
                     pending_config_ = next;
                 }
@@ -617,8 +699,12 @@ class Service {
                 } else {
                     running.save();
                 }
-                std::lock_guard lock(config_mutex_);
-                config_.admin_key = password;
+                auto next_snap = std::make_shared<const ConfigSnapshot>(std::move(running));
+                {
+                    std::lock_guard lock(config_mutex_);
+                    config_snapshot_ = std::move(next_snap);
+                }
+                config_epoch_.fetch_add(1, std::memory_order_release);
             }
             log({{"event", "admin_password_changed"}});
             emit_event("config.changed", {{"action", "admin_password"}});
@@ -732,12 +818,13 @@ class Service {
         return result;
     }
     json::object diagnostics_report() {
-        const auto cfg = config();
+        const auto snap = config_snapshot();
+        const auto &cfg = snap->cfg;
         DiagnosticsSources sources;
-        sources.status = control({{"command", "status"}});
+        sources.runtime = doctor(cfg, Config::default_directory(), store_.stored_backends());
+        sources.status = status_with_runtime(cfg, sources.runtime);
         try { sources.browser = gateway_->diagnostics(); }
         catch (...) { sources.browser = {{"status", "unavailable"}}; }
-        sources.runtime = doctor(cfg, Config::default_directory(), store_.stored_backends());
         sources.config = cfg;
         sources.accounts = store_.account_status(cfg);
         sources.events = store_.backend_events();
@@ -859,12 +946,56 @@ class Service {
         json::object result;
         Clock::time_point created;
     };
-    Config config_;
+    struct ReadyCache {
+        bool valid = false;
+        bool ready = false;
+        std::uint64_t config_epoch = 0;
+        std::uint64_t store_version = 0;
+        Clock::time_point computed_at{};
+    };
+    bool compute_ready(const Config &cfg, const json::object &runtime) {
+        bool browser_exists = bool_or(runtime, "browser_exists");
+        // Injected test backends supply only a regular-file placeholder for /ready.
+        if (!browser_exists && custom_backend_ && !cfg.browser_executable.empty()) {
+            std::error_code ec;
+            browser_exists = fs::is_regular_file(cfg.browser_executable, ec);
+        }
+        return (!cfg.api_key.empty() || !store_.managed_keys().empty()) &&
+               store_.choose("readiness", {}, false, nullptr, cfg.cooldown).has_value() &&
+               browser_exists;
+    }
+    json::object status_with_runtime(const Config &cfg, const json::object &runtime) {
+        const bool ready = compute_ready(cfg, runtime);
+        std::lock_guard lock(queue_mutex_);
+        return {{"running", true},
+                {"version", version()},
+                {"build_mode", build_mode()},
+                {"logging_healthy", logging_healthy_.load()},
+                {"usage_healthy", usage_healthy_.load()},
+                {"pending_logs", pending_logs_.load()},
+                {"uptime_seconds",
+                 std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - started_).count()},
+                {"active", bool(active_)},
+                {"active_generation_account_id",
+                 active_account_id_.empty() ? json::value(nullptr) : json::value(active_account_id_)},
+                {"queued", queue_.size()},
+                {"connections", live_connections.load()},
+                {"ready", ready},
+                {"deprecations", runtime.at("deprecations")},
+                {"verification", "not_a_generation_check"}};
+    }
+    std::shared_ptr<const ConfigSnapshot> config_snapshot_;
     std::mutex config_mutex_, config_update_mutex_;
+    std::atomic<std::uint64_t> config_epoch_{0};
+    std::mutex ready_cache_mutex_;
+    ReadyCache ready_cache_;
     std::optional<Config> pending_config_;
     logs::Journal journal_;
     net::thread_pool log_writer_{1};
     net::thread_pool token_counter_{1};
+    net::thread_pool bg_pool_{2};
+    std::mutex stop_callback_mutex_;
+    std::function<void()> stop_callback_;
     std::atomic<unsigned> pending_logs_{0};
     std::mutex log_queue_mutex_;
     std::vector<json::object> log_queue_;
@@ -1083,6 +1214,25 @@ class Service {
     void prepare_media(json::object &body, const Config &cfg, std::stop_token token) {
         auto messages = body.if_contains("messages");
         if (!messages || !messages->is_array())
+            return;
+        bool has_remote_image = false;
+        for (const auto &message : messages->as_array()) {
+            if (!message.is_object()) continue;
+            auto content = message.as_object().if_contains("content");
+            if (!content || !content->is_array()) continue;
+            for (const auto &part : content->as_array()) {
+                if (part.is_object() && string_or(part.as_object(), "type") == "image_url") {
+                    auto image = part.as_object().if_contains("image_url");
+                    if (image && image->is_object() &&
+                        string_or(image->as_object(), "url").starts_with("https://")) {
+                        has_remote_image = true;
+                        break;
+                    }
+                }
+            }
+            if (has_remote_image) break;
+        }
+        if (!has_remote_image)
             return;
         auto size = json::serialize(body).size();
         if (size > cfg.limits.request_bytes)
@@ -1999,23 +2149,132 @@ net::awaitable<void> write_chunk_last(beast::tcp_stream &stream,
     stream.expires_after(timeout);
     co_await net::async_write(stream, http::make_chunk_last(), net::use_awaitable);
 }
+struct SseBuffer {
+    std::string pending;
+    std::vector<char> block;
+};
 net::awaitable<void> json_sse(beast::tcp_stream &stream, const json::object &object,
-                              std::size_t window, bool named = false) {
+                              std::size_t window, SseBuffer &buf, bool named = false) {
     // One HTTP chunk per event (more only for events larger than the relay
     // window), so a client never waits on a partial event.
-    std::string pending = named ? "event: " + string_or(object, "type") + "\ndata: " : "data: ";
+    buf.pending.clear();
+    if (named) {
+        buf.pending += "event: ";
+        buf.pending += string_or(object, "type");
+        buf.pending += "\ndata: ";
+    } else {
+        buf.pending += "data: ";
+    }
     json::serializer serializer;
     serializer.reset(&object);
-    std::vector<char> block(std::max<std::size_t>(1, std::min<std::size_t>(16384, window)));
+    const std::size_t block_size = std::max<std::size_t>(1, std::min<std::size_t>(16384, window));
+    if (buf.block.size() != block_size)
+        buf.block.resize(block_size);
     while (!serializer.done()) {
-        pending.append(serializer.read(block.data(), block.size()));
-        if (pending.size() >= block.size()) {
-            co_await write_chunk(stream, pending);
-            pending.clear();
+        buf.pending.append(serializer.read(buf.block.data(), buf.block.size()));
+        if (buf.pending.size() >= buf.block.size()) {
+            co_await write_chunk(stream, buf.pending);
+            buf.pending.clear();
         }
     }
-    pending += "\n\n";
-    co_await write_chunk(stream, pending);
+    buf.pending += "\n\n";
+    co_await write_chunk(stream, buf.pending);
+}
+net::awaitable<void> json_sse(beast::tcp_stream &stream, const json::object &object,
+                              std::size_t window, bool named = false) {
+    SseBuffer buf;
+    co_await json_sse(stream, object, window, buf, named);
+}
+net::awaitable<void> run_bg_void(Service &service, std::function<void()> fn) {
+    auto ex = co_await net::this_coro::executor;
+    auto timer = std::make_shared<net::steady_timer>(ex, Clock::time_point::max());
+    auto err = std::make_shared<std::exception_ptr>();
+    net::post(service.bg_executor(), [ex, timer, err, fn = std::move(fn)]() mutable {
+        try {
+            fn();
+        } catch (...) {
+            *err = std::current_exception();
+        }
+        net::post(ex, [timer] { timer->cancel(); });
+    });
+    boost::system::error_code ec;
+    co_await timer->async_wait(net::redirect_error(net::use_awaitable, ec));
+    if (*err) std::rethrow_exception(*err);
+}
+net::awaitable<json::object> run_bg_json(Service &service, std::function<json::object()> fn) {
+    auto out = std::make_shared<json::object>();
+    co_await run_bg_void(service, [out, fn = std::move(fn)]() mutable { *out = fn(); });
+    co_return std::move(*out);
+}
+net::awaitable<bool> run_bg_bool(Service &service, std::function<bool()> fn) {
+    auto out = std::make_shared<bool>(false);
+    co_await run_bg_void(service, [out, fn = std::move(fn)]() mutable { *out = fn(); });
+    co_return *out;
+}
+bool accepts_gzip(std::string_view header) {
+    auto trim = [](std::string_view s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+        return s;
+    };
+    auto eq_ci = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                std::tolower(static_cast<unsigned char>(b[i])))
+                return false;
+        return true;
+    };
+    auto parse_q = [&](std::string_view params) -> double {
+        while (!params.empty()) {
+            const auto semi = params.find(';');
+            auto part = trim(semi == std::string_view::npos ? params : params.substr(0, semi));
+            params = semi == std::string_view::npos ? std::string_view{} : params.substr(semi + 1);
+            const auto eq = part.find('=');
+            if (eq == std::string_view::npos) continue;
+            auto k = trim(part.substr(0, eq));
+            if (!eq_ci(k, "q")) continue;
+            auto v = trim(part.substr(eq + 1));
+            if (v.empty()) return 0.0;
+            // RFC 9110 qvalue: 0(.000..999) or 1(.000)
+            bool ok = true;
+            bool dot = false;
+            for (char c : v) {
+                if (c == '.') {
+                    if (dot) { ok = false; break; }
+                    dot = true;
+                } else if (c < '0' || c > '9') {
+                    ok = false; break;
+                }
+            }
+            if (!ok) return 0.0;
+            try {
+                return std::stod(std::string(v));
+            } catch (...) {
+                return 0.0;
+            }
+        }
+        return 1.0;
+    };
+    std::optional<double> gzip_q;
+    std::optional<double> star_q;
+    while (!header.empty()) {
+        const auto comma = header.find(',');
+        auto item = trim(comma == std::string_view::npos ? header : header.substr(0, comma));
+        header = comma == std::string_view::npos ? std::string_view{} : header.substr(comma + 1);
+        if (item.empty()) continue;
+        const auto semi = item.find(';');
+        const auto coding = trim(semi == std::string_view::npos ? item : item.substr(0, semi));
+        const auto params = semi == std::string_view::npos ? std::string_view{} : item.substr(semi + 1);
+        const double q = parse_q(params);
+        if (eq_ci(coding, "gzip") || eq_ci(coding, "x-gzip"))
+            gzip_q = gzip_q ? std::max(*gzip_q, q) : q;
+        else if (coding == "*")
+            star_q = star_q ? std::max(*star_q, q) : q;
+    }
+    if (gzip_q) return *gzip_q > 0.0;
+    if (star_q) return *star_q > 0.0;
+    return false;
 }
 struct NextEvent {
     // Empty with `due` unset once generation has finished.
@@ -2088,6 +2347,7 @@ struct ConnectionState {
     bool audit = true;
     bool is_generation = false;
     bool ws_upgraded = false;
+    bool keep_alive = false;
     unsigned response_status = 200;
     std::string origin, category = "http", method, route;
     std::unique_ptr<ResponsesStream> responses_stream;
@@ -2367,7 +2627,8 @@ void check_default_admin_access(const Config &config, const beast::tcp_stream &s
 net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
     ConnectionState& state, const http::request<http::string_body>& request, std::string path) {
     state.category = "management";
-    const auto cfg = service.config();
+    const auto snap = service.config_snapshot();
+    const auto &cfg = snap->cfg;
     if (!cfg.admin_http_enabled) throw Error(403, "admin_http_disabled", "HTTP management is disabled");
     if (cfg.admin_key.empty()) throw Error(403, "admin_disabled", "Set admin_key to enable management API");
     admin_origin(cfg, request, state);
@@ -2385,7 +2646,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         co_return;
     }
     const auto token = admin_token(request);
-    if (!cfg.authenticate_admin(token)) throw Error(401, "admin_authentication", "A valid management Bearer key is required");
+    if (!snap->authenticate_admin(token)) throw Error(401, "admin_authentication", "A valid management Bearer key is required");
     auto method = request.method();
     const bool get = method == http::verb::get, post = method == http::verb::post;
     if (cfg.admin_key_is_default())
@@ -2439,17 +2700,14 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
             logs::validate_filter(filter);
         }
 
-        auto read_initial = [&] {
-            if (use_journal)
-                return tail ? service.journal().read_tail(*tail, filter)
-                            : service.journal().read(cursor, limit, filter);
-            return read_log_source(cfg.data_dir, source, cursor, 49152, tail_bytes);
-        };
-        auto read_next = [&] {
-            return use_journal ? service.journal().read(cursor, limit, filter)
-                               : read_log_source(cfg.data_dir, source, cursor);
-        };
-        auto batch = read_initial(); // Validate cursor/source/filter before committing SSE headers.
+        auto data_dir = cfg.data_dir;
+        auto batch = co_await run_bg_json(
+            service, [&service, use_journal, tail, cursor, limit, filter, data_dir, source, tail_bytes] {
+                if (use_journal)
+                    return tail ? service.journal().read_tail(*tail, filter)
+                                : service.journal().read(cursor, limit, filter);
+                return read_log_source(data_dir, source, cursor, 49152, tail_bytes);
+            }); // Validate cursor/source/filter before committing SSE headers.
         if (path == "/logs") {
             co_await send_json(stream, 200, batch, state.origin);
             co_return;
@@ -2487,7 +2745,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         }
         auto heartbeat = Clock::now();
         while (!service.stopping()) {
-            if (!service.config().authenticate_admin(token)) break;
+            if (!service.config_snapshot()->authenticate_admin(token)) break;
             const auto next = string_or(batch, "next_cursor");
             const bool has_data = use_journal
                 ? (batch.if_contains("entries") && batch.at("entries").is_array() &&
@@ -2520,8 +2778,11 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
                     if (wait_ec && wait_ec != net::error::operation_aborted) break;
                 }
             }
-            if (service.stopping() || !service.config().authenticate_admin(token)) break;
-            batch = read_next();
+            if (service.stopping() || !service.config_snapshot()->authenticate_admin(token)) break;
+            batch = co_await run_bg_json(service, [&service, use_journal, cursor, limit, filter, data_dir, source] {
+                return use_journal ? service.journal().read(cursor, limit, filter)
+                                   : read_log_source(data_dir, source, cursor);
+            });
         }
         co_await write_chunk_last(stream, 15s);
         co_return;
@@ -2543,8 +2804,10 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         {"logs", json::object{{"history", true}, {"sse", true}, {"resume", true},
             {"tail_mode", true}, {"server_filter", true}, {"push", true},
             {"retention", "until_explicit_local_deletion"}, {"poll_ms", 200}}}};
-    else if (get && path == "/status") command = {{"command", "status"}};
-    else if (get && path == "/stats") command = {{"command", "stats"}};
+    else if (get && path == "/status")
+        result = co_await run_bg_json(service, [&service] { return service.control({{"command", "status"}}); });
+    else if (get && path == "/stats")
+        result = co_await run_bg_json(service, [&service] { return service.control({{"command", "stats"}}); });
     else if (get && (path == "/usage/requests" || path == "/usage/summary")) {
         if (path == "/usage/summary" && (query.contains("before") || query.contains("snapshot") || query.contains("limit")))
             throw Error(400, "invalid_request_query", "Summary queries do not accept pagination");
@@ -2561,8 +2824,13 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         filter.from = number("from"); filter.to = number("to"); filter.before = number("before"); filter.snapshot = number("snapshot");
         filter.limit = static_cast<unsigned>(limit); filter.model = parameter("model"); filter.account = parameter("account");
         filter.status = parameter("status"); filter.id = parameter("id");
-        result = path == "/usage/requests" ? service.store().requests(filter)
-            : service.store().stats(query.empty() ? std::nullopt : std::optional<RequestQuery>(filter));
+        const bool is_requests = path == "/usage/requests";
+        const bool empty_query = query.empty();
+        result = co_await run_bg_json(service, [&service, is_requests, empty_query, filter = std::move(filter)] {
+            return is_requests ? service.store().requests(filter)
+                               : service.store().stats(empty_query ? std::nullopt
+                                                                   : std::optional<RequestQuery>(filter));
+        });
     }
     else if (get && path == "/usage/timeseries") {
         for (auto &[key, value] : query)
@@ -2572,18 +2840,34 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         filter.from = nonnegative_query_integer(parameter("from", "0"));
         filter.to = nonnegative_query_integer(parameter("to", "0"));
         filter.model = parameter("model"); filter.account = parameter("account");
-        result = service.store().usage_timeseries(filter, nonnegative_query_integer(parameter("bucket_seconds", "3600")));
+        const auto bucket_seconds = nonnegative_query_integer(parameter("bucket_seconds", "3600"));
+        result = co_await run_bg_json(service, [&service, filter = std::move(filter), bucket_seconds] {
+            return service.store().usage_timeseries(filter, bucket_seconds);
+        });
     }
-    else if (get && path.starts_with("/usage/requests/")) result = service.store().request(decode_url(path.substr(16)));
+    else if (get && path.starts_with("/usage/requests/")) {
+        auto request_id = decode_url(path.substr(16));
+        result = co_await run_bg_json(service, [&service, request_id = std::move(request_id)] {
+            return service.store().request(request_id);
+        });
+    }
     else if (get && path == "/pricing") result = service.prices().status();
     else if (post && path == "/pricing/refresh") {
         if (!admin_body(request).empty()) throw Error(400, "invalid_price_refresh", "Price refresh takes an empty object");
-        service.prices().refresh(); result = service.prices().status(); status = 202;
+        result = co_await run_bg_json(service, [&service] {
+            service.prices().refresh();
+            return service.prices().status();
+        });
+        status = 202;
     }
     else if (get && path == "/quotas") result = service.quotas().status();
     else if (post && path == "/quotas/refresh") {
         if (!admin_body(request).empty()) throw Error(400, "invalid_quota_refresh", "Quota refresh takes an empty object");
-        service.quotas().refresh(); result = service.quotas().status(); status = 202;
+        result = co_await run_bg_json(service, [&service] {
+            service.quotas().refresh();
+            return service.quotas().status();
+        });
+        status = 202;
     }
     else if (method == http::verb::delete_ && path == "/stats") command = {{"command", "stats.reset"}};
     else if (get && path == "/accounts") command = {{"command", "accounts.list"}};
@@ -2684,18 +2968,30 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         else if (post && (action == "probe" || action == "detect-email")) command["command"] = "accounts.probe";
         else throw Error(404, "route_not_found", "Unknown management route or method");
     }
-    else if (get && path == "/logs/sources") { state.audit = false; result = log_sources(cfg.data_dir); }
+    else if (get && path == "/logs/sources") {
+        state.audit = false;
+        auto data_dir = cfg.data_dir;
+        result = co_await run_bg_json(service, [data_dir = std::move(data_dir)] { return log_sources(data_dir); });
+    }
     else if (get && path == "/diagnostics") {
-        result = {{"version", version()}, {"build_mode", build_mode()}, {"status", service.control({{"command", "status"}})},
-            {"browser", service.control({{"command", "browser.diagnostics"}})},
-            {"runtime", service.control({{"command", "runtime.summary"}})},
-            {"config", service.control({{"command", "config.show"}})},
-            {"stats", service.control({{"command", "stats"}})},
-            {"events", service.control({{"command", "diagnostics.events"}})},
-            {"logs", log_sources(cfg.data_dir)}, {"google_verified", false}};
+        auto data_dir = cfg.data_dir;
+        result = co_await run_bg_json(service, [&service, data_dir = std::move(data_dir)] {
+            return json::object{
+                {"version", version()},
+                {"build_mode", build_mode()},
+                {"status", service.control({{"command", "status"}})},
+                {"browser", service.control({{"command", "browser.diagnostics"}})},
+                {"runtime", service.control({{"command", "runtime.summary"}})},
+                {"config", service.control({{"command", "config.show"}})},
+                {"stats", service.control({{"command", "stats"}})},
+                {"events", service.control({{"command", "diagnostics.events"}})},
+                {"logs", log_sources(data_dir)},
+                {"google_verified", false}};
+        });
     }
     // The report users attach to bug reports holds allowlisted fields only.
-    else if (post && path == "/diagnostics/export") result = service.control({{"command", "diagnostics.report"}});
+    else if (post && path == "/diagnostics/export")
+        result = co_await run_bg_json(service, [&service] { return service.control({{"command", "diagnostics.report"}}); });
     else if (post && path == "/service/stop") {
         state.response_status = 202;
         co_await send_json(stream, 202, {{"status", "stopping"}}, state.origin);
@@ -2838,15 +3134,18 @@ void preflight_large_request(const beast::tcp_stream &stream, Service &service, 
     if (!json_content_type(std::string_view(head[http::field::content_type])))
         throw Error(415, "content_type", "Content-Type must be application/json");
 }
-net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, ConnectionState &state,
-                            acp::AcpServer *acp_server, std::shared_ptr<ConnectionSlot> &slot) {
-    auto cfg = service.config();
-    beast::flat_buffer input(64 * 1024);
+net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input,
+                            Service &service, ConnectionState &state, acp::AcpServer *acp_server,
+                            std::shared_ptr<ConnectionSlot> &slot,
+                            std::chrono::seconds header_timeout, bool can_keep_alive) {
+    const auto snap = service.config_snapshot();
+    const auto &cfg = snap->cfg;
     http::request_parser<http::string_body> parser;
     parser.header_limit(16384);
     parser.body_limit(cfg.limits.request_bytes);
-    stream.expires_after(30s);
+    stream.expires_after(header_timeout);
     co_await http::async_read_header(stream, input, parser, net::use_awaitable);
+    stream.expires_after(30s);
     state.method = std::string(parser.get().method_string());
     {
         std::string_view raw_target(parser.get().target());
@@ -2916,7 +3215,11 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
             if (auto asset = webui::find(path)) {
                 state.route = "/webui/*";
                 state.audit = false;
-                http::response<http::string_body> response(http::status::ok, 11);
+                const bool has_gzip = !asset->gzip_body.empty();
+                const bool use_gzip =
+                    has_gzip && accepts_gzip(std::string_view(request[http::field::accept_encoding]));
+                const std::string_view payload = use_gzip ? asset->gzip_body : asset->body;
+                http::response<http::empty_body> response(http::status::ok, request.version());
                 response.set(http::field::server, "ais2api");
                 response.set(http::field::content_type, asset->content_type);
                 response.set(http::field::cache_control, asset->immutable ? "public, max-age=31536000, immutable" : "no-cache");
@@ -2926,11 +3229,18 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
                 response.set("Content-Security-Policy",
                     "default-src 'self'; connect-src 'self' http: https:; img-src 'self' data:; "
                     "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-                response.keep_alive(false);
-                if (request.method() == http::verb::get) response.body().assign(asset->body);
-                response.content_length(asset->body.size());
+                if (has_gzip) response.set(http::field::vary, "Accept-Encoding");
+                if (use_gzip) response.set(http::field::content_encoding, "gzip");
+                const bool keep = can_keep_alive && request.keep_alive();
+                response.keep_alive(keep);
+                response.content_length(payload.size());
+                http::response_serializer<http::empty_body> serializer(response);
                 stream.expires_after(15s);
-                co_await http::async_write(stream, response, net::use_awaitable);
+                co_await http::async_write_header(stream, serializer, net::use_awaitable);
+                if (request.method() == http::verb::get && !payload.empty())
+                    co_await net::async_write(stream, net::buffer(payload.data(), payload.size()),
+                                              net::use_awaitable);
+                state.keep_alive = keep;
                 co_return;
             }
         }
@@ -3029,8 +3339,12 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     }
     if (request.method() == http::verb::get && path == "/ready") {
         state.audit = false;
-        auto status = service.control({{"command", "status"}});
-        bool ready = bool_or(status, "ready");
+        bool ready = false;
+        if (auto cached = service.cached_ready()) {
+            ready = *cached;
+        } else {
+            ready = co_await run_bg_bool(service, [&service] { return service.compute_and_cache_ready(); });
+        }
         state.response_status = ready ? 200 : 503;
         co_await send_json(
             stream, ready ? 200 : 503,
@@ -3358,31 +3672,32 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     co_await http::async_write_header(stream, header, net::use_awaitable);
     stream.expires_never();
     state.committed = true;
+    SseBuffer sse_buf;
     if (responses) {
         for (const auto &response_event : state.responses_stream->start())
-            co_await json_sse(stream, response_event.as_object(), cfg.limits.relay_bytes, true);
+            co_await json_sse(stream, response_event.as_object(), cfg.limits.relay_bytes, sse_buf, true);
         while (event) {
             for (const auto &response_event : state.responses_stream->push(*event))
-                co_await json_sse(stream, response_event.as_object(), cfg.limits.relay_bytes, true);
+                co_await json_sse(stream, response_event.as_object(), cfg.limits.relay_bytes, sse_buf, true);
             work->pipe->acknowledge();
             stream.expires_never();
             event = co_await next_event(work, cfg.limits.queue_seconds);
         }
         for (const auto &response_event : state.responses_stream->finish())
-            co_await json_sse(stream, response_event.as_object(), cfg.limits.relay_bytes, true);
+            co_await json_sse(stream, response_event.as_object(), cfg.limits.relay_bytes, sse_buf, true);
         co_await write_chunk_last(stream);
         co_return;
     }
     if (anthropic) {
         while (event) {
             for (const auto &message_event : state.anthropic_stream->push(*event))
-                co_await json_sse(stream, message_event.as_object(), cfg.limits.relay_bytes, true);
+                co_await json_sse(stream, message_event.as_object(), cfg.limits.relay_bytes, sse_buf, true);
             work->pipe->acknowledge();
             stream.expires_never();
             event = co_await next_event(work, cfg.limits.queue_seconds);
         }
         for (const auto &message_event : state.anthropic_stream->finish())
-            co_await json_sse(stream, message_event.as_object(), cfg.limits.relay_bytes, true);
+            co_await json_sse(stream, message_event.as_object(), cfg.limits.relay_bytes, sse_buf, true);
         co_await write_chunk_last(stream);
         if (auto dropped = state.anthropic_stream->dropped())
             service.log({{"event", "anthropic_parts_dropped"}, {"request_id", work->usage->id()}, {"parts", dropped}});
@@ -3391,9 +3706,11 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     const auto created = unix_seconds();
     std::optional<json::value> final_usage;
     std::set<std::int64_t> roles_sent;
+    OpenAIStreamState openai_stream;
     while (event) {
         auto output =
-            openai ? openai_delta(*event, work->model, work->usage->id(), &service.store(), work->principal)
+            openai ? openai_delta(*event, work->model, work->usage->id(), &service.store(), work->principal,
+                                  &openai_stream)
                    : *event;
         if (!openai) official_usage(output);
         else {
@@ -3410,7 +3727,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
                     item.at("delta").as_object().erase("role");
             }
         }
-        co_await json_sse(stream, output, cfg.limits.relay_bytes);
+        co_await json_sse(stream, output, cfg.limits.relay_bytes, sse_buf);
         work->pipe->acknowledge();
         stream.expires_never();
         event = co_await next_event(work, cfg.limits.queue_seconds);
@@ -3419,7 +3736,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
         json::object usage_chunk{{"id", work->usage->id()},           {"object", "chat.completion.chunk"},
                                  {"created", created},       {"model", work->model},
                                  {"choices", json::array{}}, {"usage", std::move(*final_usage)}};
-        co_await json_sse(stream, usage_chunk, cfg.limits.relay_bytes);
+        co_await json_sse(stream, usage_chunk, cfg.limits.relay_bytes, sse_buf);
     }
     if (openai)
         co_await write_chunk(stream, "data: [DONE]\n\n");
@@ -3428,84 +3745,100 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
 net::awaitable<void> connection(tcp::socket socket, Service &service, acp::AcpServer *acp_server,
                                 std::shared_ptr<ConnectionSlot> slot) {
     beast::tcp_stream stream(std::move(socket));
-    ConnectionState state;
-    std::optional<Error> error;
-    bool delivered = true;
-    try {
-        co_await handle(stream, service, state, acp_server, slot);
-    } catch (const Error &e) {
-        error = e;
-    } catch (const boost::system::system_error &e) {
-        delivered = false;
-        if (e.code() == http::error::body_limit)
-            error = Error(413, "request_limit", "Request exceeds configured size limit");
-        else if (e.code() == beast::error::timeout)
-            error = Error(504, "network_timeout", "HTTP I/O timed out");
-        else if (state.usage)
-            error = Error(499, "client_disconnected", "Client disconnected");
-    } catch (const std::exception &) {
-        error = Error(500, "internal", "Request failed internally");
-    }
-    if (state.ws_upgraded) co_return;
-    if (error) {
+    beast::flat_buffer input(64 * 1024);
+    constexpr unsigned max_keepalive_requests = 64;
+    for (unsigned req_idx = 0; req_idx < max_keepalive_requests; ++req_idx) {
+        ConnectionState state;
+        std::optional<Error> error;
+        bool delivered = true;
+        bool idle_closed = false;
+        const bool can_keep_alive = (req_idx + 1) < max_keepalive_requests;
+        const auto header_timeout = req_idx == 0 ? 30s : 10s;
         try {
-            if (state.committed) {
-                if (state.responses_stream) {
-                    for (const auto &value : state.responses_stream->fail(*error))
-                        co_await json_sse(stream, value.as_object(), 16384, true);
-                } else if (state.anthropic_stream) {
-                    for (const auto &value : state.anthropic_stream->fail(*error))
-                        co_await json_sse(stream, value.as_object(), 16384, true);
-                } else
-                    co_await json_sse(stream, client_error(*error, state.flavor), 16384);
-                co_await write_chunk_last(stream);
-            } else if (state.keepalive_committed) {
-                // The status line already said 200; the error is the body and
-                // request history keeps the real status.
-                if (error->status != 499) {
+            co_await handle(stream, input, service, state, acp_server, slot, header_timeout, can_keep_alive);
+        } catch (const Error &e) {
+            error = e;
+        } catch (const boost::system::system_error &e) {
+            delivered = false;
+            if (req_idx > 0 && state.method.empty() &&
+                (e.code() == http::error::end_of_stream || e.code() == beast::error::timeout ||
+                 e.code() == net::error::eof || e.code() == net::error::connection_reset ||
+                 e.code() == net::error::operation_aborted)) {
+                idle_closed = true;
+            } else if (e.code() == http::error::body_limit)
+                error = Error(413, "request_limit", "Request exceeds configured size limit");
+            else if (e.code() == beast::error::timeout)
+                error = Error(504, "network_timeout", "HTTP I/O timed out");
+            else if (state.usage)
+                error = Error(499, "client_disconnected", "Client disconnected");
+        } catch (const std::exception &) {
+            error = Error(500, "internal", "Request failed internally");
+        }
+        if (state.ws_upgraded) co_return;
+        if (idle_closed) break;
+        if (error) {
+            try {
+                if (state.committed) {
+                    if (state.responses_stream) {
+                        for (const auto &value : state.responses_stream->fail(*error))
+                            co_await json_sse(stream, value.as_object(), 16384, true);
+                    } else if (state.anthropic_stream) {
+                        for (const auto &value : state.anthropic_stream->fail(*error))
+                            co_await json_sse(stream, value.as_object(), 16384, true);
+                    } else
+                        co_await json_sse(stream, client_error(*error, state.flavor), 16384);
+                    co_await write_chunk_last(stream);
+                } else if (state.keepalive_committed) {
+                    // The status line already said 200; the error is the body and
+                    // request history keeps the real status.
+                    if (error->status != 499) {
+                        auto body = client_error(*error, state.flavor);
+                        if (state.partial_response)
+                            body["ais2api"] =
+                                json::object{{"partial_response", std::move(*state.partial_response)}};
+                        co_await write_json_body(stream, body);
+                    }
+                } else if (error->status != 499) {
                     auto body = client_error(*error, state.flavor);
                     if (state.partial_response)
                         body["ais2api"] =
                             json::object{{"partial_response", std::move(*state.partial_response)}};
-                    co_await write_json_body(stream, body);
+                    co_await send_json(stream, static_cast<unsigned>(error->status), body,
+                                       state.origin);
                 }
-            } else if (error->status != 499) {
-                auto body = client_error(*error, state.flavor);
-                if (state.partial_response)
-                    body["ais2api"] =
-                        json::object{{"partial_response", std::move(*state.partial_response)}};
-                co_await send_json(stream, static_cast<unsigned>(error->status), body,
-                                   state.origin);
-            }
-        } catch (...) { delivered = false; }
-    }
-    if (state.usage) {
-        try { state.usage->http_done(error && !state.committed ? error->status : state.response_status,
-                                   error ? error->code : "", delivered && (!error || error->status != 499)); }
-        catch (const std::exception &) { service.usage_failure(state.usage->id()); }
-    }
-    if (state.audit) {
-        const int http_status = error ? error->status : static_cast<int>(state.response_status);
-        const bool is_mutation = state.method == "POST" || state.method == "PUT" ||
-                                 state.method == "PATCH" || state.method == "DELETE";
-        const bool should_log = http_status >= 400 || (!state.is_generation && is_mutation);
-        if (should_log) {
-            const auto elapsed_ms = std::max<std::int64_t>(
-                0, std::chrono::duration_cast<std::chrono::milliseconds>(
-                       Clock::now() - state.started)
-                       .count());
-            json::object rec{{"event", "http_request"},
-                             {"category", state.category},
-                             {"method", state.method.empty() ? "UNKNOWN" : state.method},
-                             {"route", state.route.empty() ? "/*" : state.route},
-                             {"status", http_status},
-                             {"elapsed_ms", elapsed_ms},
-                             {"error", error ? error->code : ""}};
-            if (state.usage && !state.usage->id().empty())
-                rec["request_id"] = state.usage->id();
-            try { service.log(std::move(rec)); }
-            catch (...) {}
+            } catch (...) { delivered = false; }
         }
+        if (state.usage) {
+            try { state.usage->http_done(error && !state.committed ? error->status : state.response_status,
+                                       error ? error->code : "", delivered && (!error || error->status != 499)); }
+            catch (const std::exception &) { service.usage_failure(state.usage->id()); }
+        }
+        if (state.audit) {
+            const int http_status = error ? error->status : static_cast<int>(state.response_status);
+            const bool is_mutation = state.method == "POST" || state.method == "PUT" ||
+                                     state.method == "PATCH" || state.method == "DELETE";
+            const bool should_log = http_status >= 400 || (!state.is_generation && is_mutation);
+            if (should_log) {
+                const auto elapsed_ms = std::max<std::int64_t>(
+                    0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                           Clock::now() - state.started)
+                           .count());
+                json::object rec{{"event", "http_request"},
+                                 {"category", state.category},
+                                 {"method", state.method.empty() ? "UNKNOWN" : state.method},
+                                 {"route", state.route.empty() ? "/*" : state.route},
+                                 {"status", http_status},
+                                 {"elapsed_ms", elapsed_ms},
+                                 {"error", error ? error->code : ""}};
+                if (state.usage && !state.usage->id().empty())
+                    rec["request_id"] = state.usage->id();
+                try { service.log(std::move(rec)); }
+                catch (...) {}
+            }
+        }
+        if (!error && state.keep_alive && !service.stopping())
+            continue;
+        break;
     }
     boost::system::error_code ignored;
     stream.socket().cancel(ignored);
@@ -3632,6 +3965,7 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
         std::optional<ControlServer> &control;
         Service &service;
         ~ShutdownGuard() {
+            service.set_stop_callback({});
             service.set_event_sink({});
             acp_server.reset();
             control.reset();
@@ -3645,25 +3979,17 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
         acceptor.close(ec);
         io.stop();
     });
-    net::steady_timer watcher(io);
-    std::function<void()> watch;
-    watch = [&] {
-        watcher.expires_after(100ms);
-        watcher.async_wait([&](boost::system::error_code ec) {
-            if (ec)
-                return;
-            if (service.stopping()) {
-                boost::system::error_code ignored;
-                acceptor.close(ignored);
-                io.stop();
-            } else
-                watch();
+    service.set_stop_callback([&] {
+        net::post(io, [&] {
+            boost::system::error_code ignored;
+            acceptor.close(ignored);
+            io.stop();
         });
-    };
-    watch();
+    });
     service.log({{"event", "listening"}, {"bind", config.bind}, {"port", config.port}});
     net::co_spawn(io, accept_loop(acceptor, service, &*acp_server), net::detached);
     io.run();
+    service.set_stop_callback({});
     service.set_event_sink({});
     acp_server.reset();
     control.reset();

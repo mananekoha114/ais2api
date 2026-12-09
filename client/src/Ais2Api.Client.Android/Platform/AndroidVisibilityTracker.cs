@@ -21,9 +21,14 @@ public sealed class AndroidVisibilityTracker : IClientVisibilitySource
 
     public bool IsVisibleInForeground => Volatile.Read(ref _startedActivities) > 0;
 
+    public event Action<bool>? VisibilityChanged;
+
     public void OnActivityStarted()
     {
-        Interlocked.Increment(ref _startedActivities);
+        if (Interlocked.Increment(ref _startedActivities) == 1)
+        {
+            VisibilityChanged?.Invoke(true);
+        }
     }
 
     public void OnActivityStopped()
@@ -38,6 +43,11 @@ public sealed class AndroidVisibilityTracker : IClientVisibilitySource
 
             if (Interlocked.CompareExchange(ref _startedActivities, current - 1, current) == current)
             {
+                if (current == 1)
+                {
+                    VisibilityChanged?.Invoke(false);
+                }
+
                 return;
             }
         }

@@ -77,7 +77,7 @@
     <Style Selector="Grid.log-row > TextBlock.time">
       <Setter Property="Width" Value="64" />
       <Setter Property="Margin" Value="10,0,0,0" />
-      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
       <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
     </Style>
     <Style Selector="Grid.log-row > TextBlock.event">
@@ -96,7 +96,7 @@
     </Style>
     <Style Selector="Grid.log-row > TextBlock.summary">
       <Setter Property="Margin" Value="10,0,12,0" />
-      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
     </Style>
 
     <!--
@@ -226,7 +226,7 @@
                 <TextBlock Grid.Column="1"
                            Margin="16,0,0,0"
                            Text="{Binding Detail}"
-                           FontSize="{DynamicResource Ais.FontSizeCaption}"
+                           FontSize="{StaticResource Ais.FontSizeCaption}"
                            Foreground="{DynamicResource Ais.TextSecondaryBrush}"
                            VerticalAlignment="Center" />
               </Grid>
@@ -359,7 +359,7 @@
             <StackPanel VerticalAlignment="Center" Spacing="2">
               <TextBlock Text="{Binding SelectedLineTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
               <TextBlock Text="{Binding SelectedLineTime}"
-                         FontSize="{DynamicResource Ais.FontSizeCaption}"
+                         FontSize="{StaticResource Ais.FontSizeCaption}"
                          Foreground="{DynamicResource Ais.TextSecondaryBrush}"
                          IsVisible="{Binding SelectedLineTime, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
@@ -408,7 +408,7 @@
             <SelectableTextBlock Margin="16,12"
                                  Text="{Binding ExpandedJsonText}"
                                  TextWrapping="Wrap"
-                                 FontFamily="{DynamicResource Ais.FontMono}"
+                                 FontFamily="{StaticResource Ais.FontMono}"
                                  FontSize="12" />
           </ScrollViewer>
         </DockPanel>
