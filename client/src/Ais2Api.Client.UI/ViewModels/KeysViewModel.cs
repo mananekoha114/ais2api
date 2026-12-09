@@ -251,7 +251,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
             return;
         }
 
-        LastCreatedSecret = created.Secret;
+        Context.Dispatcher.Post(() => LastCreatedSecret = created.Secret);
         try
         {
             await Context.Dialogs.ShowAsync(new DialogRequest(Tr.KeyCreated, string.Empty)
@@ -264,7 +264,7 @@ public sealed partial class KeysViewModel : ModuleViewModelBase, IRefreshable
         }
         finally
         {
-            LastCreatedSecret = string.Empty;
+            Context.Dispatcher.Post(() => LastCreatedSecret = string.Empty);
         }
     }
 

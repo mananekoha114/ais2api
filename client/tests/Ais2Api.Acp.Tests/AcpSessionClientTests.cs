@@ -777,8 +777,8 @@ public sealed class AcpSessionClientTests
         Assert.InRange(client.KeepAliveLoopIterations, 1, 2);
 
         await client.DisposeAsync();
-        await serverT.DisposeAsync();
         await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
     }
 
     [Fact]
@@ -842,8 +842,8 @@ public sealed class AcpSessionClientTests
         Assert.Equal([AcpTopics.AccountState], receivedSubscribeBatches[1]);
 
         await client.DisposeAsync();
-        await serverT.DisposeAsync();
         await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
     }
 
     [Fact]
@@ -958,8 +958,8 @@ public sealed class AcpSessionClientTests
         Assert.Equal(0, vaultStream.DroppedChunks);
 
         await client.DisposeAsync();
-        await serverT.DisposeAsync();
         await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
     }
 
     private static ValueTask SendJsonAsync<T>(
