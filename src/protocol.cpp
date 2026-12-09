@@ -2080,12 +2080,13 @@ std::string signed_call_id(std::string_view id, const json::value &signature, st
 namespace {
 json::object openai_message(const json::object &content, Store *store, std::string_view principal,
                             std::string_view response_id, bool delta,
-                            json::object *native_output = nullptr) {
+                            json::object *native_output = nullptr,
+                            OpenAIStreamState *stream_state = nullptr) {
     json::object message{{"role", "assistant"}};
     auto native_content = content;
-    std::string registry = "stream:" + std::string(response_id);
-    json::object indices =
-        store ? store->get_tool(principal, registry).value_or(json::object{}) : json::object{};
+    std::string registry;
+    json::object legacy_indices;
+    bool legacy_loaded = false;
     std::string text, reasoning;
     std::optional<json::value> text_signature;
     json::array calls;
@@ -2109,25 +2110,39 @@ json::object openai_message(const json::object &content, Store *store, std::stri
             if (auto f = part.if_contains("functionCall")) {
                 auto fn = object(*f, "functionCall");
                 auto upstream_id = string_or(fn, "id");
+                json::object *indices_ptr = nullptr;
+                if (stream_state) {
+                    indices_ptr = &stream_state->tool_indices;
+                } else if (store) {
+                    if (!legacy_loaded) {
+                        registry = "stream:" + std::string(response_id);
+                        legacy_indices = store->get_tool(principal, registry).value_or(json::object{});
+                        legacy_loaded = true;
+                    }
+                    indices_ptr = &legacy_indices;
+                }
                 const std::string registry_key =
                     upstream_id.empty()
                         ? "call_" + sha256(std::string(response_id) + ":" + json::serialize(fn) +
-                                           ":" + std::to_string(store ? indices.size() : calls.size()))
+                                           ":" + std::to_string(indices_ptr ? indices_ptr->size() : calls.size()))
                                         .substr(0, 24)
                         : upstream_id;
                 std::size_t index = calls.size();
-                if (store) {
-                    if (auto found = indices.if_contains(registry_key))
+                if (indices_ptr) {
+                    if (auto found = indices_ptr->if_contains(registry_key))
                         index = static_cast<std::size_t>(number(*found));
                     else {
-                        if (indices.size() >= 4096)
+                        if (indices_ptr->size() >= 4096)
                             throw Error(413, "tool_registry_limit",
                                         "Response contains too many distinct tool calls");
-                        index = indices.size();
-                        indices[registry_key] = index;
-                        store->put_tool(principal, registry, indices);
+                        index = indices_ptr->size();
+                        (*indices_ptr)[registry_key] = index;
+                        if (!stream_state && store)
+                            store->put_tool(principal, registry, *indices_ptr);
                     }
                 }
+                if (stream_state)
+                    stream_state->saw_tool_calls = true;
                 const auto sig = part.if_contains("thoughtSignature");
                 const std::string id =
                     (sig || upstream_id.empty())
@@ -2624,7 +2639,8 @@ json::object openai_response(const json::object &gemini, std::string_view model,
 }
 
 json::object openai_delta(const json::object &gemini, std::string_view model, std::string_view id,
-                          Store *store, std::string_view principal) {
+                          Store *store, std::string_view principal,
+                          OpenAIStreamState *stream_state) {
     json::array choices;
     auto native_gemini = gemini;
     if (auto cs = native_gemini.if_contains("candidates"); cs && cs->is_array())
@@ -2635,7 +2651,7 @@ json::object openai_delta(const json::object &gemini, std::string_view model, st
             auto content = c.if_contains("content");
             json::object native_content;
             auto delta = openai_message(content ? object(*content, "content") : json::object{},
-                                        store, principal, id, true, &native_content);
+                                        store, principal, id, true, &native_content, stream_state);
             if (content)
                 c["content"] = std::move(native_content);
             json::value reason;
@@ -2643,9 +2659,13 @@ json::object openai_delta(const json::object &gemini, std::string_view model, st
                 auto finish = str(*f);
                 if (!finish.empty() && finish != "FINISH_REASON_UNSPECIFIED") {
                     bool called = delta.if_contains("tool_calls") != nullptr;
-                    if (!called && store)
-                        if (auto state = store->get_tool(principal, "stream:" + std::string(id)))
-                            called = !state->empty();
+                    if (!called) {
+                        if (stream_state)
+                            called = stream_state->saw_tool_calls;
+                        else if (store)
+                            if (auto state = store->get_tool(principal, "stream:" + std::string(id)))
+                                called = !state->empty();
+                    }
                     reason = finish_openai(std::move(finish), called);
                 }
             }

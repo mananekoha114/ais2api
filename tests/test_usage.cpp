@@ -7,8 +7,11 @@
 #include "ais2api/pricing.hpp"
 #include "ais2api/price_service.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <iostream>
 #include <sqlite3.h>
 using namespace ais2api;
 using namespace std::chrono_literals;
@@ -959,4 +962,150 @@ TEST_CASE("prune_requests drains more than 1000 expired rows in order and advanc
     CHECK(query_number(d.path / "usage.sqlite3", "SELECT COUNT(*) FROM request_history") == 5);
     CHECK(query_number(d.path / "usage.sqlite3",
                        "SELECT CAST(v AS INTEGER) FROM meta WHERE k='usage_detail_since'") == 40'000);
+}
+
+TEST_CASE("request_history dynamic WHERE uses indexes with zero full table scans",
+          "[usage][index]") {
+    Directory d;
+    {
+        Store store(d.path);
+        store.flush_requests();
+    }
+    REQUIRE(query_number(d.path / "usage.sqlite3", "PRAGMA user_version") == 1);
+    REQUIRE(query_number(
+                d.path / "usage.sqlite3",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='request_history_terminal_time'") ==
+            1);
+
+    sqlite3 *db = nullptr;
+    REQUIRE(sqlite3_open(path_utf8(d.path / "usage.sqlite3").c_str(), &db) == SQLITE_OK);
+    struct CloseDb {
+        sqlite3 *p;
+        ~CloseDb() { if (p) sqlite3_close(p); }
+    } close_db{db};
+
+    const std::vector<const char *> queries = {
+        "SELECT seq,detail FROM request_history WHERE created_at>=100 AND created_at<200 AND seq<=500 ORDER BY seq DESC LIMIT 51",
+        "SELECT seq,detail FROM request_history WHERE model='gemini-2.5-pro' AND seq<=500 ORDER BY seq DESC LIMIT 51",
+        "SELECT seq,detail FROM request_history WHERE account='acct-1' AND seq<=500 ORDER BY seq DESC LIMIT 51",
+        "SELECT seq,detail FROM request_history WHERE status='succeeded' AND seq<=500 ORDER BY seq DESC LIMIT 51",
+        "SELECT seq,detail FROM request_history WHERE id='req-1' AND seq<=500 ORDER BY seq DESC LIMIT 51",
+        "SELECT detail FROM request_history WHERE created_at>=100 AND created_at<200 AND terminal=1",
+        "SELECT created_at,detail FROM request_history WHERE created_at>=100 AND created_at<200 AND terminal=1",
+        "SELECT COUNT(*) FROM request_history WHERE created_at>=100 AND created_at<200 AND seq<=500",
+    };
+    for (const char *q : queries) {
+        const std::string explain = std::string("EXPLAIN QUERY PLAN ") + q;
+        sqlite3_stmt *stmt = nullptr;
+        REQUIRE(sqlite3_prepare_v2(db, explain.c_str(), -1, &stmt, nullptr) == SQLITE_OK);
+        std::string plan;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (const auto *txt = sqlite3_column_text(stmt, 3)) {
+                plan += reinterpret_cast<const char *>(txt);
+                plan += '\n';
+            }
+        }
+        sqlite3_finalize(stmt);
+        INFO("Query: " << q << "\nPlan: " << plan);
+        CHECK(plan.find("SCAN request_history") == std::string::npos);
+        CHECK(plan.find("SEARCH request_history") != std::string::npos);
+    }
+}
+
+TEST_CASE("Benchmark 10000-row usage.sqlite3 query latency", "[.bench]") {
+    Directory d;
+    {
+        Store store(d.path);
+        store.flush_requests();
+    }
+    const std::int64_t base_ts = 1'700'000'000'000LL;
+    const std::array<const char *, 5> models = {"gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro",
+                                                "gemini-3.1-flash-lite", "gemini-2.0-flash"};
+    const std::array<const char *, 4> accounts = {"acct-0", "acct-1", "acct-2", "acct-3"};
+    const std::array<const char *, 3> statuses = {"succeeded", "succeeded", "failed"};
+    {
+        sqlite3 *db = nullptr;
+        REQUIRE(sqlite3_open(path_utf8(d.path / "usage.sqlite3").c_str(), &db) == SQLITE_OK);
+        sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+        sqlite3_stmt *stmt = nullptr;
+        const char *insert_sql =
+            "INSERT INTO request_history(id,created_at,model,account,status,terminal,detail) "
+            "VALUES(?,?,?,?,?,?,?)";
+        REQUIRE(sqlite3_prepare_v2(db, insert_sql, -1, &stmt, nullptr) == SQLITE_OK);
+        for (int i = 0; i < 10'000; ++i) {
+            const std::string id = "req-" + std::to_string(i);
+            const std::int64_t ts = base_ts + static_cast<std::int64_t>(i) * 60'000LL;
+            const char *model = models[static_cast<std::size_t>(i) % models.size()];
+            const char *account = accounts[static_cast<std::size_t>(i) % accounts.size()];
+            const char *status = statuses[static_cast<std::size_t>(i) % statuses.size()];
+            const int terminal = (i < 9'990) ? 1 : 0;
+            json::object attempt{
+                {"account", account},
+                {"status", status},
+                {"usage", json::object{{"promptTokenCount", 120}, {"candidatesTokenCount", 40}, {"totalTokenCount", 160}}},
+                {"cost", json::object{{"status", "priced"}, {"amount_nano", 50000}}}};
+            json::object detail{
+                {"id", id},
+                {"created_at", ts},
+                {"model", model},
+                {"account", account},
+                {"status", status},
+                {"settings", json::object{}},
+                {"attempts", json::array{attempt}},
+                {"usage", json::object{{"promptTokenCount", 120}, {"candidatesTokenCount", 40}, {"totalTokenCount", 160}}},
+                {"cost", json::object{{"status", "priced"}, {"amount_nano", 50000}, {"known_amount_nano", 50000}}}};
+            const std::string serialized = json::serialize(detail);
+            sqlite3_reset(stmt);
+            sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stmt, 2, ts);
+            sqlite3_bind_text(stmt, 3, model, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 4, account, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 5, status, -1, SQLITE_STATIC);
+            sqlite3_bind_int(stmt, 6, terminal);
+            sqlite3_bind_text(stmt, 7, serialized.c_str(), -1, SQLITE_TRANSIENT);
+            REQUIRE(sqlite3_step(stmt) == SQLITE_DONE);
+        }
+        sqlite3_finalize(stmt);
+        sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+    }
+
+    Store store(d.path);
+    // Query a 6-hour slice near the end (~360 rows out of 10,000)
+    const std::int64_t q_from = base_ts + 9'500LL * 60'000LL;
+    const std::int64_t q_to = base_ts + 9'860LL * 60'000LL;
+
+    RequestQuery rq;
+    rq.from = q_from;
+    rq.to = q_to;
+    rq.model = "gemini-2.5-pro";
+    rq.limit = 50;
+
+    RequestQuery sq;
+    sq.cumulative = false;
+    sq.from = q_from;
+    sq.to = q_to;
+
+    RequestQuery tq;
+    tq.from = q_from;
+    tq.to = q_to;
+
+    // Warm once, then average 10 runs
+    (void)store.requests(rq);
+    (void)store.stats(sq);
+    (void)store.usage_timeseries(tq, 3600);
+
+    auto measure = [](auto fn) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 10; ++i) fn();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+    };
+
+    const double req_ms = measure([&] { (void)store.requests(rq); });
+    const double stats_ms = measure([&] { (void)store.stats(sq); });
+    const double ts_ms = measure([&] { (void)store.usage_timeseries(tq, 3600); });
+    std::cout << "[BENCH] usage.sqlite3 10k rows (avg 10 runs, 6h slice): "
+              << "requests=" << req_ms << " ms, stats=" << stats_ms
+              << " ms, timeseries=" << ts_ms << " ms\n";
+    REQUIRE(req_ms >= 0.0);
 }

@@ -28,7 +28,6 @@
 #include <mutex>
 #include <thread>
 #include <tuple>
-#include <openssl/evp.h>
 
 namespace ais2api {
 namespace {
@@ -58,13 +57,6 @@ constexpr int redirect_limit = 20;
 
 [[noreturn]] void incompatible(std::string message) { throw Error(502, "browser_incompatible", std::move(message)); }
 
-std::string base64(std::string_view bytes) {
-    std::string encoded((bytes.size() + 2) / 3 * 4 + 1, '\0');
-    const int size = EVP_EncodeBlock(reinterpret_cast<unsigned char *>(encoded.data()),
-                                     reinterpret_cast<const unsigned char *>(bytes.data()), static_cast<int>(bytes.size()));
-    encoded.resize(static_cast<std::size_t>(size));
-    return encoded;
-}
 std::string query_escape(std::string_view text) {
     constexpr char hex[] = "0123456789ABCDEF";
     std::string out;
@@ -598,7 +590,7 @@ struct SpiderMonkeyGateway::Impl {
             context.visit_id = page->visit_id;
             const auto logging = rpc("GetLoggingContext", "[]", context, token);
             if (auto failure = sm::page_rpc_failure("GetLoggingContext", logging.status, logging.body)) throw *failure;
-            if (const auto fields = sm::encode_jspb_fields(logging.body); !fields.empty()) page->extension = base64(fields);
+            if (const auto fields = sm::encode_jspb_fields(logging.body); !fields.empty()) page->extension = ais2api::base64_encode(fields);
             refresh_tier(token, true);
         } catch (...) {
             page.reset();
@@ -1019,13 +1011,12 @@ void SpiderMonkeyGateway::Impl::send(const Request &request, const Account &acco
         phase = "generation_start";
         transfer.exchange = http->start(std::move(upload), cancel);
     };
-    io.next = [&](std::uint64_t) -> json::value {
+    io.next_step = [&](std::uint64_t) -> browser_detail::RelayStep {
         if (!transfer.done && transfer.exchange && !transfer.headers_ready) {
             if (!transfer.exchange->poll_headers(250ms, cancel)) {
-                return sm::relay_state({.done = false,
-                                        .status = 0,
-                                        .retry_after = 0,
-                                        .benefit = transfer.benefit});
+                browser_detail::RelayStep waiting;
+                waiting.benefit_tier = transfer.benefit;
+                return waiting;
             }
             transfer.headers_ready = true;
             // Run turned into Stop; Rerun removed the last turn.
@@ -1051,27 +1042,29 @@ void SpiderMonkeyGateway::Impl::send(const Request &request, const Account &acco
             }
             phase = "generation_read";
         }
-        auto state = sm::relay_state({.done = transfer.done,
-                                      .status = transfer.status,
-                                      .retry_after = transfer.retry_after,
-                                      .error = transfer.error,
-                                      .error_body = transfer.error_body,
-                                      .benefit = transfer.benefit});
+        browser_detail::RelayStep step;
+        step.done = transfer.done;
+        step.status = transfer.status;
+        step.retry_after = transfer.retry_after;
+        step.error = transfer.error;
+        step.error_body = transfer.error_body;
+        step.benefit_tier = transfer.benefit;
         if (transfer.done || !transfer.exchange) {
-            state["done"] = true;
-            return state;
+            step.done = true;
+            return step;
         }
-        const auto bytes = transfer.exchange->read(chunk_bytes, 250ms, cancel);
-        if (!bytes) return state;
+        auto bytes = transfer.exchange->read(chunk_bytes, 250ms, cancel);
+        if (!bytes) return step;
         if (bytes->empty()) {
             transfer.exchange.reset();
             close_answer();
             transfer.done = true;
-            state["done"] = true;
-            return state;
+            step.done = true;
+            return step;
         }
-        state["pending"] = sm::relay_chunk(++transfer.sequence, *bytes);
-        return state;
+        step.sequence = ++transfer.sequence;
+        step.bytes = std::move(*bytes);
+        return step;
     };
     io.abort = [&] {
         transfer.exchange.reset();

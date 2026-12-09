@@ -48,9 +48,13 @@ std::string gunzip(std::string_view data) {
     if (status != Z_STREAM_END) throw Error(500, "waa_runtime_failed", "The embedded Firefox shape table is damaged");
     return out;
 }
+const std::string &decompressed_shape_table() {
+    static const std::string table = gunzip(shape_table_gzip());
+    return table;
+}
 // Closure's event library names its listener map with a random number when
 // the page loads; the captured table holds one page's name.
-std::string with_listener_map_name(std::string shape) {
+std::string with_listener_map_name(std::string_view shape) {
     constexpr std::string_view prefix = "closure_lm_";
     std::mt19937 generator(std::random_device{}());
     const auto name = std::string(prefix) + std::to_string(std::uniform_int_distribution<int>(0, 999999)(generator));
@@ -59,19 +63,19 @@ std::string with_listener_map_name(std::string shape) {
     std::size_t at = 0;
     for (;;) {
         const auto found = shape.find(prefix, at);
-        if (found == std::string::npos) break;
+        if (found == std::string_view::npos) break;
         auto end = found + prefix.size();
         while (end < shape.size() && shape[end] >= '0' && shape[end] <= '9') ++end;
         if (end == found + prefix.size()) {
             // No digits: not the listener map's name.
-            out.append(shape, at, end - at);
+            out.append(shape.data() + at, end - at);
         } else {
-            out.append(shape, at, found - at);
+            out.append(shape.data() + at, found - at);
             out += name;
         }
         at = end;
     }
-    out.append(shape, at, std::string::npos);
+    out.append(shape.data() + at, shape.size() - at);
     return out;
 }
 // A page address split into the Location attributes.
@@ -395,7 +399,7 @@ RealmHost &Agent::install_realm(std::string name, Handle same) {
     context.set(config.handle, "timeOrigin", Value::of(epoch_milliseconds(started)));
     context.set(config.handle, "started", Value::of(js::now() - static_cast<double>(since) / 1000.0));
     // The first realm parses the shape table; the others share its result.
-    if (!shared_) context.set(config.handle, "shapeJSON", Value::of(with_listener_map_name(gunzip(shape_table_gzip()))));
+    if (!shared_) context.set(config.handle, "shapeJSON", Value::of(with_listener_map_name(decompressed_shape_table())));
     const Held result{context, handle_of(invoke(build.handle, 0,
                                                 {Value::object(host_natives.handle), Value::object(install_dom.handle),
                                                  Value::object(install.handle), Value::object(config.handle),

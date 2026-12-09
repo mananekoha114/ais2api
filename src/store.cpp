@@ -63,11 +63,6 @@ struct Statement {
         return v ? reinterpret_cast<const char *>(v) : "";
     }
 };
-std::int64_t next_touch(sqlite3 *db) {
-    Statement s(db, "SELECT COALESCE(MAX(touched),0)+1 FROM tools");
-    s.row();
-    return sqlite3_column_int64(s.p, 0);
-}
 void exec(sqlite3 *db, const char *sql) {
     char *error = nullptr;
     if (sqlite3_exec(db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
@@ -353,6 +348,7 @@ struct Database {
     std::condition_variable cv;
     std::deque<std::function<void()>> queue;
     bool stopping = false;
+    std::atomic<std::uint64_t> change_version{0};
     std::thread worker;
     Database(const fs::path &path, std::string_view name, void (*init)(sqlite3 *)) {
         if (fs::is_symlink(fs::symlink_status(path)))
@@ -409,7 +405,19 @@ struct Database {
     }
     template <class F> auto run(F f) -> decltype(f()) {
         using R = decltype(f());
-        auto task = std::make_shared<std::packaged_task<R()>>(std::move(f));
+        auto task = std::make_shared<std::packaged_task<R()>>(
+            [this, f = std::move(f)]() mutable -> R {
+                const int before = db ? sqlite3_total_changes(db) : 0;
+                struct Bump {
+                    Database *self;
+                    int before;
+                    ~Bump() {
+                        if (self->db && sqlite3_total_changes(self->db) != before)
+                            self->change_version.fetch_add(1, std::memory_order_release);
+                    }
+                } bump{this, before};
+                return f();
+            });
         auto future = task->get_future();
         {
             std::lock_guard lock(mutex);
@@ -457,7 +465,7 @@ void init_state(sqlite3 *db) {
     const auto version = schema_version(db);
     if (version > 3)
         throw Error(500, "database_version", "Database was created by a newer ais2api version");
-    exec(db, "PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;CREATE TABLE IF "
+    exec(db, "PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;CREATE TABLE IF "
              "NOT EXISTS accounts(id TEXT PRIMARY KEY,name TEXT,email "
              "TEXT,auth_user TEXT,state TEXT,disabled INTEGER DEFAULT 0,expired "
              "INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS settings(k TEXT "
@@ -535,6 +543,31 @@ fs::path secured(const fs::path &directory) {
 struct Store::Impl : Database {
     fs::path directory;
     std::size_t migrated_cloakbrowser = 0;
+    bool tool_touch_initialized = false;
+    std::int64_t tool_touch_seq = 0;
+    std::map<std::pair<std::string, std::string>, std::int64_t> pending_tool_touches;
+    std::int64_t next_tool_touch() {
+        if (!tool_touch_initialized) {
+            Statement s(db, "SELECT COALESCE(MAX(touched),0) FROM tools");
+            s.row();
+            tool_touch_seq = static_cast<std::int64_t>(sqlite3_column_int64(s.p, 0));
+            tool_touch_initialized = true;
+        }
+        return ++tool_touch_seq;
+    }
+    void flush_tool_touches() {
+        if (pending_tool_touches.empty()) return;
+        Statement touch(db, "UPDATE tools SET touched=? WHERE principal=? AND call_id=?");
+        for (const auto &[key, seq] : pending_tool_touches) {
+            sqlite3_reset(touch.p);
+            sqlite3_clear_bindings(touch.p);
+            touch.integer(1, seq);
+            touch.text(2, key.first);
+            touch.text(3, key.second);
+            touch.row();
+        }
+        pending_tool_touches.clear();
+    }
     // Request history, price caches and discovered model catalogs. Kept apart
     // from accounts and credentials; see init_usage().
     std::unique_ptr<Database> usage;
@@ -1672,6 +1705,7 @@ void init_usage(sqlite3 *db) {
              "CREATE INDEX IF NOT EXISTS request_history_model ON request_history(model,seq);"
              "CREATE INDEX IF NOT EXISTS request_history_account ON request_history(account,seq);"
              "CREATE INDEX IF NOT EXISTS request_history_status ON request_history(status,seq);"
+             "CREATE INDEX IF NOT EXISTS request_history_terminal_time ON request_history(terminal,created_at);"
              "CREATE TABLE IF NOT EXISTS request_totals(account TEXT NOT NULL,model TEXT NOT NULL,"
              "detail TEXT NOT NULL,PRIMARY KEY(account,model));"
              "CREATE TABLE IF NOT EXISTS price_sources(source TEXT PRIMARY KEY,catalog TEXT NOT NULL,"
@@ -1819,8 +1853,43 @@ void save_request_row(sqlite3 *db, const json::object &record, bool terminal) {
         put.text(1, key.first); put.text(2, key.second); put.text(3, json::serialize(total)); put.row();
     }
 }
-constexpr auto request_where = " WHERE (?=0 OR created_at>=?) AND (?=0 OR created_at<?)"
-    " AND (?='' OR model=?) AND (?='' OR account=?) AND (?='' OR status=?) AND (?='' OR id=?)";
+struct BoundParam {
+    bool is_int = false;
+    std::int64_t i = 0;
+    std::string s;
+};
+struct WhereBuilder {
+    std::vector<std::string> clauses;
+    std::vector<BoundParam> params;
+    void add_int(std::string clause, std::int64_t v) {
+        clauses.push_back(std::move(clause));
+        params.push_back(BoundParam{true, v, {}});
+    }
+    void add_text(std::string clause, std::string v) {
+        clauses.push_back(std::move(clause));
+        params.push_back(BoundParam{false, 0, std::move(v)});
+    }
+    void add_raw(std::string clause) {
+        clauses.push_back(std::move(clause));
+    }
+    std::string sql() const {
+        if (clauses.empty()) return {};
+        std::string out = " WHERE ";
+        for (std::size_t i = 0; i < clauses.size(); ++i) {
+            if (i) out += " AND ";
+            out += clauses[i];
+        }
+        return out;
+    }
+    int bind(Statement &s, int start = 1) const {
+        int idx = start;
+        for (const auto &p : params) {
+            if (p.is_int) s.integer(idx++, p.i);
+            else s.text(idx++, p.s);
+        }
+        return idx;
+    }
+};
 void validate_query(const RequestQuery &q) {
     if (q.from < 0 || q.to < 0 || (q.to && q.to <= q.from) || q.before < 0 || q.snapshot < 0 || q.limit < 1 || q.limit > 100 ||
         q.model.size() > 256 || q.account.size() > 256 || q.id.size() > 128 ||
@@ -1828,10 +1897,15 @@ void validate_query(const RequestQuery &q) {
          q.status != "succeeded" && q.status != "failed" && q.status != "cancelled" && q.status != "interrupted"))
         throw Error(400, "invalid_request_query", "Invalid request history filter");
 }
-void bind_query(Statement &s, const RequestQuery &q) {
-    s.integer(1, q.from); s.integer(2, q.from); s.integer(3, q.to); s.integer(4, q.to);
-    s.text(5, q.model); s.text(6, q.model); s.text(7, q.account); s.text(8, q.account == ":unassigned" ? "" : q.account);
-    s.text(9, q.status); s.text(10, q.status); s.text(11, q.id); s.text(12, q.id);
+WhereBuilder build_request_where(const RequestQuery &q) {
+    WhereBuilder w;
+    if (q.from) w.add_int("created_at>=?", q.from);
+    if (q.to) w.add_int("created_at<?", q.to);
+    if (!q.model.empty()) w.add_text("model=?", q.model);
+    if (!q.account.empty()) w.add_text("account=?", q.account == ":unassigned" ? "" : q.account);
+    if (!q.status.empty()) w.add_text("status=?", q.status);
+    if (!q.id.empty()) w.add_text("id=?", q.id);
+    return w;
 }
 json::object usage_metadata(sqlite3 *db) {
     json::object result;
@@ -1884,24 +1958,31 @@ json::object Store::requests(const RequestQuery &query) {
             Statement last(impl_->usage->db, "SELECT COALESCE(MAX(seq),0) FROM request_history"); last.row();
             snapshot = sqlite3_column_int64(last.p, 0);
         }
-        auto sql = std::string("SELECT seq,detail FROM request_history") + request_where +
-            " AND seq<=? AND (?=0 OR seq<?) ORDER BY seq DESC LIMIT ?";
-        Statement s(impl_->usage->db, sql.c_str()); bind_query(s, query); s.integer(13, snapshot);
-        s.integer(14, query.before); s.integer(15, query.before); s.integer(16, query.limit + 1);
+        auto w = build_request_where(query);
+        w.add_int("seq<=?", snapshot);
+        if (query.before) w.add_int("seq<?", query.before);
+        auto sql = "SELECT seq,detail FROM request_history" + w.sql() + " ORDER BY seq DESC LIMIT ?";
+        Statement s(impl_->usage->db, sql.c_str());
+        const int next = w.bind(s);
+        s.integer(next, query.limit + 1);
         json::array rows;
         std::int64_t last = 0;
         bool more = false;
         while (s.row()) {
             if (rows.size() == query.limit) { more = true; break; }
-            last = sqlite3_column_int64(s.p, 0);
+            last = static_cast<std::int64_t>(sqlite3_column_int64(s.p, 0));
             auto row = json::parse(s.str(1)).as_object();
             row["attempt_count"] = row.at("attempts").as_array().size();
             row.erase("attempts"); row.erase("settings");
             rows.push_back(std::move(row));
         }
-        auto count_sql = std::string("SELECT COUNT(*) FROM request_history") + request_where + " AND seq<=?";
-        Statement count(impl_->usage->db, count_sql.c_str()); bind_query(count, query); count.integer(13, snapshot); count.row();
-        result["total"] = sqlite3_column_int64(count.p, 0); result["snapshot"] = snapshot;
+        auto cw = build_request_where(query);
+        cw.add_int("seq<=?", snapshot);
+        auto count_sql = "SELECT COUNT(*) FROM request_history" + cw.sql();
+        Statement count(impl_->usage->db, count_sql.c_str());
+        cw.bind(count);
+        count.row();
+        result["total"] = static_cast<std::int64_t>(sqlite3_column_int64(count.p, 0)); result["snapshot"] = snapshot;
         result["next_cursor"] = more ? json::value(last) : json::value(nullptr);
         result["records"] = std::move(rows);
         return result;
@@ -1917,19 +1998,25 @@ json::object Store::stats(const std::optional<RequestQuery> &query) {
         result["scope"] = cumulative ? "lifetime" : "filtered";
         UsageGroups groups;
         if (!cumulative) {
-            auto sql = std::string("SELECT detail FROM request_history") + request_where + " AND terminal=1";
             auto selection = *query;
             selection.account.clear();
-            Statement s(impl_->usage->db, sql.c_str()); bind_query(s, selection);
+            auto w = build_request_where(selection);
+            w.add_raw("terminal=1");
+            auto sql = "SELECT detail FROM request_history" + w.sql();
+            Statement s(impl_->usage->db, sql.c_str());
+            w.bind(s);
             while (s.row()) for (auto &[key, value] : request_contributions(json::parse(s.str(0)).as_object())) {
                 if (!query->account.empty() && key.first != (query->account == ":unassigned" ? "" : query->account)) continue;
                 auto &total = groups[key]; if (total.empty()) total = empty_total(); merge_total(total, value);
             }
         } else {
-            Statement s(impl_->usage->db, "SELECT account,model,detail FROM request_totals WHERE (?='' OR model=?) AND (?='' OR account=?) ORDER BY account,model");
-            const auto model = query ? query->model : std::string{};
-            const auto account = query ? query->account : std::string{};
-            s.text(1, model); s.text(2, model); s.text(3, account); s.text(4, account == ":unassigned" ? "" : account);
+            WhereBuilder tw;
+            if (query && !query->model.empty()) tw.add_text("model=?", query->model);
+            if (query && !query->account.empty())
+                tw.add_text("account=?", query->account == ":unassigned" ? "" : query->account);
+            auto sql = "SELECT account,model,detail FROM request_totals" + tw.sql() + " ORDER BY account,model";
+            Statement s(impl_->usage->db, sql.c_str());
+            tw.bind(s);
             while (s.row()) groups[{s.str(0), s.str(1)}] = json::parse(s.str(2)).as_object();
         }
         json::array rows;
@@ -1967,12 +2054,15 @@ json::object Store::usage_timeseries(const RequestQuery &query, std::int64_t buc
             throw Error(400, "invalid_request_query", "Time series only support model and account filters");
         auto result = usage_metadata(impl_->usage->db);
         // As in a filtered stats(): attempts count toward the account that made them.
-        auto sql = std::string("SELECT created_at,detail FROM request_history") + request_where + " AND terminal=1";
         auto selection = query;
         selection.account.clear();
+        auto w = build_request_where(selection);
+        w.add_raw("terminal=1");
+        auto sql = "SELECT created_at,detail FROM request_history" + w.sql();
         const auto account = query.account == ":unassigned" ? std::string{} : query.account;
         std::map<std::int64_t, json::object> buckets;
-        Statement s(impl_->usage->db, sql.c_str()); bind_query(s, selection);
+        Statement s(impl_->usage->db, sql.c_str());
+        w.bind(s);
         while (s.row()) {
             // created_at >= from > 0, so the remainder rounds down to the bucket start.
             const auto created_at = sqlite3_column_int64(s.p, 0);
@@ -2518,6 +2608,7 @@ void Store::put_tool(std::string_view principal, std::string_view call,
             Statement clean(impl_->db, "DELETE FROM tools WHERE created<=?");
             clean.integer(1, unix_seconds() - 86400);
             clean.row();
+            impl_->flush_tool_touches();
             Statement s(impl_->db, "INSERT INTO tools VALUES(?,?,?,?,?) ON "
                                    "CONFLICT(principal,call_id) DO UPDATE SET "
                                    "metadata=excluded.metadata,created=excluded."
@@ -2526,7 +2617,7 @@ void Store::put_tool(std::string_view principal, std::string_view call,
             s.text(2, call);
             s.text(3, json::serialize(metadata));
             s.integer(4, unix_seconds());
-            s.integer(5, next_touch(impl_->db));
+            s.integer(5, impl_->next_tool_touch());
             s.row();
             exec(impl_->db, "DELETE FROM tools WHERE rowid IN(SELECT rowid FROM tools ORDER BY "
                             "touched DESC,rowid DESC LIMIT -1 OFFSET 4096);COMMIT;");
@@ -2546,11 +2637,12 @@ std::optional<json::object> Store::get_tool(std::string_view principal, std::str
         if (!s.row())
             return {};
         auto result = json::parse(s.str(0)).as_object();
-        Statement touch(impl_->db, "UPDATE tools SET touched=? WHERE principal=? AND call_id=?");
-        touch.integer(1, next_touch(impl_->db));
-        touch.text(2, principal);
-        touch.text(3, call);
-        touch.row();
+        // Record read-path LRU refresh in memory without writing to SQLite;
+        // flushed inside the next put_tool() transaction before eviction.
+        if (impl_->pending_tool_touches.size() < 4096) {
+            impl_->pending_tool_touches[{std::string(principal), std::string(call)}] =
+                impl_->next_tool_touch();
+        }
         return result;
     });
 }
@@ -2588,6 +2680,9 @@ void backup_database(sqlite3 *source, const fs::path &target) {
     }
 }
 } // namespace
+std::uint64_t Store::state_version() const {
+    return impl_->change_version.load(std::memory_order_acquire);
+}
 void Store::backup(const fs::path &target) {
     const auto usage_target = usage_backup_path(target);
     for (auto &path : {target, usage_target})

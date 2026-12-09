@@ -8,6 +8,16 @@
 #include <chrono>
 
 namespace ais2api::browser_detail {
+struct RelayStep {
+    bool done = false;
+    std::int64_t status = 0;
+    unsigned retry_after = 0;
+    std::string error;
+    std::string error_body;
+    std::string benefit_tier;
+    std::optional<std::uint64_t> sequence;
+    std::string bytes;
+};
 // The account, page and snapshot belong to the caller for this entire call.
 // start consumes body before returning and must check again after preparing the
 // upload, before sending it. completed runs after each completed round's events
@@ -16,6 +26,7 @@ struct GenerationIO {
     std::function<std::string(std::string_view checkpoint)> encode;
     std::function<void(std::string_view body, const std::function<void()> &check)> start;
     std::function<json::value(std::uint64_t acknowledgment)> next;
+    std::function<RelayStep(std::uint64_t acknowledgment)> next_step;
     std::function<void()> abort;
     std::function<void()> completed;
 };

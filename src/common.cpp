@@ -10,6 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <cstdint>
 #include <fstream>
 #include <memory>
 #ifdef _WIN32
@@ -23,6 +24,52 @@
 #endif
 namespace ais2api {
 namespace {
+constexpr std::array<std::int8_t, 256> make_base64_table(bool url_safe) {
+    std::array<std::int8_t, 256> table{};
+    for (auto &entry : table)
+        entry = -1;
+    for (int i = 0; i < 26; ++i) {
+        table[static_cast<std::size_t>('A' + i)] = static_cast<std::int8_t>(i);
+        table[static_cast<std::size_t>('a' + i)] = static_cast<std::int8_t>(26 + i);
+    }
+    for (int i = 0; i < 10; ++i)
+        table[static_cast<std::size_t>('0' + i)] = static_cast<std::int8_t>(52 + i);
+    table[static_cast<std::size_t>('+')] = 62;
+    table[static_cast<std::size_t>('/')] = 63;
+    if (url_safe) {
+        table[static_cast<std::size_t>('-')] = 62;
+        table[static_cast<std::size_t>('_')] = 63;
+    }
+    return table;
+}
+constexpr auto kBase64DecodeTable = make_base64_table(false);
+constexpr auto kBase64LenientTable = make_base64_table(true);
+
+bool decode_base64_quad(unsigned char c0, unsigned char c1, unsigned char c2, unsigned char c3,
+                        std::string &out, bool &saw_padding) {
+    const int a = kBase64DecodeTable[c0];
+    const int b = kBase64DecodeTable[c1];
+    const bool pad2 = c2 == '=';
+    const bool pad3 = c3 == '=';
+    if (a < 0 || b < 0 || (pad2 && !pad3))
+        return false;
+    const int c = pad2 ? 0 : kBase64DecodeTable[c2];
+    const int d = pad3 ? 0 : kBase64DecodeTable[c3];
+    if (c < 0 || d < 0)
+        return false;
+    const std::uint32_t n = (static_cast<std::uint32_t>(a) << 18) |
+                            (static_cast<std::uint32_t>(b) << 12) |
+                            (static_cast<std::uint32_t>(c) << 6) |
+                            static_cast<std::uint32_t>(d);
+    out.push_back(static_cast<char>((n >> 16) & 0xFFu));
+    if (!pad2)
+        out.push_back(static_cast<char>((n >> 8) & 0xFFu));
+    if (!pad3)
+        out.push_back(static_cast<char>(n & 0xFFu));
+    saw_padding = pad2 || pad3;
+    return true;
+}
+
 std::string hex(const unsigned char *data, std::size_t size) {
     constexpr char digits[] = "0123456789abcdef";
     std::string out(size * 2, '\0');
@@ -310,6 +357,99 @@ std::string read_file(const fs::path &path, std::size_t limit) {
         throw Error(500, "file_read", "File read failed");
     return output;
 }
+std::string base64_encode(std::string_view input) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((input.size() + 2) / 3) * 4);
+    const auto *data = reinterpret_cast<const std::uint8_t *>(input.data());
+    std::size_t i = 0;
+    while (i + 3 <= input.size()) {
+        const std::uint32_t n = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                (static_cast<std::uint32_t>(data[i + 1]) << 8) |
+                                static_cast<std::uint32_t>(data[i + 2]);
+        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 6) & 0x3Fu]);
+        out.push_back(kAlphabet[n & 0x3Fu]);
+        i += 3;
+    }
+    const std::size_t rem = input.size() - i;
+    if (rem == 1) {
+        const std::uint32_t n = static_cast<std::uint32_t>(data[i]) << 16;
+        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
+        out.push_back('=');
+        out.push_back('=');
+    } else if (rem == 2) {
+        const std::uint32_t n = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                (static_cast<std::uint32_t>(data[i + 1]) << 8);
+        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 6) & 0x3Fu]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+std::optional<std::string> base64_decode(std::string_view input, bool ignore_whitespace) {
+    std::string out;
+    if (!ignore_whitespace) {
+        if (input.size() % 4 != 0)
+            return std::nullopt;
+        out.reserve((input.size() / 4) * 3);
+        bool saw_padding = false;
+        for (std::size_t i = 0; i < input.size(); i += 4) {
+            if (saw_padding)
+                return std::nullopt;
+            if (!decode_base64_quad(static_cast<unsigned char>(input[i]),
+                                    static_cast<unsigned char>(input[i + 1]),
+                                    static_cast<unsigned char>(input[i + 2]),
+                                    static_cast<unsigned char>(input[i + 3]), out, saw_padding))
+                return std::nullopt;
+        }
+        return out;
+    }
+    out.reserve((input.size() / 4) * 3);
+    std::array<unsigned char, 4> quad{};
+    int qlen = 0;
+    bool saw_padding = false;
+    for (unsigned char c : input) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            continue;
+        quad[static_cast<std::size_t>(qlen++)] = c;
+        if (qlen == 4) {
+            if (saw_padding)
+                return std::nullopt;
+            if (!decode_base64_quad(quad[0], quad[1], quad[2], quad[3], out, saw_padding))
+                return std::nullopt;
+            qlen = 0;
+        }
+    }
+    if (qlen != 0)
+        return std::nullopt;
+    return out;
+}
+
+std::string base64_decode_lenient(std::string_view input) {
+    std::string out;
+    out.reserve((input.size() / 4) * 3);
+    unsigned buffer = 0;
+    int bits = 0;
+    for (unsigned char c : input) {
+        const int value = kBase64LenientTable[c];
+        if (value < 0)
+            continue;
+        buffer = (buffer << 6) | static_cast<unsigned>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((buffer >> bits) & 0xFFu));
+        }
+    }
+    return out;
+}
+
 json::object error_json(const Error &e, bool openai) {
     if (openai)
         return {{"error",

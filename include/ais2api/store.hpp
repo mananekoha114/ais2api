@@ -223,6 +223,8 @@ public:
     std::optional<json::object> get_tool(std::string_view principal, std::string_view call_id);
     // Copies state.sqlite3 to `target` and usage.sqlite3 to usage_backup_path(target).
     void backup(const fs::path& target);
+    // Monotonic counter incremented whenever state.sqlite3 commits row changes.
+    std::uint64_t state_version() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

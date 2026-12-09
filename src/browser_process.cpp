@@ -7,6 +7,7 @@
 #include "../browser/process.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cwchar>
 #include <map>
@@ -16,6 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
 #else
 #include <csignal>
 #include <sys/wait.h>
@@ -141,10 +143,62 @@ void OwnedProcess::start(const fs::path& executable, const std::vector<std::stri
     std::vector<unsigned char> attributes;
     HANDLE inheritable_handles[2]{};
     if (options.on_output) {
-        SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
-        HANDLE read = nullptr;
-        if (!CreatePipe(&read, &output_write, &inheritable, 0)) { stop(); throw Error(500, "browser_launch", "Cannot create browser output pipe"); }
+        // Build an owner-only protected DACL for the single-instance local named pipe.
+        PSECURITY_DESCRIPTOR pipe_sd = nullptr;
+        struct SdGuard {
+            PSECURITY_DESCRIPTOR &sd;
+            ~SdGuard() { if (sd) LocalFree(sd); }
+        } sd_guard{pipe_sd};
+        {
+            HANDLE token = nullptr;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+                stop(); throw Error(500, "browser_launch", "Cannot inspect current user token");
+            }
+            DWORD len = 0;
+            GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+            std::vector<unsigned char> tok_buf(len);
+            const BOOL tok_ok = GetTokenInformation(token, TokenUser, tok_buf.data(), len, &len);
+            CloseHandle(token);
+            if (!tok_ok) {
+                stop(); throw Error(500, "browser_launch", "Cannot read current user SID");
+            }
+            LPWSTR sid_str = nullptr;
+            const auto *user = reinterpret_cast<const TOKEN_USER *>(tok_buf.data());
+            if (!ConvertSidToStringSidW(user->User.Sid, &sid_str)) {
+                stop(); throw Error(500, "browser_launch", "Cannot format current user SID");
+            }
+            const std::wstring sddl = std::wstring(L"D:P(A;;GA;;;") + sid_str + L")";
+            LocalFree(sid_str);
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
+                                                                    &pipe_sd, nullptr)) {
+                stop(); throw Error(500, "browser_launch", "Cannot create pipe security descriptor");
+            }
+        }
+        static std::atomic<std::uint64_t> pipe_seq{0};
+        const std::wstring pipe_name =
+            L"\\\\.\\pipe\\ais2api-proc-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring(pipe_seq.fetch_add(1, std::memory_order_relaxed) + 1);
+        SECURITY_ATTRIBUTES pipe_sa{sizeof(pipe_sa), pipe_sd, FALSE};
+        HANDLE read = CreateNamedPipeW(
+            pipe_name.c_str(),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1, 0, 65536, 0, &pipe_sa);
+        if (read == INVALID_HANDLE_VALUE) {
+            stop(); throw Error(500, "browser_launch", "Cannot create browser output pipe");
+        }
         output_ = read;
+        stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stop_event_) {
+            stop(); throw Error(500, "browser_launch", "Cannot create browser reader stop event");
+        }
+        SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
+        output_write = CreateFileW(pipe_name.c_str(), GENERIC_WRITE, 0, &inheritable,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (output_write == INVALID_HANDLE_VALUE) {
+            output_write = nullptr;
+            stop(); throw Error(500, "browser_launch", "Cannot connect browser output pipe");
+        }
         input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING, 0, nullptr);
         if (input == INVALID_HANDLE_VALUE) input = nullptr;
         SIZE_T size = 0;
@@ -155,7 +209,7 @@ void OwnedProcess::start(const fs::path& executable, const std::vector<std::stri
         inheritable_handles[0] = input;
         inheritable_handles[1] = output_write;
         auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-        if (!input || !SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0) || !InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+        if (!input || !InitializeProcThreadAttributeList(list, 1, 0, &size)) {
             stop(); throw Error(500, "browser_launch", "Cannot prepare browser output pipe");
         }
         startup.lpAttributeList = list;
@@ -217,8 +271,18 @@ void OwnedProcess::start(const fs::path& executable, const std::vector<std::stri
         int ends[2];
         if (pipe(ends) != 0) { stop(); throw Error(500, "browser_launch", "Cannot create browser output pipe"); }
         for (int end : ends) fcntl(end, F_SETFD, FD_CLOEXEC);
+        if (const int fl = fcntl(ends[0], F_GETFL); fl >= 0) fcntl(ends[0], F_SETFL, fl | O_NONBLOCK);
         output_ = ends[0];
         output_write = ends[1];
+        if (pipe(wake_pipe_) != 0) {
+            ::close(output_write);
+            stop();
+            throw Error(500, "browser_launch", "Cannot create browser wake pipe");
+        }
+        for (int fd : wake_pipe_) {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            if (const int fl = fcntl(fd, F_GETFL); fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        }
     }
     pid_ = fork();
     if (pid_ < 0) {
@@ -309,33 +373,76 @@ void OwnedProcess::read_output(std::function<void(std::string_view)> on_output) 
     std::size_t drained_after_stop = 0;
     constexpr std::size_t max_drain_bytes = 64 * 1024;
     constexpr auto max_drain_time = 200ms;
+#ifdef _WIN32
+    HANDLE read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    struct EventGuard {
+        HANDLE h;
+        ~EventGuard() { if (h) CloseHandle(h); }
+    } read_event_guard{read_event};
+    if (!read_event) {
+        deliver(true);
+        return;
+    }
+#endif
     for (;;) {
         if (stopping_) {
             if (!stop_deadline) stop_deadline = Clock::now() + max_drain_time;
             if (Clock::now() >= *stop_deadline || drained_after_stop >= max_drain_bytes) break;
         }
 #ifdef _WIN32
-        DWORD available = 0;
-        // Fails with a broken pipe once every writer has exited.
-        if (!PeekNamedPipe(output_, nullptr, 0, nullptr, &available, nullptr)) break;
-        if (!available) {
-            if (stopping_) break;
-            std::this_thread::sleep_for(20ms);
-            continue;
+        if (stopping_) {
+            DWORD available = 0;
+            if (!PeekNamedPipe(output_, nullptr, 0, nullptr, &available, nullptr) || !available)
+                break;
         }
+        OVERLAPPED ov{};
+        ov.hEvent = read_event;
+        ResetEvent(read_event);
         DWORD count = 0;
-        if (!ReadFile(output_, buffer, std::min<DWORD>(available, sizeof(buffer)), &count, nullptr) || !count) break;
+        const BOOL ok = ReadFile(output_, buffer, sizeof(buffer), &count, &ov);
+        if (!ok) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING) break;
+            if (stopping_) {
+                CancelIoEx(output_, &ov);
+                if (!GetOverlappedResult(output_, &ov, &count, TRUE) || !count) break;
+            } else {
+                HANDLE waits[2] = {read_event, stop_event_};
+                const DWORD wait_rc =
+                    WaitForMultipleObjects(stop_event_ ? 2u : 1u, waits, FALSE, INFINITE);
+                if (wait_rc == WAIT_OBJECT_0) {
+                    if (!GetOverlappedResult(output_, &ov, &count, FALSE) || !count) break;
+                } else {
+                    CancelIoEx(output_, &ov);
+                    if (!GetOverlappedResult(output_, &ov, &count, TRUE) || !count) {
+                        if (stopping_) continue;
+                        break;
+                    }
+                }
+            }
+        } else if (!count) {
+            break;
+        }
 #else
-        pollfd descriptor{output_, POLLIN, 0};
-        const int ready = poll(&descriptor, 1, 20);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready < 0) break;
-        if (ready == 0) {
-            if (stopping_) break;
-            continue;
+        if (stopping_) {
+            pollfd descriptor{output_, POLLIN, 0};
+            const int ready = poll(&descriptor, 1, 0);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0) break;
+        } else {
+            pollfd descriptors[2] = {{output_, POLLIN, 0}, {wake_pipe_[0], POLLIN, 0}};
+            const int ready = poll(descriptors, wake_pipe_[0] >= 0 ? 2 : 1, -1);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0) break;
+            if (wake_pipe_[0] >= 0 && (descriptors[1].revents & POLLIN) &&
+                !(descriptors[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+                char drain[16];
+                while (::read(wake_pipe_[0], drain, sizeof(drain)) > 0) {}
+                continue;
+            }
         }
         const auto count = ::read(output_, buffer, sizeof(buffer));
-        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (count <= 0) break;
 #endif
         if (stopping_) drained_after_stop += static_cast<std::size_t>(count);
@@ -346,12 +453,26 @@ void OwnedProcess::read_output(std::function<void(std::string_view)> on_output) 
 }
 void OwnedProcess::stop_reader() noexcept {
     stopping_ = true;
+#ifdef _WIN32
+    if (stop_event_) SetEvent(stop_event_);
+    if (output_) CancelIoEx(output_, nullptr);
+#else
+    if (wake_pipe_[1] >= 0) {
+        const char byte = 1;
+        const auto ignored = ::write(wake_pipe_[1], &byte, 1);
+        (void)ignored;
+    }
+#endif
     if (reader_.joinable()) reader_.join();
     stopping_ = false;
 #ifdef _WIN32
     if (output_) { CloseHandle(output_); output_ = nullptr; }
+    if (stop_event_) { CloseHandle(stop_event_); stop_event_ = nullptr; }
 #else
     if (output_ >= 0) { ::close(output_); output_ = -1; }
+    for (int &fd : wake_pipe_) {
+        if (fd >= 0) { ::close(fd); fd = -1; }
+    }
 #endif
 }
 } // namespace ais2api::browser_detail
