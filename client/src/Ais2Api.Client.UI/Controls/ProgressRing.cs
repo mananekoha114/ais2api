@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
 using Avalonia.Controls.Primitives;
+using Avalonia.VisualTree;
 
 namespace Ais2Api.Client.UI.Controls;
 
@@ -26,7 +27,10 @@ public class ProgressRing : TemplatedControl
     public static readonly StyledProperty<double> RingThicknessProperty =
         AvaloniaProperty.Register<ProgressRing, double>(nameof(RingThickness), 1.5);
 
-    public ProgressRing() => PseudoClasses.Set(ActivePseudoClass, IsActive);
+    private readonly List<Visual> _watchedAncestors = [];
+    private bool _isAttachedToVisualTree;
+
+    public ProgressRing() => UpdateActivePseudoClass();
 
     public bool IsActive
     {
@@ -40,12 +44,62 @@ public class ProgressRing : TemplatedControl
         set => SetValue(RingThicknessProperty, value);
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _isAttachedToVisualTree = true;
+        SubscribeAncestors();
+        UpdateActivePseudoClass();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _isAttachedToVisualTree = false;
+        UnsubscribeAncestors();
+        base.OnDetachedFromVisualTree(e);
+        UpdateActivePseudoClass();
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsActiveProperty)
+        if (change.Property == IsActiveProperty || change.Property == IsVisibleProperty)
         {
-            PseudoClasses.Set(ActivePseudoClass, IsActive);
+            UpdateActivePseudoClass();
         }
+    }
+
+    private void SubscribeAncestors()
+    {
+        UnsubscribeAncestors();
+        foreach (Visual ancestor in this.GetVisualAncestors())
+        {
+            ancestor.PropertyChanged += OnAncestorPropertyChanged;
+            _watchedAncestors.Add(ancestor);
+        }
+    }
+
+    private void UnsubscribeAncestors()
+    {
+        foreach (Visual ancestor in _watchedAncestors)
+        {
+            ancestor.PropertyChanged -= OnAncestorPropertyChanged;
+        }
+
+        _watchedAncestors.Clear();
+    }
+
+    private void OnAncestorPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty)
+        {
+            UpdateActivePseudoClass();
+        }
+    }
+
+    private void UpdateActivePseudoClass()
+    {
+        bool shouldAnimate = _isAttachedToVisualTree && IsActive && IsEffectivelyVisible;
+        PseudoClasses.Set(ActivePseudoClass, shouldAnimate);
     }
 }

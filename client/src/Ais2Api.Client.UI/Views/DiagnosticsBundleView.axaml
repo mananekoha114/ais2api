@@ -8,7 +8,7 @@
   <!-- The "export diagnostics" dialog; its primary button saves the zip. -->
   <UserControl.Styles>
     <Style Selector="TextBlock.field-label">
-      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
       <Setter Property="LineHeight" Value="16" />
       <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
     </Style>

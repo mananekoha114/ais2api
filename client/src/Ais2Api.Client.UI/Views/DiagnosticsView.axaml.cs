@@ -71,7 +71,10 @@ public partial class DiagnosticsView : UserControl
             () =>
             {
                 _scrollQueued = false;
-                MaintenanceLogScroller.ScrollToEnd();
+                if (_viewModel is { MaintenanceLogLines.Count: > 0 } vm)
+                {
+                    MaintenanceLogList.ScrollIntoView(vm.MaintenanceLogLines.Count - 1);
+                }
             },
             DispatcherPriority.Background);
     }

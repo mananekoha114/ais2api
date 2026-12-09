@@ -377,6 +377,8 @@ public sealed class TrayService : IDisposable
     private readonly MainShellViewModel _shell;
     private readonly IClassicDesktopStyleApplicationLifetime _desktopLifetime;
     private ITrayPeer? _peer;
+    private TrayMenuState? _lastMenuState;
+    private ClientLanguage? _lastMenuLanguage;
     private bool _exitingExplicitly;
     private int _cleanExitInProgress;
     private int _confirmExitInProgress;
@@ -490,6 +492,8 @@ public sealed class TrayService : IDisposable
 
         TrayStatusSnapshot initialStatus = _shell.TrayStatus;
         TrayMenuState initialMenu = BuildMenuState();
+        _lastMenuState = initialMenu;
+        _lastMenuLanguage = Locale.Current;
         if (peerFactory is not null)
         {
             _peer = peerFactory(callbacks, initialStatus, initialMenu);
@@ -527,7 +531,26 @@ public sealed class TrayService : IDisposable
         }
     }
 
-    private void OnTrayStatusChanged(TrayStatusSnapshot snapshot) => PostOnUiThread(() =>
+    private void RebuildMenuIfChanged()
+    {
+        if (_disposed || _peer is null)
+        {
+            return;
+        }
+
+        TrayMenuState next = BuildMenuState();
+        ClientLanguage language = Locale.Current;
+        if (_lastMenuState == next && _lastMenuLanguage == language)
+        {
+            return;
+        }
+
+        _lastMenuState = next;
+        _lastMenuLanguage = language;
+        _peer.RebuildMenu(next);
+    }
+
+    internal void OnTrayStatusChanged(TrayStatusSnapshot snapshot) => PostOnUiThread(() =>
     {
         if (_disposed || _peer is null)
         {
@@ -535,7 +558,7 @@ public sealed class TrayService : IDisposable
         }
 
         _peer.UpdateState(snapshot);
-        _peer.RebuildMenu(BuildMenuState());
+        RebuildMenuIfChanged();
     });
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -547,15 +570,7 @@ public sealed class TrayService : IDisposable
             return;
         }
 
-        PostOnUiThread(() =>
-        {
-            if (_disposed || _peer is null)
-            {
-                return;
-            }
-
-            _peer.RebuildMenu(BuildMenuState());
-        });
+        PostOnUiThread(RebuildMenuIfChanged);
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e) => PostOnUiThread(() =>
@@ -566,7 +581,7 @@ public sealed class TrayService : IDisposable
         }
 
         _peer.UpdateState(_shell.TrayStatus);
-        _peer.RebuildMenu(BuildMenuState());
+        RebuildMenuIfChanged();
     });
 
     private static void PostOnUiThread(Action action)

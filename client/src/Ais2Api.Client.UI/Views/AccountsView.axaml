@@ -83,7 +83,7 @@
       <Setter Property="CornerRadius" Value="16" />
     </Style>
     <Style Selector="Border.avatar.small > TextBlock">
-      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
     </Style>
     <Style Selector="Border.avatar.large">
       <Setter Property="Width" Value="64" />
@@ -119,13 +119,13 @@
     </Style>
 
     <Style Selector="TextBox.mono">
-      <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+      <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
     </Style>
 
     <!-- Footnotes under a group. -->
     <Style Selector="TextBlock.footnote">
       <Setter Property="Margin" Value="1,6,0,0" />
-      <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+      <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
       <Setter Property="LineHeight" Value="16" />
       <Setter Property="Foreground" Value="{DynamicResource Ais.TextTertiaryBrush}" />
       <Setter Property="TextWrapping" Value="Wrap" />
@@ -540,7 +540,7 @@
                     <c:SettingsCard Header="ID">
                       <StackPanel Orientation="Horizontal" Spacing="4">
                         <SelectableTextBlock VerticalAlignment="Center"
-                                             FontFamily="{DynamicResource Ais.FontMono}"
+                                             FontFamily="{StaticResource Ais.FontMono}"
                                              Foreground="{DynamicResource Ais.TextSecondaryBrush}"
                                              Text="{Binding Id}" />
                         <Button Classes="subtle icon"

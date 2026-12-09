@@ -844,6 +844,216 @@ public sealed class ShellTests
         await shell.DisposeAsync();
     }
 
+    [Fact]
+    public async Task VisibilityChanged_PausesHealthTimerAndSuspendsLogsTail_ThenResumesFromCursor()
+    {
+        var time = new ManualTimeProvider();
+        var visibility = new MutableVisibilitySource { IsVisibleInForeground = true };
+        int statusCalls = 0;
+        var tailCursors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var chunkSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("wss");
+        await using var server = new MockAcpServer(serverT, (method, param, streamId, transport) =>
+        {
+            if (method == AcpMethods.DomainStatus)
+            {
+                Interlocked.Increment(ref statusCalls);
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new StatusDto { Running = true, Active = false, Queued = 0 },
+                    AcpJsonContext.Default.StatusDto));
+            }
+
+            if (method == AcpMethods.LogsSources)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new LogSourcesResponse { Sources = [] },
+                    AcpJsonContext.Default.LogSourcesResponse));
+            }
+
+            if (method == AcpMethods.LogsTail)
+            {
+                string cursor = param?.TryGetProperty("cursor", out JsonElement c) == true && c.ValueKind == JsonValueKind.String
+                    ? c.GetString() ?? string.Empty
+                    : string.Empty;
+                tailCursors.Enqueue(cursor);
+
+                if (string.IsNullOrEmpty(cursor))
+                {
+                    byte[] page = JsonSerializer.SerializeToUtf8Bytes(new LogPageDto
+                    {
+                        Entries =
+                        [
+                            new JournalEntryDto
+                            {
+                                Cursor = "42",
+                                Record = JsonSerializer.Deserialize(
+                                    """{"timestamp":1764583200,"level":"info","event":"boot"}""",
+                                    AcpJsonContext.Default.DictionaryStringJsonElement)!,
+                            },
+                        ],
+                        NextCursor = "42",
+                    }, AcpJsonContext.Default.LogPageDto);
+                    _ = Task.Run(async () =>
+                    {
+                        await transport.WriteFrameAsync(new AcpFrame(AcpFrameType.StreamChunk, streamId, page));
+                        chunkSent.TrySetResult();
+                    });
+                }
+
+                // Hold stream open until client sends CancelStream.
+                return Task.FromResult<AcpRpcResponseEnvelope?>(null);
+            }
+
+            if (method == AcpMethods.EventsSubscribe)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new EventsSubscriptionResponse { Subscribed = [] },
+                    AcpJsonContext.Default.EventsSubscriptionResponse));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                new AcpEmptyParams(),
+                AcpJsonContext.Default.AcpEmptyParams));
+        }, transportKind: "wss");
+        await server.StartAsync();
+
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+            (_, _) => clientT,
+            time: time,
+            visibility: visibility);
+        await using var shell = new MainShellViewModel(ctx);
+        shell.Logs.BatchFlushInterval = TimeSpan.Zero;
+
+        GatewayProfile remote = RemoteProfile("r1", "Remote 1");
+        ctx.Workspace.AddProfile(remote);
+        await ctx.Workspace.ConnectAsync(remote.Id);
+        ctx.Workspace.SetActiveGateway(remote.Id);
+
+        await shell.NavigateToAsync(NavigationModule.Logs);
+        await chunkSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await TestWait.UntilAsync(() => shell.Logs.VisibleLines.Count == 1 && shell.Logs.IsStreaming, "initial log tail chunk ingested");
+
+        int statusBeforeBackground = Volatile.Read(ref statusCalls);
+
+        // Move to background: health timer pauses and Logs tail suspends while keeping cursor "42".
+        visibility.IsVisibleInForeground = false;
+        await TestWait.UntilAsync(() => !shell.Logs.IsStreaming, "logs tail suspended on background");
+
+        time.Advance(TimeSpan.FromMinutes(2));
+        await Task.Delay(50);
+        Assert.Equal(statusBeforeBackground, Volatile.Read(ref statusCalls));
+
+        // Return to foreground: immediate health refresh + logs tail resumes with cursor "42".
+        visibility.IsVisibleInForeground = true;
+        await TestWait.UntilAsync(() => Volatile.Read(ref statusCalls) > statusBeforeBackground, "health refresh triggered on foreground");
+        await TestWait.UntilAsync(() => tailCursors.Count >= 2 && shell.Logs.IsStreaming, "logs tail resumed on foreground");
+
+        string[] seenCursors = [.. tailCursors];
+        Assert.Equal(string.Empty, seenCursors[0]);
+        Assert.Equal("42", seenCursors[1]);
+
+        // Manual pause before backgrounding must NOT auto-resume when returning to foreground.
+        await shell.Logs.StopTailAsync();
+        Assert.False(shell.Logs.IsStreaming);
+        visibility.IsVisibleInForeground = false;
+        visibility.IsVisibleInForeground = true;
+        await Task.Delay(50);
+        Assert.False(shell.Logs.IsStreaming);
+        Assert.Equal(2, tailCursors.Count);
+    }
+
+    [Fact]
+    public async Task Startup_ConnectsMultipleRemoteGatewaysInParallel_AndSelectsFirstInProfileOrder()
+    {
+        var firstGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondConnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        (DuplexPipeAcpTransport client1, DuplexPipeAcpTransport serverT1) = DuplexPipeAcpTransport.CreatePair("wss");
+        (DuplexPipeAcpTransport client2, DuplexPipeAcpTransport serverT2) = DuplexPipeAcpTransport.CreatePair("wss");
+        await using var server1 = new MockAcpServer(serverT1, static (method, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(method == AcpMethods.EventsSubscribe
+                ? MockAcpServer.Ok(new EventsSubscriptionResponse { Subscribed = [] }, AcpJsonContext.Default.EventsSubscriptionResponse)
+                : MockAcpServer.Ok(new StatusDto { Running = true }, AcpJsonContext.Default.StatusDto)), transportKind: "wss");
+        await using var server2 = new MockAcpServer(serverT2, static (method, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(method == AcpMethods.EventsSubscribe
+                ? MockAcpServer.Ok(new EventsSubscriptionResponse { Subscribed = [] }, AcpJsonContext.Default.EventsSubscriptionResponse)
+                : MockAcpServer.Ok(new StatusDto { Running = true }, AcpJsonContext.Default.StatusDto)), transportKind: "wss");
+        await server1.StartAsync();
+        await server2.StartAsync();
+
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+            (profile, _) =>
+            {
+                if (profile.Id == "remote-slow")
+                {
+                    return new DelayedConnectTransport(client1, async ct =>
+                    {
+                        await firstGate.Task.WaitAsync(ct);
+                    });
+                }
+
+                return new DelayedConnectTransport(client2, _ =>
+                {
+                    secondConnected.TrySetResult();
+                    return Task.CompletedTask;
+                });
+            },
+            isMacOs: true);
+
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "remote-slow",
+            Name = "Slow First",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://slow.example.com/api/acp/v1",
+            AutoConnect = true,
+        });
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "remote-fast",
+            Name = "Fast Second",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://fast.example.com/api/acp/v1",
+            AutoConnect = true,
+        });
+
+        await using var shell = new MainShellViewModel(ctx);
+        Task startupTask = shell.RunStartupAsync();
+
+        // Fast second gateway must start connecting while slow first gateway is still blocked,
+        // proving parallel Task.WhenAll startup rather than sequential awaiting.
+        await secondConnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        firstGate.TrySetResult();
+        await startupTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Deterministic profile order selects the first profile even though the second connected earlier.
+        Assert.Equal("remote-slow", ctx.Workspace.ActiveGatewayId);
+    }
+
+    private sealed class DelayedConnectTransport(IAcpTransport inner, Func<CancellationToken, Task> onBeforeConnect) : IAcpTransport
+    {
+        public string TransportKind => inner.TransportKind;
+        public bool IsConnected => inner.IsConnected;
+
+        public async ValueTask ConnectAsync(CancellationToken cancellationToken = default)
+        {
+            await onBeforeConnect(cancellationToken).ConfigureAwait(false);
+            await inner.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public ValueTask WriteFrameAsync(AcpFrame frame, CancellationToken cancellationToken = default) =>
+            inner.WriteFrameAsync(frame, cancellationToken);
+
+        public ValueTask<AcpFrame?> ReadFrameAsync(CancellationToken cancellationToken = default) =>
+            inner.ReadFrameAsync(cancellationToken);
+
+        public ValueTask CloseAsync(CancellationToken cancellationToken = default) =>
+            inner.CloseAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
     private sealed class QueuedUiDispatcher : IUiDispatcher
     {
         private readonly Queue<Action> _queue = new();

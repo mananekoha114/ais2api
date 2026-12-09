@@ -8,10 +8,10 @@
   <Style Selector="Border.badge">
     <Setter Property="MinHeight" Value="22" />
     <Setter Property="Padding" Value="8,0" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusPill}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusPill}" />
     <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
     <Setter Property="TextElement.Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
-    <Setter Property="TextElement.FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="TextElement.FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
     <Setter Property="HorizontalAlignment" Value="Left" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>

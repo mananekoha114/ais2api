@@ -4,4 +4,8 @@
     <RootNamespace>Ais2Api.Acp</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ais2Api.Acp.Tests" />
+  </ItemGroup>
 </Project>

@@ -111,16 +111,12 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase, IRefreshable
             return;
         }
 
-        ModelCatalogDto catalog = await session.GetModelCatalogAsync().ConfigureAwait(false);
-        ConfigViewDto? cfg = null;
-        try
-        {
-            cfg = await session.GetConfigAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            // Config aliases are supplemental; keep model catalog even if config fetch fails.
-        }
+        Task<ModelCatalogDto> catalogTask = session.GetModelCatalogAsync();
+        Task<ConfigViewDto?> cfgTask = TryGetConfigAsync(session);
+
+        await Task.WhenAll(catalogTask, cfgTask).ConfigureAwait(false);
+        ModelCatalogDto catalog = await catalogTask.ConfigureAwait(false);
+        ConfigViewDto? cfg = await cfgTask.ConfigureAwait(false);
 
         Context.Dispatcher.Post(() =>
         {
@@ -138,6 +134,19 @@ public sealed partial class ModelsViewModel : ModuleViewModelBase, IRefreshable
             OnPropertyChanged(nameof(AliasesDescription));
         });
     });
+
+    private static async Task<ConfigViewDto?> TryGetConfigAsync(AcpSessionClient session)
+    {
+        try
+        {
+            return await session.GetConfigAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Config aliases are supplemental; keep model catalog even if config fetch fails.
+            return null;
+        }
+    }
 
     private void ApplyCatalog(ModelCatalogDto catalog)
     {

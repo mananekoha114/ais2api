@@ -228,10 +228,15 @@ public static class Program
         }
     }
 
-    public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<Ais2ApiApp>()
-            .UsePlatformDetect()
-            .LogToTrace();
+    public static AppBuilder BuildAvaloniaApp()
+    {
+        AppBuilder builder = AppBuilder.Configure<Ais2ApiApp>()
+            .UsePlatformDetect();
+#if DEBUG
+        builder = builder.LogToTrace();
+#endif
+        return builder;
+    }
 
     private static AppBuilder BuildAvaloniaApp(
         DesktopPlatformPaths paths,
@@ -243,7 +248,7 @@ public static class Program
         Action<TrayService> onTrayCreated,
         Action<MainShellViewModel> onShellCreated)
     {
-        return AppBuilder.Configure(() =>
+        AppBuilder builder = AppBuilder.Configure(() =>
             {
                 var app = new Ais2ApiApp
                 {
@@ -273,8 +278,11 @@ public static class Program
                 };
                 return app;
             })
-            .UsePlatformDetect()
-            .LogToTrace();
+            .UsePlatformDetect();
+#if DEBUG
+        builder = builder.LogToTrace();
+#endif
+        return builder;
     }
 
     private static MainShellViewModel CreateDesktopShell(

@@ -9,7 +9,7 @@
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusOverlay}" />
     <Setter Property="BackgroundSizing" Value="InnerBorderEdge" />
     <Setter Property="Padding" Value="16" />
   </Style>
@@ -25,7 +25,7 @@
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusOverlay}" />
     <Setter Property="BackgroundSizing" Value="InnerBorderEdge" />
     <Setter Property="Padding" Value="16,12" />
     <Setter Property="MinHeight" Value="56" />
@@ -47,11 +47,11 @@
     <Setter Property="Background" Value="{DynamicResource Ais.ControlAltSecondaryBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusOverlay}" />
     <Setter Property="Padding" Value="14,12" />
   </Style>
   <Style Selector="Border.code-block :is(TextBlock)">
-    <Setter Property="FontFamily" Value="{DynamicResource Ais.FontMono}" />
+    <Setter Property="FontFamily" Value="{StaticResource Ais.FontMono}" />
     <Setter Property="FontSize" Value="12.5" />
     <Setter Property="LineHeight" Value="19.5" />
     <Setter Property="TextWrapping" Value="Wrap" />
@@ -60,7 +60,7 @@
   <!-- Loading placeholder; pulses instead of the WebUI gradient shimmer. -->
   <Style Selector="Border.skeleton">
     <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusControl}" />
     <Setter Property="MinHeight" Value="12" />
     <Style.Animations>
       <Animation Duration="0:0:1.5" IterationCount="Infinite">
@@ -83,7 +83,7 @@
     straight under the title bar, so the top padding is small.
   -->
   <Style Selector=":is(Panel).page">
-    <Setter Property="MaxWidth" Value="{DynamicResource Ais.ContentMaxWidth}" />
+    <Setter Property="MaxWidth" Value="{StaticResource Ais.ContentMaxWidth}" />
     <Setter Property="Margin" Value="40,12,40,40" />
   </Style>
   <Style Selector="c|PageHost.compact :is(Panel).page">

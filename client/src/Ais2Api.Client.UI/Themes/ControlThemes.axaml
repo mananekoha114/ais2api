@@ -12,10 +12,10 @@
   <ControlTheme x:Key="{x:Type c:StatusBadge}" TargetType="c:StatusBadge">
     <Setter Property="Height" Value="22" />
     <Setter Property="Padding" Value="8,0" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusPill}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusPill}" />
     <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
     <Setter Property="HorizontalAlignment" Value="Left" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="Template">
@@ -79,8 +79,8 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
     <Setter Property="Padding" Value="9,3" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusPill}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusPill}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="Template">
@@ -126,10 +126,10 @@
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusOverlay}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusOverlay}" />
     <Setter Property="Padding" Value="16,14,16,16" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <Border Background="{TemplateBinding Background}"
@@ -157,7 +157,7 @@
             </Grid>
             <TextBlock Name="PART_Value"
                        Text="{TemplateBinding Value}"
-                       FontFamily="{DynamicResource Ais.FontDisplay}"
+                       FontFamily="{StaticResource Ais.FontDisplay}"
                        FontWeight="SemiBold"
                        FontSize="28"
                        LineHeight="36"
@@ -174,7 +174,7 @@
                          Grid.Column="1"
                          Text="{TemplateBinding Caption}"
                          Foreground="{DynamicResource Ais.TextSecondaryBrush}"
-                         FontSize="{DynamicResource Ais.FontSizeCaption}"
+                         FontSize="{StaticResource Ais.FontSizeCaption}"
                          LineHeight="16"
                          VerticalAlignment="Center"
                          TextTrimming="CharacterEllipsis" />
@@ -209,7 +209,7 @@
   <ControlTheme x:Key="{x:Type c:SuccessMeter}" TargetType="c:SuccessMeter">
     <Setter Property="MinWidth" Value="120" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="Template">
       <ControlTemplate>
@@ -304,11 +304,11 @@
     <Setter Property="Background" Value="{DynamicResource Ais.AttentionBackgroundBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusControl}" />
     <Setter Property="Padding" Value="16,8,8,8" />
     <Setter Property="MinHeight" Value="48" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <Border Background="{TemplateBinding Background}"
@@ -410,7 +410,7 @@
                           Content="{TemplateBinding Content}"
                           ContentTemplate="{TemplateBinding ContentTemplate}"
                           Foreground="{TemplateBinding Foreground}"
-                          CornerRadius="{DynamicResource Ais.RadiusControl}" />
+                          CornerRadius="{StaticResource Ais.RadiusControl}" />
       </ControlTemplate>
     </Setter>
     <Style Selector="^:pointerover">
@@ -432,7 +432,7 @@
   <ControlTheme x:Key="{x:Type c:PageHeader}" TargetType="c:PageHeader">
     <Setter Property="Margin" Value="0,0,0,24" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
@@ -445,9 +445,9 @@
                       IsVisible="{TemplateBinding ParentTitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                 <TextBlock Name="PART_ParentText"
                            Text="{TemplateBinding ParentTitle}"
-                           FontFamily="{DynamicResource Ais.FontDisplay}"
+                           FontFamily="{StaticResource Ais.FontDisplay}"
                            FontWeight="SemiBold"
-                           FontSize="{DynamicResource Ais.FontSizeTitle}"
+                           FontSize="{StaticResource Ais.FontSizeTitle}"
                            LineHeight="36" />
               </Button>
               <c:FluentIcon Name="PART_Separator"
@@ -462,9 +462,9 @@
                          Grid.Column="2"
                          VerticalAlignment="Center"
                          Text="{TemplateBinding Title}"
-                         FontFamily="{DynamicResource Ais.FontDisplay}"
+                         FontFamily="{StaticResource Ais.FontDisplay}"
                          FontWeight="SemiBold"
-                         FontSize="{DynamicResource Ais.FontSizeTitle}"
+                         FontSize="{StaticResource Ais.FontSizeTitle}"
                          LineHeight="36"
                          TextTrimming="CharacterEllipsis" />
             </Grid>
@@ -517,14 +517,14 @@
     <Setter Property="Background" Value="{DynamicResource Ais.CardDefaultBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Ais.CardStrokeBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusControl}" />
     <Setter Property="Padding" Value="16" />
     <Setter Property="MinHeight" Value="68" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Right" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="FontWeight" Value="Normal" />
     <Setter Property="Template">
       <ControlTemplate>
@@ -562,7 +562,7 @@
               <TextBlock Name="PART_Description"
                          Text="{TemplateBinding Description}"
                          Foreground="{DynamicResource Ais.TextSecondaryBrush}"
-                         FontSize="{DynamicResource Ais.FontSizeCaption}"
+                         FontSize="{StaticResource Ais.FontSizeCaption}"
                          LineHeight="16"
                          TextWrapping="Wrap"
                          IsVisible="{TemplateBinding Description, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -609,7 +609,7 @@
                        Margin="0,8,0,0"
                        Text="{TemplateBinding ErrorText}"
                        Foreground="{DynamicResource Ais.CriticalBrush}"
-                       FontSize="{DynamicResource Ais.FontSizeCaption}"
+                       FontSize="{StaticResource Ais.FontSizeCaption}"
                        LineHeight="16"
                        TextWrapping="Wrap"
                        IsVisible="{TemplateBinding ErrorText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -705,7 +705,7 @@
   <ControlTheme x:Key="{x:Type c:SettingsExpander}" TargetType="c:SettingsExpander">
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <StackPanel>
@@ -749,7 +749,7 @@
   <ControlTheme x:Key="{x:Type c:EmptyState}" TargetType="c:EmptyState">
     <Setter Property="Padding" Value="16,48" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <StackPanel Margin="{TemplateBinding Padding}" Spacing="8" HorizontalAlignment="Center">
@@ -826,8 +826,8 @@
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextPrimaryBrush}" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeBody}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusControl}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeBody}" />
     <Setter Property="Template">
       <ControlTemplate>
         <Panel>
@@ -907,8 +907,8 @@
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Foreground" Value="{DynamicResource Ais.TextSecondaryBrush}" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Ais.RadiusControl}" />
-    <Setter Property="FontSize" Value="{DynamicResource Ais.FontSizeCaption}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusControl}" />
+    <Setter Property="FontSize" Value="{StaticResource Ais.FontSizeCaption}" />
     <Setter Property="Template">
       <ControlTemplate>
         <Border Name="PART_Background"

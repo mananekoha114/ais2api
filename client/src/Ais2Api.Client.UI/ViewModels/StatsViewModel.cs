@@ -398,25 +398,29 @@ public sealed partial class StatsViewModel : ModuleViewModelBase, IRefreshable
         }
 
         UsageBounds bounds = CurrentBounds();
-        UsageSummaryDto summary = await session.GetUsageSummaryAsync(
-                new UsageSummaryQuery { FromMs = bounds.FromMs, ToMs = bounds.ToMs })
-            .ConfigureAwait(false);
+        Task<UsageSummaryDto> summaryTask = session.GetUsageSummaryAsync(
+            new UsageSummaryQuery { FromMs = bounds.FromMs, ToMs = bounds.ToMs });
+        Task<RequestPageDto> pageTask = session.GetUsageRequestsAsync(
+            new UsageRequestsQuery { FromMs = bounds.FromMs, ToMs = bounds.ToMs, Limit = 50 });
+        Task<QuotaStatusDto?> quotasTask = TryGetQuotasStatusAsync(session);
 
-        RequestPageDto page = await session.GetUsageRequestsAsync(
-                new UsageRequestsQuery { FromMs = bounds.FromMs, ToMs = bounds.ToMs, Limit = 50 })
-            .ConfigureAwait(false);
-
-        QuotaStatusDto? quotas = null;
+        UsageSummaryDto summary;
         try
         {
-            quotas = await session.GetQuotasStatusAsync().ConfigureAwait(false);
+            summary = await summaryTask.ConfigureAwait(false);
         }
         catch
         {
-            // Keep usage view functional if quota status call is unavailable.
+            _ = pageTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            throw;
         }
 
-        UsageTrendState trend = await LoadTrendAsync(session, bounds, summary.DetailSince).ConfigureAwait(false);
+        Task<UsageTrendState> trendTask = LoadTrendAsync(session, bounds, summary.DetailSince);
+        await Task.WhenAll(pageTask, quotasTask, trendTask).ConfigureAwait(false);
+
+        RequestPageDto page = await pageTask.ConfigureAwait(false);
+        QuotaStatusDto? quotas = await quotasTask.ConfigureAwait(false);
+        UsageTrendState trend = await trendTask.ConfigureAwait(false);
 
         Context.Dispatcher.Post(() =>
         {
@@ -443,6 +447,19 @@ public sealed partial class StatsViewModel : ModuleViewModelBase, IRefreshable
             AppendRequestPage(page);
         });
     });
+
+    private static async Task<QuotaStatusDto?> TryGetQuotasStatusAsync(AcpSessionClient session)
+    {
+        try
+        {
+            return await session.GetQuotasStatusAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Keep usage view functional if quota status call is unavailable.
+            return null;
+        }
+    }
 
     /// <summary>
     /// Asks for the time series of the range ("all" covers retained detail, at most 366 days) with

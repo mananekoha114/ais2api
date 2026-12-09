@@ -368,6 +368,7 @@ public sealed class LogsTests
         Assert.Equal(Tr.LogLineCount(5, 5), logs.LineCountSummary);
 
         logs.KeywordFilter = "nothing matches this";
+        logs.FlushKeywordFilter();
         Assert.False(logs.HasVisibleLines);
         Assert.Equal(Tr.NoMatchingLines, logs.EmptyText);
         Assert.Equal(Tr.LogLineCount(0, 5), logs.LineCountSummary);
@@ -467,6 +468,132 @@ public sealed class LogsTests
         await Task.WhenAll(ops).WaitAsync(TimeSpan.FromSeconds(10));
         await logs.StopTailAsync();
         Assert.False(logs.IsStreaming);
+    }
+
+    [Fact]
+    public async Task RingOverflow_MaintainsExactIncrementalCountsAndEvictsFilteredVisibleLines()
+    {
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        await using var logs = new LogsViewModel(ctx) { HideRoutineHttp = false };
+
+        static byte[] BuildChunk(int startCursor, int count)
+        {
+            var entries = new List<JournalEntryDto>(count);
+            for (int i = 0; i < count; i++)
+            {
+                int c = startCursor + i;
+                string lvl = (c % 10) switch
+                {
+                    0 => "error",
+                    1 or 2 => "warn",
+                    _ => "info",
+                };
+                string recJson = $$"""{"timestamp":1764583200,"level":"{{lvl}}","event":"sample","request_id":"req-{{c}}"}""";
+                entries.Add(new JournalEntryDto
+                {
+                    Cursor = c.ToString(CultureInfo.InvariantCulture),
+                    Record = JsonSerializer.Deserialize(recJson, AcpJsonContext.Default.DictionaryStringJsonElement)!,
+                });
+            }
+
+            return JsonSerializer.SerializeToUtf8Bytes(new LogPageDto
+            {
+                Entries = entries,
+                NextCursor = (startCursor + count - 1).ToString(CultureInfo.InvariantCulture),
+            }, AcpJsonContext.Default.LogPageDto);
+        }
+
+        // Fill ring buffer to exact capacity (20,000 lines: 2,000 errors, 4,000 warns).
+        for (int i = 0; i < 200; i++)
+        {
+            logs.IngestStreamChunk(BuildChunk((i * 100) + 1, 100));
+        }
+
+        Assert.Equal(LogsViewModel.MaxRingLines, logs.BufferedLineCount);
+        Assert.Equal(4_000, logs.WarnCount);
+        Assert.Equal(2_000, logs.ErrorCount);
+
+        // Activate ErrorOnly filter (2,000 visible < 20,000 cap).
+        logs.SelectedLevelFilter = LogLevelFilter.ErrorOnly;
+        Assert.Equal(2_000, logs.VisibleLines.Count);
+        Assert.Equal("10", logs.VisibleLines[0].Cursor);
+
+        // Overflow ring with 100 pure info lines (evicting cursors 1..100, which include 10 errors and 20 warns).
+        var infoEntries = Enumerable.Range(20_001, 100).Select(c => new JournalEntryDto
+        {
+            Cursor = c.ToString(CultureInfo.InvariantCulture),
+            Record = JsonSerializer.Deserialize(
+                """{"timestamp":1764583200,"level":"info","event":"sample"}""",
+                AcpJsonContext.Default.DictionaryStringJsonElement)!,
+        }).ToList();
+        logs.IngestStreamChunk(JsonSerializer.SerializeToUtf8Bytes(
+            new LogPageDto { Entries = infoEntries, NextCursor = "20100" },
+            AcpJsonContext.Default.LogPageDto));
+
+        Assert.Equal(LogsViewModel.MaxRingLines, logs.BufferedLineCount);
+        Assert.Equal(3_980, logs.WarnCount);
+        Assert.Equal(1_990, logs.ErrorCount);
+        // Active-filter eviction must remove the 10 evicted error rows from VisibleLines with zero drift.
+        Assert.Equal(1_990, logs.VisibleLines.Count);
+        Assert.Equal("110", logs.VisibleLines[0].Cursor);
+    }
+
+    [Fact]
+    public async Task KeywordFilter_DebouncesRapidTyping150msAndFlushesImmediatelyOnClear()
+    {
+        var time = new ManualTimeProvider();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException(), time: time);
+        await using var logs = new LogsViewModel(ctx) { HideRoutineHttp = false };
+
+        logs.IngestStreamChunk(Encoding.UTF8.GetBytes("alpha first\nbeta second\nalpha beta third\n"));
+        Assert.Equal(3, logs.VisibleLines.Count);
+
+        int rebuildEvents = 0;
+        logs.VisibleLines.CollectionChanged += (_, _) => rebuildEvents++;
+
+        // Rapid typing within 150ms coalesces without rebuilding yet.
+        logs.KeywordFilter = "a";
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        logs.KeywordFilter = "al";
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        logs.KeywordFilter = "alpha";
+        Assert.Equal(0, rebuildEvents);
+        Assert.Equal(3, logs.VisibleLines.Count);
+
+        // Once 150ms elapses after the last keystroke, a single Reset notification updates VisibleLines.
+        time.Advance(TimeSpan.FromMilliseconds(150));
+        Assert.Equal(1, rebuildEvents);
+        Assert.Equal(2, logs.VisibleLines.Count);
+
+        // Clearing search flushes immediately without waiting 150ms.
+        logs.KeywordFilter = string.Empty;
+        Assert.Equal(2, rebuildEvents);
+        Assert.Equal(3, logs.VisibleLines.Count);
+    }
+
+    [Fact]
+    public async Task EnqueueStreamChunk_CoalescesBurstIntoSingleBatchAfter50ms()
+    {
+        var time = new ManualTimeProvider();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException(), time: time);
+        await using var logs = new LogsViewModel(ctx) { HideRoutineHttp = false };
+
+        int ccEvents = 0;
+        logs.VisibleLines.CollectionChanged += (_, _) => ccEvents++;
+
+        for (int i = 1; i <= 5; i++)
+        {
+            logs.EnqueueStreamChunk(JournalPage((i, $$"""{"timestamp":1764583200,"level":"info","event":"burst_{{i}}"}""")), 0);
+        }
+
+        // Before the 50ms coalescing window expires, nothing has been pushed to VisibleLines.
+        Assert.Equal(0, ccEvents);
+        Assert.Empty(logs.VisibleLines);
+
+        // Advancing 50ms flushes all 5 chunks in a single batched Add notification.
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        Assert.Equal(1, ccEvents);
+        Assert.Equal(5, logs.VisibleLines.Count);
     }
 
     /// <summary>

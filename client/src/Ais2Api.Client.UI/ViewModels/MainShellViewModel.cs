@@ -208,11 +208,15 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             avaloniaDialogs.AttachModalHost(this);
         }
 
+        TimeSpan initialPoll = _context.Visibility.IsVisibleInForeground
+            ? HealthPollInterval
+            : Timeout.InfiniteTimeSpan;
         _healthTimer = _context.Time.CreateTimer(
             static state => _ = ((MainShellViewModel)state!).RefreshHealthAsync(),
             this,
-            HealthPollInterval,
-            HealthPollInterval);
+            initialPoll,
+            initialPoll);
+        _context.Visibility.VisibilityChanged += OnVisibilityChanged;
 
         NotificationCenter = new ClientNotificationCenter(_context);
         CommandPalette = new CommandPaletteViewModel(this);
@@ -1686,33 +1690,45 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             }
         }
 
-        foreach (GatewayWorkspaceEntry entry in _context.Workspace.GetGateways())
+        List<GatewayWorkspaceEntry> remoteAutoConnect = _context.Workspace.GetGateways()
+            .Where(entry =>
+                !string.Equals(entry.Profile.Id, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal) &&
+                entry.Profile.AutoConnect &&
+                (entry.Profile.Kind != GatewayProfileKind.LocalIpc || _context.Workspace.SupportsLocalGateways))
+            .ToList();
+
+        if (remoteAutoConnect.Count > 0)
         {
-            if (string.Equals(entry.Profile.Id, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal) ||
-                !entry.Profile.AutoConnect)
+            Task<string?>[] connectTasks = remoteAutoConnect.Select(async entry =>
             {
-                continue;
-            }
+                try
+                {
+                    await _context.Workspace.ConnectAsync(entry.Profile.Id, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
+                    return entry.Profile.Id;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // MultiGatewayWorkspace.ConnectAsync already records LastError on the entry.
+                    return null;
+                }
+            }).ToArray();
 
-            if (entry.Profile.Kind == GatewayProfileKind.LocalIpc && !_context.Workspace.SupportsLocalGateways)
-            {
-                continue;
-            }
-
+            string?[] connectedIds;
             try
             {
-                await _context.Workspace.ConnectAsync(entry.Profile.Id, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-                firstConnectedId ??= entry.Profile.Id;
+                connectedIds = await Task.WhenAll(connectTasks).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
             }
-            catch
-            {
-                // MultiGatewayWorkspace.ConnectAsync already records LastError on the entry.
-            }
+
+            firstConnectedId ??= connectedIds.FirstOrDefault(static id => id is not null);
         }
 
         string? targetActiveId = savedActiveId is not null && _context.Workspace.GetGateway(savedActiveId) is not null
@@ -1949,6 +1965,32 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         return false;
     }
 
+    private void OnVisibilityChanged(bool isVisible)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        if (!isVisible)
+        {
+            _healthTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (ReferenceEquals(CurrentPage, Logs))
+            {
+                _ = Logs.SuspendTailForBackgroundAsync();
+            }
+
+            return;
+        }
+
+        _healthTimer.Change(HealthPollInterval, HealthPollInterval);
+        _ = RefreshHealthAsync();
+        if (ReferenceEquals(CurrentPage, Logs))
+        {
+            _ = Logs.ResumeTailFromBackgroundAsync();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -1956,6 +1998,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             return;
         }
 
+        _context.Visibility.VisibilityChanged -= OnVisibilityChanged;
         _healthTimer.Dispose();
         _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.None, string.Empty));
         if (_context.Dialogs is AvaloniaDialogService avaloniaDialogs)

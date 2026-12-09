@@ -233,7 +233,7 @@
                     <TextBlock TextWrapping="Wrap">
                       <Run Text="{Binding Component}" />
                       <Run Text="  " />
-                      <Run Foreground="{DynamicResource Ais.TextSecondaryBrush}" FontSize="{DynamicResource Ais.FontSizeCaption}" Text="{Binding VersionTag}" />
+                      <Run Foreground="{DynamicResource Ais.TextSecondaryBrush}" FontSize="{StaticResource Ais.FontSizeCaption}" Text="{Binding VersionTag}" />
                     </TextBlock>
                     <SelectableTextBlock Classes="mono" FontSize="12" TextWrapping="Wrap" Text="{Binding RepositoryUrl}" />
                     <TextBlock Classes="caption secondary" TextWrapping="Wrap" Text="{Binding Instructions}" />

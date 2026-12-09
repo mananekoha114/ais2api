@@ -25,22 +25,26 @@ public sealed class AcpStreamCall : IAsyncDisposable
     private readonly AcpSessionClient _client;
     private readonly ChannelReader<ReadOnlyMemory<byte>> _chunks;
     private readonly Task<AcpRpcResponseEnvelope> _completion;
+    private readonly Func<long>? _droppedChunksReader;
     private int _cancelSent;
 
     internal AcpStreamCall(
         AcpSessionClient client,
         uint streamId,
         ChannelReader<ReadOnlyMemory<byte>> chunks,
-        Task<AcpRpcResponseEnvelope> completion)
+        Task<AcpRpcResponseEnvelope> completion,
+        Func<long>? droppedChunksReader = null)
     {
         _client = client;
         StreamId = streamId;
         _chunks = chunks;
         _completion = completion;
+        _droppedChunksReader = droppedChunksReader;
     }
 
     public uint StreamId { get; }
     public Task<AcpRpcResponseEnvelope> Completion => _completion;
+    public long DroppedChunks => _droppedChunksReader?.Invoke() ?? 0;
 
     public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadChunksAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -83,25 +87,49 @@ public sealed class AcpStreamCall : IAsyncDisposable
 /// </summary>
 public sealed class AcpSessionClient : IAsyncDisposable
 {
+    public const int DefaultLogsStreamChannelCapacity = 512;
+
     private static readonly ReadOnlyMemory<byte> EmptyJsonObjectBytes = "{}"u8.ToArray();
 
     private sealed class PendingCall
     {
+        private long _droppedChunks;
+
         public string Method { get; }
         public TaskCompletionSource<AcpRpcResponseEnvelope> ResponseTcs { get; }
         public Channel<ReadOnlyMemory<byte>>? StreamChannel { get; }
+        public long DroppedChunks => Volatile.Read(ref _droppedChunks);
 
-        public PendingCall(string method, bool isStream)
+        public PendingCall(string method, bool isStream, int logsStreamCapacity = DefaultLogsStreamChannelCapacity, Action? onStreamChunkDropped = null)
         {
             Method = method;
             ResponseTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (isStream)
             {
-                StreamChannel = Channel.CreateUnbounded<ReadOnlyMemory<byte>>(new UnboundedChannelOptions
+                if (string.Equals(method, AcpMethods.LogsTail, StringComparison.Ordinal))
                 {
-                    SingleReader = true,
-                    SingleWriter = true,
-                });
+                    int capacity = Math.Max(1, logsStreamCapacity);
+                    StreamChannel = Channel.CreateBounded<ReadOnlyMemory<byte>>(
+                        new BoundedChannelOptions(capacity)
+                        {
+                            SingleReader = true,
+                            SingleWriter = true,
+                            FullMode = BoundedChannelFullMode.DropOldest,
+                        },
+                        _ =>
+                        {
+                            Interlocked.Increment(ref _droppedChunks);
+                            onStreamChunkDropped?.Invoke();
+                        });
+                }
+                else
+                {
+                    StreamChannel = Channel.CreateUnbounded<ReadOnlyMemory<byte>>(new UnboundedChannelOptions
+                    {
+                        SingleReader = true,
+                        SingleWriter = true,
+                    });
+                }
             }
         }
     }
@@ -110,6 +138,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private readonly ConcurrentDictionary<uint, PendingCall> _pendingCalls = new();
     private readonly Lock _subscriptionLock = new();
     private readonly HashSet<string> _subscribedTopics = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _activeTransportSubscribedTopics = new(StringComparer.Ordinal);
     private readonly List<(string Topic, Action<AcpEventPushEnvelope> Handler)> _eventHandlers = [];
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
@@ -123,6 +152,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private long _pingSequence;
     private long _nextStreamId = -1;
     private long _lastActivityTick;
+    private long _droppedStreamChunks;
+    private int _keepAliveLoopIterations;
     private int _reconnecting;
     private int _disposed;
     private volatile AcpConnectionState _state = AcpConnectionState.Disconnected;
@@ -137,6 +168,9 @@ public sealed class AcpSessionClient : IAsyncDisposable
     public AcpHelloAckPayload? ServerInfo { get; private set; }
     public bool IsAuthenticated { get; private set; }
     public bool PasswordChangeRequired { get; private set; }
+    public long DroppedStreamChunks => Volatile.Read(ref _droppedStreamChunks);
+    internal int LogsStreamChannelCapacity { get; set; } = DefaultLogsStreamChannelCapacity;
+    internal int KeepAliveLoopIterations => Volatile.Read(ref _keepAliveLoopIterations);
 
     public event Action<AcpConnectionState>? StateChanged;
     public event Action<AcpEventPushEnvelope>? EventReceived;
@@ -302,6 +336,11 @@ public sealed class AcpSessionClient : IAsyncDisposable
                 throw new ObjectDisposedException(nameof(AcpSessionClient));
             }
 
+            lock (_subscriptionLock)
+            {
+                _activeTransportSubscribedTopics.Clear();
+            }
+
             TouchActivity();
             var sessionCts = new CancellationTokenSource();
             _sessionCts = sessionCts;
@@ -422,7 +461,11 @@ public sealed class AcpSessionClient : IAsyncDisposable
         IAcpTransport transport = EnsureConnectedTransport();
 
         uint streamId = AllocateOddStreamId();
-        var pending = new PendingCall(method, isStream: true);
+        var pending = new PendingCall(
+            method,
+            isStream: true,
+            logsStreamCapacity: LogsStreamChannelCapacity,
+            onStreamChunkDropped: () => Interlocked.Increment(ref _droppedStreamChunks));
         _pendingCalls[streamId] = pending;
 
         try
@@ -432,7 +475,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
                 .ConfigureAwait(false);
             TouchActivity();
 
-            return new AcpStreamCall(this, streamId, pending.StreamChannel!.Reader, pending.ResponseTcs.Task);
+            return new AcpStreamCall(this, streamId, pending.StreamChannel!.Reader, pending.ResponseTcs.Task, () => pending.DroppedChunks);
         }
         catch
         {
@@ -514,9 +557,29 @@ public sealed class AcpSessionClient : IAsyncDisposable
             return new EventsSubscriptionResponse { Subscribed = GetSubscribedTopicsSnapshot() };
         }
 
+        _ = EnsureConnectedTransport();
+
+        List<string> missing;
+        lock (_subscriptionLock)
+        {
+            missing = new List<string>(list.Count);
+            foreach (string topic in list)
+            {
+                if (!_activeTransportSubscribedTopics.Contains(topic))
+                {
+                    missing.Add(topic);
+                }
+            }
+
+            if (missing.Count == 0)
+            {
+                return new EventsSubscriptionResponse { Subscribed = [.. _subscribedTopics] };
+            }
+        }
+
         EventsSubscriptionResponse response = await CallAsync(
                 AcpMethods.EventsSubscribe,
-                new EventsSubscriptionRequest { Topics = list },
+                new EventsSubscriptionRequest { Topics = missing },
                 AcpJsonContext.Default.EventsSubscriptionRequest,
                 AcpJsonContext.Default.EventsSubscriptionResponse,
                 cancellationToken)
@@ -524,9 +587,10 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
         lock (_subscriptionLock)
         {
-            foreach (string topic in list)
+            foreach (string topic in missing)
             {
                 _subscribedTopics.Add(topic);
+                _activeTransportSubscribedTopics.Add(topic);
             }
         }
 
@@ -551,6 +615,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
             foreach (string topic in list)
             {
                 _subscribedTopics.Remove(topic);
+                _activeTransportSubscribedTopics.Remove(topic);
             }
         }
 
@@ -770,24 +835,36 @@ public sealed class AcpSessionClient : IAsyncDisposable
             return;
         }
 
-        TimeSpan pollInterval = _options.KeepAliveIdleInterval < TimeSpan.FromSeconds(1)
-            ? _options.KeepAliveIdleInterval
-            : TimeSpan.FromSeconds(1);
+        long idleIntervalMs = Math.Max(1, (long)_options.KeepAliveIdleInterval.TotalMilliseconds);
 
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(pollInterval, ct).ConfigureAwait(false);
-                if (!ReferenceEquals(_transport, transport) || !transport.IsConnected)
+                long idleMs = Environment.TickCount64 - Volatile.Read(ref _lastActivityTick);
+                long remainingMs = idleIntervalMs - idleMs;
+                if (remainingMs > 0)
+                {
+                    long delayMs = idleIntervalMs >= 100
+                        ? Math.Max(100, remainingMs)
+                        : remainingMs;
+                    await Task.Delay(TimeSpan.FromMilliseconds(delayMs), ct).ConfigureAwait(false);
+                    Interlocked.Increment(ref _keepAliveLoopIterations);
+
+                    if (!ReferenceEquals(_transport, transport) || !transport.IsConnected)
+                    {
+                        return;
+                    }
+
+                    idleMs = Environment.TickCount64 - Volatile.Read(ref _lastActivityTick);
+                    if (idleMs < idleIntervalMs)
+                    {
+                        continue;
+                    }
+                }
+                else if (!ReferenceEquals(_transport, transport) || !transport.IsConnected)
                 {
                     return;
-                }
-
-                long idleMs = Environment.TickCount64 - Volatile.Read(ref _lastActivityTick);
-                if (idleMs < _options.KeepAliveIdleInterval.TotalMilliseconds)
-                {
-                    continue;
                 }
 
                 try
@@ -918,6 +995,14 @@ public sealed class AcpSessionClient : IAsyncDisposable
                                     AcpJsonContext.Default.EventsSubscriptionResponse,
                                     disposeCt)
                                 .ConfigureAwait(false);
+
+                            lock (_subscriptionLock)
+                            {
+                                foreach (string topic in topics)
+                                {
+                                    _activeTransportSubscribedTopics.Add(topic);
+                                }
+                            }
                         }
 
                         Reconnected?.Invoke();

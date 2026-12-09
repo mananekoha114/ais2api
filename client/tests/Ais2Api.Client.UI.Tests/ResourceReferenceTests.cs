@@ -27,6 +27,52 @@ public sealed partial class ResourceReferenceTests(HeadlessSessionFixture fixtur
     [GeneratedRegex(@"x:Key=""(?<key>[^""]+)""")]
     private static partial Regex LocalKeyPattern();
 
+    [GeneratedRegex(@"\{DynamicResource\s+(?:ResourceKey=)?(?<key>[A-Za-z_][\w.\-]*)\s*\}")]
+    private static partial Regex DynamicResourceReferencePattern();
+
+    [GeneratedRegex(@"<ResourceDictionary\.ThemeDictionaries>[\s\S]*?</ResourceDictionary\.ThemeDictionaries>")]
+    private static partial Regex ThemeDictionariesBlockPattern();
+
+    [Fact]
+    public void StaticTokensAreNotReferencedWithDynamicResource()
+    {
+        string uiProjectDir = Path.GetFullPath(Path.Combine(
+            Path.GetDirectoryName(ThisFilePath())!, "..", "..", "src", "Ais2Api.Client.UI"));
+        string tokensPath = Path.Combine(uiProjectDir, "Themes", "Tokens.axaml");
+        Assert.True(File.Exists(tokensPath), $"Tokens.axaml not found at {tokensPath}.");
+
+        string tokensText = ThemeDictionariesBlockPattern().Replace(File.ReadAllText(tokensPath), string.Empty);
+        var staticKeys = LocalKeyPattern().Matches(tokensText)
+            .Select(static m => m.Groups["key"].Value)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.NotEmpty(staticKeys);
+
+        var violations = new List<string>();
+        foreach (string file in Directory.EnumerateFiles(uiProjectDir, "*.axaml", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string text = File.ReadAllText(file);
+            foreach (Match match in DynamicResourceReferencePattern().Matches(text))
+            {
+                string key = match.Groups["key"].Value;
+                if (staticKeys.Contains(key))
+                {
+                    violations.Add($"{Path.GetRelativePath(uiProjectDir, file)}: {key}");
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Static theme-independent tokens should use {StaticResource} instead of {DynamicResource}:" +
+            Environment.NewLine +
+            string.Join(Environment.NewLine, violations));
+    }
+
     [Fact]
     public Task EveryReferencedResourceKeyResolvesInLightAndDarkThemes()
     {

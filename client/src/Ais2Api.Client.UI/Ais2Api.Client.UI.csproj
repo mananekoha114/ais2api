@@ -19,4 +19,8 @@
     <ProjectReference Include="..\Ais2Api.Acp\Ais2Api.Acp.csproj" />
     <ProjectReference Include="..\Ais2Api.Client.Core\Ais2Api.Client.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ais2Api.Client.UI.Tests" />
+  </ItemGroup>
 </Project>

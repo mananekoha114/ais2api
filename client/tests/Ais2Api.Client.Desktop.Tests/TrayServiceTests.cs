@@ -349,6 +349,53 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
             return true;
         }, CancellationToken.None);
 
+    [Fact]
+    public Task TrayService_SkipsRebuildMenuWhenStateAndLanguageAreUnchanged() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            var host = new FakeLocalGatewayHost();
+            (MainShellViewModel shell, _, _) = CreateShell(localHost: host);
+            ClientLanguage originalLanguage = Locale.Current;
+            var fakePeer = new CountingTrayPeer();
+            try
+            {
+                using var tray = new TrayService(
+                    new Window(),
+                    shell,
+                    new ClassicDesktopStyleApplicationLifetime(),
+                    (_, _, _) => fakePeer);
+
+                Assert.Equal(0, fakePeer.RebuildMenuCalls);
+
+                // Status refreshes that do not alter menu state or language must skip RebuildMenu.
+                tray.OnTrayStatusChanged(new TrayStatusSnapshot(TrayVisualState.Ready, "Ready", "http://127.0.0.1:18451"));
+                tray.OnTrayStatusChanged(new TrayStatusSnapshot(TrayVisualState.Generating, "Generating (2 queued)", "http://127.0.0.1:18451"));
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(0, fakePeer.RebuildMenuCalls);
+                Assert.Equal(2, fakePeer.UpdateStateCalls);
+
+                // Changing local service running state alters CanStart/CanStop/CanRestart -> triggers 1 rebuild.
+                host.SetRunning(true);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, fakePeer.RebuildMenuCalls);
+
+                // Changing language triggers 1 rebuild so menu labels re-localize.
+                ClientLanguage switched = originalLanguage == ClientLanguage.En
+                    ? ClientLanguage.ZhCn
+                    : ClientLanguage.En;
+                Locale.Set(switched);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(2, fakePeer.RebuildMenuCalls);
+            }
+            finally
+            {
+                Locale.Set(originalLanguage);
+                await shell.DisposeAsync();
+            }
+
+            return true;
+        }, CancellationToken.None);
+
     private sealed class CountingConfirmDialogService(Func<Task<bool>> onConfirm) : IDialogService
     {
         public Task<DialogResult> ShowAsync(DialogRequest request) => Task.FromResult(DialogResult.None);
@@ -454,5 +501,16 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class CountingTrayPeer : ITrayPeer
+    {
+        public int UpdateStateCalls { get; private set; }
+        public int RebuildMenuCalls { get; private set; }
+
+        public void UpdateState(TrayStatusSnapshot snapshot) => UpdateStateCalls++;
+        public void RebuildMenu(TrayMenuState menuState) => RebuildMenuCalls++;
+        public bool ShowNotification(SystemNotificationSeverity severity, string title, string message) => false;
+        public void Dispose() { }
     }
 }

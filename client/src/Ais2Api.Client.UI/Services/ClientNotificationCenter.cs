@@ -25,6 +25,9 @@ namespace Ais2Api.Client.UI.Services;
 public interface IClientVisibilitySource
 {
     bool IsVisibleInForeground { get; }
+
+    /// <summary>Raised when <see cref="IsVisibleInForeground"/> flips between foreground (<see langword="true"/>) and background (<see langword="false"/>).</summary>
+    event Action<bool>? VisibilityChanged;
 }
 
 /// <summary>Default visibility source used when no platform window/activity visibility tracker is attached.</summary>
@@ -33,6 +36,12 @@ public sealed class AlwaysVisibleClientVisibility : IClientVisibilitySource
     public static AlwaysVisibleClientVisibility Instance { get; } = new();
 
     public bool IsVisibleInForeground => true;
+
+    public event Action<bool>? VisibilityChanged
+    {
+        add { }
+        remove { }
+    }
 }
 
 /// <summary>
