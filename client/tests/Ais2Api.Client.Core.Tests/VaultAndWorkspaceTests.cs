@@ -327,6 +327,143 @@ public sealed class VaultAndWorkspaceTests
         await Task.WhenAll(serverTasks).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task MultiGatewayWorkspace_SerializesConcurrentConnects_AndIgnoresStaleSessionEvents()
+    {
+        var vault = new InMemoryCredentialVault();
+        int transportCreates = 0;
+        var handshakeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serverTasks = new List<Task>();
+
+        IAcpTransport SlowFactory(GatewayProfile profile, string? secret)
+        {
+            Interlocked.Increment(ref transportCreates);
+            (DuplexPipeAcpTransport c, DuplexPipeAcpTransport s) = DuplexPipeAcpTransport.CreatePair("ipc");
+            s.ConnectAsync().GetAwaiter().GetResult();
+            serverTasks.Add(Task.Run(async () =>
+            {
+                await handshakeGate.Task;
+                await CompleteSimpleHandshakeAsync(s);
+            }));
+            return c;
+        }
+
+        await using var ws = new MultiGatewayWorkspace(vault, SlowFactory, isMacOsOverride: false);
+        ws.AddProfile(new GatewayProfile
+        {
+            Id = "local",
+            Name = "Local",
+            Kind = GatewayProfileKind.LocalIpc,
+            DataDir = "/tmp/serial-test",
+        });
+
+        AcpSessionOptions opts = new()
+        {
+            TransportFactory = () => throw new NotSupportedException(),
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        };
+
+        Task<AcpSessionClient> t1 = ws.ConnectAsync("local", opts);
+        Task<AcpSessionClient> t2 = ws.ConnectAsync("local", opts);
+        await Task.Delay(50);
+        handshakeGate.TrySetResult();
+
+        AcpSessionClient[] sessions = await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(sessions[0], sessions[1]);
+        Assert.Equal(1, Volatile.Read(ref transportCreates));
+        Assert.Equal(AcpConnectionState.Connected, ws.GetGateway("local")!.ConnectionState);
+
+        await Task.WhenAll(serverTasks).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task GatewayEndpointPolicy_EnforcesQ2CleartextRules_AndPreservesLegacyProfiles()
+    {
+        // Loopback and encrypted schemes are always permitted.
+        Assert.False(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("wss://gw.example.com:18451/api/acp/v1"));
+        Assert.False(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("https://gw.example.com:18451/api/acp/v1"));
+        Assert.False(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("ws://localhost:18451/api/acp/v1"));
+        Assert.False(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("ws://127.0.0.1:18451/api/acp/v1"));
+        Assert.False(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("ws://[::1]:18451/api/acp/v1"));
+        Assert.False(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("http://127.0.0.1:18451"));
+
+        // Non-loopback ws:// / http:// are flagged as insecure cleartext.
+        Assert.True(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("ws://192.168.1.50:18451/api/acp/v1"));
+        Assert.True(GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint("http://lan-gateway.local:18451/api/acp/v1"));
+
+        var vault = new InMemoryCredentialVault();
+        var serverTasks = new List<Task>();
+        IAcpTransport Factory(GatewayProfile profile, string? secret)
+        {
+            (DuplexPipeAcpTransport c, DuplexPipeAcpTransport s) = DuplexPipeAcpTransport.CreatePair("ws");
+            s.ConnectAsync().GetAwaiter().GetResult();
+            serverTasks.Add(Task.Run(() => CompleteSimpleHandshakeAsync(s)));
+            return c;
+        }
+
+        await using var ws = new MultiGatewayWorkspace(vault, Factory, isMacOsOverride: false);
+
+        // 1. New profile with AllowInsecureCleartext = false is blocked by ConnectAsync.
+        ws.AddProfile(new GatewayProfile
+        {
+            Id = "blocked-lan",
+            Name = "Blocked LAN",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "ws://192.168.1.50:18451/api/acp/v1",
+            AllowInsecureCleartext = false,
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ws.ConnectAsync("blocked-lan"));
+
+        // 2. Opt-in profile (AllowInsecureCleartext = true) connects cleanly.
+        ws.AddProfile(new GatewayProfile
+        {
+            Id = "optin-lan",
+            Name = "Opt-In LAN",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "ws://192.168.1.50:18451/api/acp/v1",
+            AllowInsecureCleartext = true,
+        });
+        AcpSessionClient optInSession = await ws.ConnectAsync("optin-lan", new AcpSessionOptions
+        {
+            TransportFactory = () => throw new NotSupportedException(),
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+        Assert.Equal(AcpConnectionState.Connected, optInSession.State);
+
+        // 3. Legacy pre-upgrade JSON profile (without allow_insecure_cleartext property -> null) stays connectable.
+        const string legacyJson = """
+            {
+              "version": 1,
+              "active_profile_id": "legacy-lan",
+              "profiles": [
+                {
+                  "id": "legacy-lan",
+                  "name": "Legacy LAN",
+                  "kind": 1,
+                  "remote_endpoint": "ws://10.0.0.12:18451/api/acp/v1",
+                  "auto_connect": true
+                }
+              ]
+            }
+            """;
+        WorkspaceProfilesDocument? legacyDoc = JsonSerializer.Deserialize(legacyJson, ClientCoreJsonContext.Default.WorkspaceProfilesDocument);
+        Assert.NotNull(legacyDoc);
+        Assert.Null(Assert.Single(legacyDoc.Profiles).AllowInsecureCleartext);
+
+        ws.LoadProfilesDocument(legacyDoc);
+        AcpSessionClient legacySession = await ws.ConnectAsync("legacy-lan", new AcpSessionOptions
+        {
+            TransportFactory = () => throw new NotSupportedException(),
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+        Assert.Equal(AcpConnectionState.Connected, legacySession.State);
+
+        await Task.WhenAll(serverTasks).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private static async Task CompleteSimpleHandshakeAsync(IAcpTransport server)
     {
         AcpFrame? hello = await server.ReadFrameAsync();

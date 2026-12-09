@@ -552,6 +552,127 @@ public sealed class LiveCppGatewayInteropTests
         public void Post(Action action) => action();
     }
 
+    [Fact]
+    public async Task LiveCppGateway_SparseConfigPatch_PreservesProxyCredentialsAndClearsApiKey()
+    {
+        string? serverExe = Environment.GetEnvironmentVariable(EnvVarName);
+        if (string.IsNullOrWhiteSpace(serverExe) || !File.Exists(serverExe))
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-live-cfg-{Guid.NewGuid():N}"[..24]);
+        string appDir = Path.Combine(tempRoot, "gw");
+        Directory.CreateDirectory(appDir);
+        int? pid = null;
+
+        try
+        {
+            File.WriteAllText(Path.Combine(appDir, "portable.flag"), string.Empty);
+            var paths = new DesktopPlatformPaths(appDir);
+            PlatformPaths resolved = paths.Resolve();
+            await using var host = new DesktopGatewayProcessHost(paths, serverExe, TimeSpan.FromSeconds(15));
+            await host.InitAsync();
+            PatchPortInConfig(resolved.ConfigFile, ReserveLoopbackPort());
+
+            GatewayBootstrapResult boot = await host.StartOrAttachAsync();
+            pid = host.CurrentState.OwnedProcessId;
+            Assert.NotNull(pid);
+
+            var vault = new InMemoryCredentialVault();
+            var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: false);
+            workspace.AddProfile(new GatewayProfile
+            {
+                Id = WorkspaceConnectViewModel.LocalProfileId,
+                Name = "Local",
+                Kind = GatewayProfileKind.LocalIpc,
+                DataDir = boot.DataDir,
+            });
+            workspace.SetActiveGateway(WorkspaceConnectViewModel.LocalProfileId);
+            AcpSessionClient session = await workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+
+            // Seed a proxy with credentials and an api_key on the live gateway.
+            const string seededProxy = "http://proxyuser:proxypass@127.0.0.1:8888";
+            using (JsonDocument seedPatch = JsonDocument.Parse(
+                $"{{\"proxy\":\"{seededProxy}\",\"api_key\":\"sk-live-seed-key-1234\"}}"))
+            {
+                ConfigSavedDto seeded = await session.PatchConfigAsync(seedPatch.RootElement.Clone());
+                Assert.True(seeded.Saved);
+            }
+
+            var uiCtx = new UiAppContext
+            {
+                Workspace = workspace,
+                CredentialVault = vault,
+                PlatformPaths = paths,
+                SystemIntegration = new NoSystemIntegration(),
+                VaultSync = new VaultSyncService(),
+                Dialogs = new NoDialogService(),
+                Files = new NoFileTransferService(),
+                Theme = new InMemoryThemeService(),
+                Notifications = new InlineNotificationService(),
+                Dispatcher = new InlineDispatcher(),
+                LocalGatewayHost = host,
+            };
+
+            var configVm = new ConfigViewModel(uiCtx);
+            await configVm.RefreshAsync();
+            Assert.Equal("http://***@127.0.0.1:8888", configVm.Proxy);
+            Assert.True(configVm.HasConfiguredApiKey);
+
+            // Save an unrelated setting: proxy credentials in config.json MUST remain intact!
+            configVm.QueueSize = 24;
+            await configVm.SaveAsync();
+            Assert.False(configVm.HasError, configVm.ErrorMessage);
+
+            using (JsonDocument onDisk1 = JsonDocument.Parse(File.ReadAllText(resolved.ConfigFile)))
+            {
+                Assert.Equal(seededProxy, onDisk1.RootElement.GetProperty("proxy").GetString());
+                Assert.Equal(24, onDisk1.RootElement.GetProperty("limits").GetProperty("queue_size").GetInt32());
+                Assert.Equal("sk-live-seed-key-1234", onDisk1.RootElement.GetProperty("api_key").GetString());
+            }
+
+            // Explicitly clear api_key: config.json api_key MUST become empty string!
+            configVm.ClearApiKey = true;
+            await configVm.SaveAsync();
+            Assert.False(configVm.HasError, configVm.ErrorMessage);
+            Assert.False(configVm.ClearApiKey);
+            Assert.False(configVm.HasConfiguredApiKey);
+
+            using (JsonDocument onDisk2 = JsonDocument.Parse(File.ReadAllText(resolved.ConfigFile)))
+            {
+                Assert.Equal(string.Empty, onDisk2.RootElement.GetProperty("api_key").GetString());
+                Assert.Equal(seededProxy, onDisk2.RootElement.GetProperty("proxy").GetString());
+            }
+
+            await workspace.DisposeAsync();
+            await host.StopOwnedAsync();
+        }
+        finally
+        {
+            if (pid.HasValue) AssertProcessExited(pid.Value);
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private sealed class NoDialogService : IDialogService
+    {
+        public Task<DialogResult> ShowAsync(DialogRequest request) => Task.FromResult(DialogResult.None);
+        public Task<bool> ConfirmAsync(string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
+        public Task<string?> PromptAsync(string title, string message, string placeholder = "", bool isSecret = false, string? confirmText = null) => Task.FromResult<string?>(null);
+        public Task ShowInfoAsync(string title, string message) => Task.CompletedTask;
+    }
+
+    private sealed class NoFileTransferService : IFileTransferService
+    {
+        public Task<bool> SaveBytesAsync(string title, string suggestedFileName, string defaultExtension, byte[] content, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<string?> OpenTextFileAsync(string title, IReadOnlyList<string> extensions, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task<byte[]?> OpenBinaryFileAsync(string title, IReadOnlyList<string> extensions, CancellationToken cancellationToken = default) => Task.FromResult<byte[]?>(null);
+    }
+
     private sealed class NoSystemIntegration : ISystemIntegration
     {
         public bool SupportsTray => false;

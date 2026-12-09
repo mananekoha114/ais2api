@@ -125,6 +125,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
     private string? _localAddress;
     private AcpSessionClient? _rotationSession;
     private string? _activeAccountLabel;
+    private int _disposed;
     private TrayStatusSnapshot _trayStatus = GatewayNotificationFormatter.FormatTrayStatus(
         GatewayLinkState.NotConnected,
         status: null,
@@ -1346,7 +1347,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         try
         {
-            await host.StartOrAttachAsync().ConfigureAwait(false);
+            GatewayBootstrapResult bootstrap = await host.StartOrAttachAsync().ConfigureAwait(false);
+            string effectiveDataDir = !string.IsNullOrWhiteSpace(bootstrap.DataDir)
+                ? bootstrap.DataDir
+                : PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
+            SyncLocalProfileDataDir(effectiveDataDir);
             _context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalGatewayStarted);
         }
         catch (Exception ex)
@@ -1415,6 +1420,19 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             using (NotificationCenter.BeginIntentionalLocalLifecycle())
             {
                 await host.RestartAsync().ConfigureAwait(false);
+            }
+
+            string effectiveDataDir = PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
+            if (SyncLocalProfileDataDir(effectiveDataDir))
+            {
+                GatewayWorkspaceEntry? localEntry = _context.Workspace.GetGateway(WorkspaceConnectViewModel.LocalProfileId);
+                if (localEntry is not null &&
+                    (localEntry.Session is not null ||
+                     string.Equals(_context.Workspace.ActiveGatewayId, WorkspaceConnectViewModel.LocalProfileId, StringComparison.Ordinal)))
+                {
+                    await _context.Workspace.DisconnectAsync(WorkspaceConnectViewModel.LocalProfileId).ConfigureAwait(false);
+                    await _context.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId).ConfigureAwait(false);
+                }
             }
 
             _context.Notifications.Notify(NotificationSeverity.Success, Tr.LocalGatewayRestarted);
@@ -1644,18 +1662,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         {
             try
             {
-                await host.StartOrAttachAsync(cancellationToken).ConfigureAwait(false);
-                if (_context.Workspace.GetGateway(WorkspaceConnectViewModel.LocalProfileId) is null)
-                {
-                    _context.Workspace.AddProfile(new GatewayProfile
-                    {
-                        Id = WorkspaceConnectViewModel.LocalProfileId,
-                        Name = Tr.DefaultLocalProfileName,
-                        Kind = GatewayProfileKind.LocalIpc,
-                        DataDir = host.Paths.DataDir,
-                        AutoConnect = true,
-                    });
-                }
+                GatewayBootstrapResult bootstrap = await host.StartOrAttachAsync(cancellationToken).ConfigureAwait(false);
+                string effectiveDataDir = !string.IsNullOrWhiteSpace(bootstrap.DataDir)
+                    ? bootstrap.DataDir
+                    : PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
+                SyncLocalProfileDataDir(effectiveDataDir);
 
                 await _context.Workspace.ConnectAsync(
                         WorkspaceConnectViewModel.LocalProfileId,
@@ -1908,8 +1919,43 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         _ = CurrentPage.ActivateAsync();
     }
 
+    private bool SyncLocalProfileDataDir(string effectiveDataDir)
+    {
+        if (string.IsNullOrWhiteSpace(effectiveDataDir))
+        {
+            return false;
+        }
+
+        GatewayWorkspaceEntry? existing = _context.Workspace.GetGateway(WorkspaceConnectViewModel.LocalProfileId);
+        if (existing is null)
+        {
+            _context.Workspace.AddProfile(new GatewayProfile
+            {
+                Id = WorkspaceConnectViewModel.LocalProfileId,
+                Name = Tr.DefaultLocalProfileName,
+                Kind = GatewayProfileKind.LocalIpc,
+                DataDir = effectiveDataDir,
+                AutoConnect = true,
+            });
+            return true;
+        }
+
+        if (!string.Equals(existing.Profile.DataDir, effectiveDataDir, StringComparison.Ordinal))
+        {
+            _context.Workspace.UpdateProfile(existing.Profile with { DataDir = effectiveDataDir });
+            return true;
+        }
+
+        return false;
+    }
+
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _healthTimer.Dispose();
         _activeModalTcs?.TrySetResult(new ModalCompletion(DialogButton.None, string.Empty));
         if (_context.Dialogs is AvaloniaDialogService avaloniaDialogs)

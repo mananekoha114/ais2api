@@ -450,6 +450,25 @@ public sealed class LogsTests
         }
     }
 
+    [Fact]
+    public async Task RapidConcurrentStartAndStopTail_DoesNotThrowObjectDisposedException()
+    {
+        await using Harness h = await Harness.StartAsync();
+        LogsViewModel logs = h.Shell.Logs;
+        await logs.ActivateAsync();
+
+        var ops = new List<Task>();
+        for (int i = 0; i < 12; i++)
+        {
+            ops.Add(logs.StartTailAsync());
+            ops.Add(logs.StopTailAsync());
+        }
+
+        await Task.WhenAll(ops).WaitAsync(TimeSpan.FromSeconds(10));
+        await logs.StopTailAsync();
+        Assert.False(logs.IsStreaming);
+    }
+
     /// <summary>
     /// A gateway whose <c>logs.tail</c> and <c>logs.read</c> simulate the frozen P2 ACP contract:
     /// <c>tail</c>, <c>tail_bytes</c>, <c>request_id</c>/<c>account_id</c> filtering, and optional

@@ -113,8 +113,12 @@ public sealed partial class DiagnosticsRedactor
 
         result = CookiePairRegex().Replace(result, static m => m.Groups["name"].Value + "=***");
         result = AuthorizationRegex().Replace(result, static m => m.Groups["scheme"].Value + " ***");
+        result = SapisidHashRegex().Replace(result, static m => m.Groups["scheme"].Value + " ***");
+        result = SecretHeaderRegex().Replace(result, static m => m.Groups["key"].Value + m.Groups["sep"].Value + "***");
+        result = QuerySecretRegex().Replace(result, static m => m.Groups["prefix"].Value + "***");
         result = SecretKeyRegex().Replace(result, static m => m.Groups["prefix"].Value + "***");
         result = SecretAssignmentRegex().Replace(result, static m => m.Groups["key"].Value + m.Groups["sep"].Value + "***");
+        result = ProxyCredsRegex().Replace(result, static m => m.Groups["scheme"].Value + "***@");
         result = UrlRegex().Replace(result, ScrubUrl);
         result = EmailRegex().Replace(result, "<email>");
         if (_knownHosts is not null)
@@ -129,6 +133,8 @@ public sealed partial class DiagnosticsRedactor
         result = AndroidAppDataRegex().Replace(result, "<app-data>");
         result = Ipv4Regex().Replace(result, static m => KeepIpv4(m.Value) ? m.Value : "<ip>");
         result = Ipv6Regex().Replace(result, static m => m.Value == "::1" ? m.Value : "<ip>");
+        result = JwtRegex().Replace(result, "<token>");
+        result = Base64TokenRegex().Replace(result, "<token>");
         result = LongTokenRegex().Replace(result, "<token>");
         return result;
     }
@@ -247,6 +253,18 @@ public sealed partial class DiagnosticsRedactor
     [GeneratedRegex(@"(?<scheme>\b(?:Bearer|Basic))\s+[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthorizationRegex();
 
+    [GeneratedRegex(@"(?<scheme>\b(?:SAPISID|SAPISID1P|SAPISID3P)HASH)\s+[A-Za-z0-9._~+/=:-]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SapisidHashRegex();
+
+    [GeneratedRegex(@"(?<key>\b(?:x-goog-api-key|x-api-key|x-cookie-import-key|proxy-authorization)\b)(?<sep>[""']?\s*[:=]\s*[""']?)(?<value>[^\s""',;&\r\n]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SecretHeaderRegex();
+
+    [GeneratedRegex(@"(?<prefix>[?&](?:key|api[_-]?key|access[_-]?token|token)=)(?<value>[^&\s""'#<>]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex QuerySecretRegex();
+
+    [GeneratedRegex(@"(?<scheme>\b(?:https?|socks4a?|socks5h?)://)(?<creds>[^\s/@""'<>]+)@", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ProxyCredsRegex();
+
     // OpenAI-style keys (including the gateway's sk-ais2api-...) and Google API keys.
     [GeneratedRegex(@"(?<prefix>\bsk-|\bAIza)[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant)]
     private static partial Regex SecretKeyRegex();
@@ -283,6 +301,14 @@ public sealed partial class DiagnosticsRedactor
     // Five or more groups (times such as 12:34:56 have three), or a :: form with two or more groups.
     [GeneratedRegex(@"(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:)+:(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{1,4}|::1)(?![0-9A-Fa-f:])", RegexOptions.CultureInvariant)]
     private static partial Regex Ipv6Regex();
+
+    // JWTs (three base64url segments separated by dots) and other long 3-segment dotted tokens.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.-])(?:eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|(?=[A-Za-z0-9_.-]*\d)[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})(?![A-Za-z0-9_.-])", RegexOptions.CultureInvariant)]
+    private static partial Regex JwtRegex();
+
+    // Base64-encoded secrets containing '+', '/', or '=' padding without matching Unix file paths.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_+/=.-])(?:(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[+/])[A-Za-z0-9+/]{32,}={0,2}|(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{31,}={1,2})(?![A-Za-z0-9_+/=.-])", RegexOptions.CultureInvariant)]
+    private static partial Regex Base64TokenRegex();
 
     // Long random-looking runs with a digit: keys, tokens, signatures and blobs.
     [GeneratedRegex(@"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])", RegexOptions.CultureInvariant)]

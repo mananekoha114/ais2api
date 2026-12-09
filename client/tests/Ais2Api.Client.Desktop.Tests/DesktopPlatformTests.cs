@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Ais2Api.Client.Core.Abstractions;
@@ -218,6 +219,143 @@ public sealed class DesktopPlatformTests
             Assert.True(report.VaultCryptoOk);
             Assert.True(report.ShellViewModelOk);
             Assert.Equal(10, report.ModulesCount);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildSetupAndConfigCliArguments_OmitDataDir_WhenConfigFileExists()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ais2api-cliargs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string cfgFile = Path.Combine(tempDir, "config.json");
+        string fallbackDataDir = Path.Combine(tempDir, "data");
+
+        try
+        {
+            // When config.json does not exist yet, --data-dir is passed as fallback.
+            Assert.Equal(
+                ["setup", "--yes", "--config", cfgFile, "--data-dir", fallbackDataDir, "--backend", "camoufox"],
+                DesktopGatewayProcessHost.BuildSetupArguments(cfgFile, fallbackDataDir, "camoufox"));
+            Assert.Equal(
+                ["doctor", "--config", cfgFile, "--data-dir", fallbackDataDir],
+                DesktopGatewayProcessHost.BuildConfigCliArguments("doctor", cfgFile, fallbackDataDir));
+
+            // Once config.json exists, --data-dir is omitted so config.json's data_dir takes effect.
+            File.WriteAllText(cfgFile, "{\"data_dir\":\"custom-data\"}");
+            Assert.Equal(
+                ["setup", "--yes", "--config", cfgFile, "--backend", "camoufox"],
+                DesktopGatewayProcessHost.BuildSetupArguments(cfgFile, fallbackDataDir, "camoufox"));
+            Assert.Equal(
+                ["doctor", "--config", cfgFile],
+                DesktopGatewayProcessHost.BuildConfigCliArguments("doctor", cfgFile, fallbackDataDir));
+            Assert.Equal(
+                ["diagnostics", "--config", cfgFile],
+                DesktopGatewayProcessHost.BuildConfigCliArguments("diagnostics", cfgFile, fallbackDataDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CredentialVaults_RefuseToWipeCorruptFilesOnWrite_AndCleanStaleFallback()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ais2api-vault-hardening-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            // 1. AesFileCredentialVault: corrupt vault.enc -> Load returns null, Save/Delete throw without wiping file.
+            string aesDir = Path.Combine(tempDir, "aes");
+            var aes = new AesFileCredentialVault(aesDir);
+            await aes.SaveSecretAsync("gw-1", "secret-1");
+            await aes.SaveSecretAsync("gw-2", "secret-2");
+            Assert.Equal("secret-1", await aes.LoadSecretAsync("gw-1"));
+
+            byte[] corruptPayload = "CORRUPTED_VAULT_DATA_DO_NOT_WIPE"u8.ToArray();
+            File.WriteAllBytes(aes.VaultFilePath, corruptPayload);
+
+            Assert.Null(await aes.LoadSecretAsync("gw-1"));
+            await Assert.ThrowsAnyAsync<Exception>(() => aes.SaveSecretAsync("gw-3", "secret-3").AsTask());
+            await Assert.ThrowsAnyAsync<Exception>(() => aes.DeleteSecretAsync("gw-1").AsTask());
+            Assert.Equal(corruptPayload, File.ReadAllBytes(aes.VaultFilePath));
+
+            // 2. AesFileCredentialVault: corrupt vault.key length -> refuses to overwrite existing keyfile.
+            string badKeyDir = Path.Combine(tempDir, "aes-badkey");
+            Directory.CreateDirectory(badKeyDir);
+            var badKeyVault = new AesFileCredentialVault(badKeyDir);
+            byte[] badKey = [1, 2, 3, 4];
+            File.WriteAllBytes(badKeyVault.KeyFilePath, badKey);
+            await Assert.ThrowsAsync<CryptographicException>(() => badKeyVault.SaveSecretAsync("k", "v").AsTask());
+            Assert.Equal(badKey, File.ReadAllBytes(badKeyVault.KeyFilePath));
+
+            // 3. WindowsDpapiCredentialVault (on Windows): corrupt credentials.dpapi -> Load returns null, Save/Delete throw without wiping.
+            if (OperatingSystem.IsWindows())
+            {
+                string dpapiDir = Path.Combine(tempDir, "dpapi");
+                var dpapi = new WindowsDpapiCredentialVault(dpapiDir);
+                await dpapi.SaveSecretAsync("gw-1", "dpapi-secret-1");
+                Assert.Equal("dpapi-secret-1", await dpapi.LoadSecretAsync("gw-1"));
+
+                byte[] corruptDpapi = "CORRUPT_DPAPI_BLOB"u8.ToArray();
+                File.WriteAllBytes(dpapi.DpapiFilePath, corruptDpapi);
+                Assert.Null(await dpapi.LoadSecretAsync("gw-1"));
+                await Assert.ThrowsAnyAsync<Exception>(async () =>
+                {
+                    if (OperatingSystem.IsWindows())
+                    {
+                        await dpapi.SaveSecretAsync("gw-2", "dpapi-secret-2");
+                    }
+                });
+                await Assert.ThrowsAnyAsync<Exception>(async () =>
+                {
+                    if (OperatingSystem.IsWindows())
+                    {
+                        await dpapi.DeleteSecretAsync("gw-1");
+                    }
+                });
+                Assert.Equal(corruptDpapi, File.ReadAllBytes(dpapi.DpapiFilePath));
+            }
+
+            // 4. LinuxSecretServiceVault: saving to primary clears stale fallback entry.
+            string linuxDir = Path.Combine(tempDir, "linux-fallback");
+            var linuxFallback = new AesFileCredentialVault(linuxDir);
+            await linuxFallback.SaveSecretAsync("gw-stale", "old-fallback-secret");
+            var primaryStore = new Dictionary<string, string>(StringComparer.Ordinal);
+            var linuxVault = new LinuxSecretServiceVault(
+                linuxDir,
+                secretToolAvailable: true,
+                storePrimaryAsync: (k, s, _) => { primaryStore[k] = s; return Task.FromResult(true); },
+                lookupPrimaryAsync: (k, _) => Task.FromResult(primaryStore.TryGetValue(k, out string? v) ? v : null),
+                clearPrimaryKeyAsync: (k, _) => { primaryStore.Remove(k); return Task.CompletedTask; },
+                clearPrimaryAllAsync: _ => { primaryStore.Clear(); return Task.CompletedTask; });
+
+            await linuxVault.SaveSecretAsync("gw-stale", "new-primary-secret");
+            Assert.Equal("new-primary-secret", primaryStore["gw-stale"]);
+            Assert.Null(await linuxFallback.LoadSecretAsync("gw-stale"));
+
+            // 5. MacOsKeychainVault: saving to primary clears stale fallback entry.
+            string macDir = Path.Combine(tempDir, "mac-fallback");
+            var macFallback = new AesFileCredentialVault(macDir);
+            await macFallback.SaveSecretAsync("gw-stale", "old-mac-fallback");
+            var macPrimary = new Dictionary<string, string>(StringComparer.Ordinal);
+#pragma warning disable CA1416
+            var macVault = new MacOsKeychainVault(
+                macDir,
+                primarySave: (k, s) => { macPrimary[k] = s; return true; },
+                primaryLoad: k => macPrimary.TryGetValue(k, out string? v) ? (true, v) : (false, null),
+                primaryDelete: k => macPrimary.Remove(k),
+                primaryClearAll: () => macPrimary.Clear());
+
+            await macVault.SaveSecretAsync("gw-stale", "new-mac-primary");
+#pragma warning restore CA1416
+            Assert.Equal("new-mac-primary", macPrimary["gw-stale"]);
+            Assert.Null(await macFallback.LoadSecretAsync("gw-stale"));
         }
         finally
         {

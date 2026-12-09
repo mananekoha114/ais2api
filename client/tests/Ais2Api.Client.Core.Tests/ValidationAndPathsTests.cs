@@ -226,4 +226,45 @@ public sealed class ValidationAndPathsTests
             Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void ResolveEffectiveDataDir_ReadsConfigJson_ResolvesRelativeAgainstConfigDir_AndFallsBack()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-datadir-{Guid.NewGuid():N}");
+        string cfgDir = Path.Combine(tempRoot, "cfg");
+        string fallbackDir = Path.Combine(tempRoot, "fallback-data");
+        string configFile = Path.Combine(cfgDir, "config.json");
+        Directory.CreateDirectory(cfgDir);
+
+        try
+        {
+            // Missing config file -> returns fallback verbatim.
+            Assert.Equal(fallbackDir, PathResolutionRules.ResolveEffectiveDataDir(configFile, fallbackDir));
+
+            // Relative data_dir -> resolved against Path.GetDirectoryName(configFile).
+            File.WriteAllText(configFile, "{\"data_dir\":\"custom-data\"}");
+            Assert.Equal(
+                Path.GetFullPath(Path.Combine(cfgDir, "custom-data")),
+                PathResolutionRules.ResolveEffectiveDataDir(configFile, fallbackDir));
+
+            // Absolute data_dir -> preserved as full path.
+            string absDataDir = Path.Combine(tempRoot, "abs-store");
+            string escapedAbs = absDataDir.Replace("\\", "\\\\", StringComparison.Ordinal);
+            File.WriteAllText(configFile, $"{{\"data_dir\":\"{escapedAbs}\"}}");
+            Assert.Equal(
+                Path.GetFullPath(absDataDir),
+                PathResolutionRules.ResolveEffectiveDataDir(configFile, fallbackDir));
+
+            // Empty or corrupt config.json -> returns fallback.
+            File.WriteAllText(configFile, "{\"data_dir\":\"   \"}");
+            Assert.Equal(fallbackDir, PathResolutionRules.ResolveEffectiveDataDir(configFile, fallbackDir));
+
+            File.WriteAllText(configFile, "{not valid json");
+            Assert.Equal(fallbackDir, PathResolutionRules.ResolveEffectiveDataDir(configFile, fallbackDir));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

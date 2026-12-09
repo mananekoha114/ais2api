@@ -269,6 +269,96 @@ public sealed class ConfigTests
         Assert.Same(shell.Accounts, shell.CurrentPage);
     }
 
+    [Fact]
+    public async Task SparseDiffSave_OmitsUnchangedFieldsAndRedactedProxy_AndPreservesLoadedSnapshot()
+    {
+        await using Harness h = await Harness.StartAsync();
+        ConfigViewModel config = h.Shell.Config;
+        config.ApplyConfigView(new ConfigViewDto
+        {
+            Config = new GatewayConfigDto
+            {
+                DataDir = "/srv/demo",
+                Port = 18451,
+                Proxy = "http://***@proxy.example.com:8080",
+                ApiKey = "***",
+                CookieImportKey = "***",
+                Limits = new LimitsDto { QueueSize = 16 },
+            },
+            ConfigFile = "/srv/demo/config.json",
+        });
+
+        Assert.True(config.HasConfiguredApiKey);
+        Assert.True(config.HasConfiguredCookieImportKey);
+
+        // Edit only an unrelated setting (QueueSize); redacted proxy and all unchanged fields must be omitted.
+        config.QueueSize = 32;
+        await config.SaveAsync();
+
+        Assert.False(config.HasError, config.ErrorMessage);
+        JsonElement rawPatch1 = Assert.Single(h.RawPatches);
+        Assert.False(rawPatch1.TryGetProperty("proxy", out _));
+        Assert.False(rawPatch1.TryGetProperty("port", out _));
+        Assert.False(rawPatch1.TryGetProperty("api_key", out _));
+        Assert.False(rawPatch1.TryGetProperty("cookie_import_key", out _));
+        Assert.Equal(32, rawPatch1.GetProperty("limits").GetProperty("queue_size").GetInt32());
+        Assert.False(rawPatch1.GetProperty("limits").TryGetProperty("object_bytes", out _));
+
+        // Subsequent save with a different field must NOT resend queue_size (verifies _loadedConfig stayed complete).
+        config.Port = 19000;
+        await config.SaveAsync();
+
+        Assert.False(config.HasError, config.ErrorMessage);
+        Assert.Equal(2, h.RawPatches.Count);
+        JsonElement rawPatch2 = h.RawPatches[1];
+        Assert.Equal(19000, rawPatch2.GetProperty("port").GetInt32());
+        Assert.False(rawPatch2.TryGetProperty("limits", out _));
+        Assert.False(rawPatch2.TryGetProperty("proxy", out _));
+
+        // Even if the user types a redacted proxy placeholder, BuildPatchDto refuses to emit it.
+        config.Proxy = "socks5://***@other-proxy.example.com:1080";
+        Assert.Null(config.BuildPatchDto().Proxy);
+        config.Proxy = "***@other-proxy.example.com:1080";
+        Assert.Null(config.BuildPatchDto().Proxy);
+
+        // Valid credentials whose password merely ends with "***" are NOT redacted placeholders and MUST be sent.
+        config.Proxy = "http://user:pass***@proxy.example.com:8080";
+        Assert.Equal("http://user:pass***@proxy.example.com:8080", config.BuildPatchDto().Proxy);
+    }
+
+    [Fact]
+    public async Task ExplicitSecretClear_EmitsEmptyStringAndResetsAfterSave()
+    {
+        await using Harness h = await Harness.StartAsync();
+        ConfigViewModel config = h.Shell.Config;
+        config.ApplyConfigView(new ConfigViewDto
+        {
+            Config = new GatewayConfigDto
+            {
+                DataDir = "/srv/demo",
+                ApiKey = "***",
+                CookieImportKey = "***",
+            },
+            ConfigFile = "/srv/demo/config.json",
+        });
+
+        Assert.True(config.HasConfiguredApiKey);
+        Assert.True(config.HasConfiguredCookieImportKey);
+
+        config.ClearApiKey = true;
+        config.ClearCookieImportKey = true;
+        await config.SaveAsync();
+
+        Assert.False(config.HasError, config.ErrorMessage);
+        JsonElement rawPatch = Assert.Single(h.RawPatches);
+        Assert.Equal(string.Empty, rawPatch.GetProperty("api_key").GetString());
+        Assert.Equal(string.Empty, rawPatch.GetProperty("cookie_import_key").GetString());
+        Assert.False(config.ClearApiKey);
+        Assert.False(config.ClearCookieImportKey);
+        Assert.False(config.HasConfiguredApiKey);
+        Assert.False(config.HasConfiguredCookieImportKey);
+    }
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -282,6 +372,7 @@ public sealed class ConfigTests
     private sealed class Harness : IAsyncDisposable
     {
         private readonly List<GatewayConfigDto> _patches = [];
+        private readonly List<JsonElement> _rawPatches = [];
         private MockAcpServer? _server;
 
         public MainShellViewModel Shell { get; private set; } = null!;
@@ -295,6 +386,17 @@ public sealed class ConfigTests
                 lock (_patches)
                 {
                     return [.. _patches];
+                }
+            }
+        }
+
+        public List<JsonElement> RawPatches
+        {
+            get
+            {
+                lock (_rawPatches)
+                {
+                    return [.. _rawPatches];
                 }
             }
         }
@@ -330,10 +432,16 @@ public sealed class ConfigTests
 
         private AcpRpcResponseEnvelope RecordPatch(JsonElement? p)
         {
-            GatewayConfigDto patch = p!.Value.GetProperty("patch").Deserialize(AcpJsonContext.Default.GatewayConfigDto)!;
+            JsonElement rawPatch = p!.Value.GetProperty("patch").Clone();
+            GatewayConfigDto patch = rawPatch.Deserialize(AcpJsonContext.Default.GatewayConfigDto)!;
             lock (_patches)
             {
                 _patches.Add(patch);
+            }
+
+            lock (_rawPatches)
+            {
+                _rawPatches.Add(rawPatch);
             }
 
             return MockAcpServer.Ok(new ConfigSavedDto { Saved = true, Applied = true }, AcpJsonContext.Default.ConfigSavedDto);

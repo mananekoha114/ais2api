@@ -96,15 +96,20 @@ public sealed class GatewayForegroundService : Service
 
     private static readonly SemaphoreSlim LifecycleGate = new(1, 1);
 
+    private readonly Lock _logWriterLock = new();
+    private readonly CancellationTokenSource _serviceCts = new();
     private AndroidPlatformPaths? _platformPaths;
     private PlatformPaths? _resolvedPaths;
     private PowerManager.WakeLock? _wakeLock;
     private SysProcess? _ownedProcess;
     private StreamWriter? _logWriter;
+    private string? _activeDataDir;
     private readonly GatewayOutputTail _outputTail = new();
     private volatile SysProcess? _stopRequestedFor;
     private CancellationTokenSource? _watcherCts;
     private Task? _watcherTask;
+    private int _latestStartId;
+    private int _destroying;
     private string _localBaseUrl = "http://127.0.0.1:18451";
     private int _activeRequests;
     private int _queuedRequests;
@@ -133,6 +138,7 @@ public sealed class GatewayForegroundService : Service
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
+        Volatile.Write(ref _latestStartId, startId);
         string action = intent?.Action ?? ActionStart;
 
         // Satisfy Android's 5-second foreground service contract immediately before any async work.
@@ -142,41 +148,110 @@ public sealed class GatewayForegroundService : Service
         switch (action)
         {
             case ActionStop:
-                _ = Task.Run(StopGatewayAndSelfAsync);
+                _ = Task.Run(() => StopGatewayAndSelfAsync(startId));
                 return StartCommandResult.NotSticky;
 
             case ActionRotateNext:
-                _ = Task.Run(RotateNextAccountAsync);
+                _ = Task.Run(() => RotateNextAccountAsync(_serviceCts.Token));
                 return StartCommandResult.Sticky;
 
             case ActionRestart:
-                _ = Task.Run(RestartGatewayAsync);
+                _ = Task.Run(() => RestartGatewayAsync(_serviceCts.Token));
                 return StartCommandResult.Sticky;
 
             case ActionStart:
             default:
-                _ = Task.Run(StartOrEnsureGatewayAsync);
+                _ = Task.Run(() => StartOrEnsureGatewayAsync(_serviceCts.Token));
                 return StartCommandResult.Sticky;
         }
     }
 
     public override void OnDestroy()
     {
+        Volatile.Write(ref _destroying, 1);
         Locale.Changed -= OnLanguageChanged;
+
         try
         {
-            StopGatewayInternalAsync(CancellationToken.None).GetAwaiter().GetResult();
+            _serviceCts.Cancel();
         }
         catch
         {
-            // Best-effort cleanup on service destruction.
+            // Best-effort cancellation on service destruction.
+        }
+
+        StopAcpWatcher();
+        ReleaseWakeLock();
+
+        // Never synchronously block the Android main thread waiting on LifecycleGate or a 5s graceful stop
+        // (which triggers ANR). Capture the owned process and tear it down asynchronously with a tight bound.
+        SysProcess? owned = Interlocked.Exchange(ref _ownedProcess, null);
+        string? activeDataDir = _activeDataDir;
+        _activeDataDir = null;
+        _gatewayRunning = false;
+        _activeRequests = 0;
+        _queuedRequests = 0;
+
+        _ = Task.Run(() => TeardownOnDestroyAsync(owned, activeDataDir));
+        base.OnDestroy();
+    }
+
+    private async Task TeardownOnDestroyAsync(SysProcess? proc, string? activeDataDir)
+    {
+        try
+        {
+            AndroidGatewayStateBus.Publish(new GatewayHostState
+            {
+                Running = false,
+                AttachedExternal = false,
+                OwnedProcessId = null,
+                IntentionalStop = true,
+            });
+
+            if (proc is not null)
+            {
+                _stopRequestedFor = proc;
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+                        if (!string.IsNullOrWhiteSpace(activeDataDir))
+                        {
+                            await TrySendAcpServiceStopAsync(activeDataDir, stopCts.Token).ConfigureAwait(false);
+                        }
+
+                        try
+                        {
+                            await proc.WaitForExitAsync(stopCts.Token).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Fall through to fast owned-process termination.
+                        }
+
+                        if (!proc.HasExited)
+                        {
+                            proc.Kill(entireProcessTree: true);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Best-effort process cleanup on service destroy.
+                }
+                finally
+                {
+                    proc.Dispose();
+                }
+            }
         }
         finally
         {
-            ReleaseWakeLock();
+            DisposeLogWriter();
+            // Do not dispose _serviceCts while in-flight Start/Restart tasks may still link against its token;
+            // Cancel() above already released all callbacks and no timer/WaitHandle is allocated on _serviceCts.
         }
-
-        base.OnDestroy();
     }
 
     /// <summary>
@@ -216,12 +291,26 @@ public sealed class GatewayForegroundService : Service
             ("output_tail", _outputTail.Snapshot(20)));
     }
 
-    private async Task StartOrEnsureGatewayAsync()
+    private async Task StartOrEnsureGatewayAsync(CancellationToken ct)
     {
-        await LifecycleGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await StartGatewayLockedAsync(CancellationToken.None).ConfigureAwait(false);
+            await LifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when ((ex is SysOperationCanceledException or ObjectDisposedException) &&
+                                   (ct.IsCancellationRequested || Volatile.Read(ref _destroying) != 0))
+        {
+            return;
+        }
+
+        try
+        {
+            await StartGatewayLockedAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when ((ex is SysOperationCanceledException or ObjectDisposedException) &&
+                                   (ct.IsCancellationRequested || Volatile.Read(ref _destroying) != 0))
+        {
+            // Service destroyed while starting.
         }
         catch (Exception ex)
         {
@@ -236,14 +325,28 @@ public sealed class GatewayForegroundService : Service
         }
     }
 
-    private async Task RestartGatewayAsync()
+    private async Task RestartGatewayAsync(CancellationToken ct)
     {
-        await LifecycleGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await StopGatewayLockedAsync(CancellationToken.None).ConfigureAwait(false);
-            await Task.Delay(250).ConfigureAwait(false);
-            await StartGatewayLockedAsync(CancellationToken.None).ConfigureAwait(false);
+            await LifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when ((ex is SysOperationCanceledException or ObjectDisposedException) &&
+                                   (ct.IsCancellationRequested || Volatile.Read(ref _destroying) != 0))
+        {
+            return;
+        }
+
+        try
+        {
+            await StopGatewayLockedAsync(ct).ConfigureAwait(false);
+            await Task.Delay(250, ct).ConfigureAwait(false);
+            await StartGatewayLockedAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when ((ex is SysOperationCanceledException or ObjectDisposedException) &&
+                                   (ct.IsCancellationRequested || Volatile.Read(ref _destroying) != 0))
+        {
+            // Service destroyed while restarting.
         }
         catch (Exception ex)
         {
@@ -258,7 +361,7 @@ public sealed class GatewayForegroundService : Service
         }
     }
 
-    private async Task StopGatewayAndSelfAsync()
+    private async Task StopGatewayAndSelfAsync(int stopStartId)
     {
         try
         {
@@ -266,9 +369,13 @@ public sealed class GatewayForegroundService : Service
         }
         finally
         {
-            ReleaseWakeLock();
-            StopForeground(StopForegroundFlags.Remove);
-            StopSelf();
+            // Only remove foreground notification and stop the service if no newer start command arrived.
+            if (Volatile.Read(ref _latestStartId) == stopStartId)
+            {
+                ReleaseWakeLock();
+                StopForeground(StopForegroundFlags.Remove);
+                StopSelfResult(stopStartId);
+            }
         }
     }
 
@@ -301,10 +408,12 @@ public sealed class GatewayForegroundService : Service
             return;
         }
 
-        // 2. Check if another local instance is already serving on <FilesDir>/data/acp.sock.
-        StatusDto? externalStatus = await TryProbeLocalIpcStatusAsync(paths.DataDir, ct).ConfigureAwait(false);
+        // 2. Check if another local instance is already serving on effective <dataDir>/acp.sock.
+        string effectiveDataDir = PathResolutionRules.ResolveEffectiveDataDir(paths.ConfigFile, paths.DataDir);
+        StatusDto? externalStatus = await TryProbeLocalIpcStatusAsync(effectiveDataDir, ct).ConfigureAwait(false);
         if (externalStatus is { Running: true })
         {
+            _activeDataDir = effectiveDataDir;
             _localBaseUrl = ReadLocalBaseUrl(paths.ConfigFile);
             _gatewayRunning = true;
             _activeRequests = externalStatus.Active == true ? 1 : 0;
@@ -317,7 +426,7 @@ public sealed class GatewayForegroundService : Service
                 Status = externalStatus,
             });
             UpdateNotificationSafe();
-            StartAcpWatcher(paths.DataDir);
+            StartAcpWatcher(effectiveDataDir);
             return;
         }
 
@@ -341,24 +450,26 @@ public sealed class GatewayForegroundService : Service
                 ct).ConfigureAwait(false);
         }
 
+        effectiveDataDir = PathResolutionRules.ResolveEffectiveDataDir(paths.ConfigFile, paths.DataDir);
+        Directory.CreateDirectory(effectiveDataDir);
         _localBaseUrl = ReadLocalBaseUrl(paths.ConfigFile);
 
-        // 5. Rotate service.log at 8 MiB and spawn `libais2api_exec.so serve`.
-        RotateServiceLogIfNeeded(paths.ServiceLogFile, paths.ServiceLogRotatedFile);
+        // 5. Rotate service.log at 8 MiB and spawn `libais2api_exec.so serve` without overriding config.json data_dir.
+        string serviceLogFile = Path.Combine(effectiveDataDir, "service.log");
+        string serviceLogRotatedFile = Path.Combine(effectiveDataDir, "service.1.log");
+        RotateServiceLogIfNeeded(serviceLogFile, serviceLogRotatedFile);
 
         var psi = CreateGatewayProcessStartInfo(
             exe,
             paths.AppDir,
             caBundlePath,
-            ["serve", "--config", paths.ConfigFile, "--data-dir", paths.DataDir]);
+            ["serve", "--config", paths.ConfigFile]);
 
         SysProcess proc = SysProcess.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start local gateway '{exe}'.");
         int pid = proc.Id;
 
-        _logWriter?.Dispose();
-        var logStream = new FileStream(paths.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-        _logWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+        ReplaceLogWriter(serviceLogFile);
 
         _outputTail.Clear();
         long startedAt = SysEnvironment.TickCount64;
@@ -395,10 +506,20 @@ public sealed class GatewayForegroundService : Service
         };
 
         _ownedProcess = proc;
+        _activeDataDir = effectiveDataDir;
 
-        // 6. Wait for local Unix socket ACP readiness.
-        StatusDto? readyStatus = await WaitForLocalIpcReadyAsync(proc, paths.DataDir, TimeSpan.FromSeconds(12), ct)
-            .ConfigureAwait(false);
+        // 6. Wait for local Unix socket ACP readiness; terminate and clean up on failure to prevent orphan processes.
+        StatusDto? readyStatus;
+        try
+        {
+            readyStatus = await WaitForLocalIpcReadyAsync(proc, effectiveDataDir, TimeSpan.FromSeconds(12), ct)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await CleanupFailedSpawnLockedAsync(proc).ConfigureAwait(false);
+            throw;
+        }
 
         _gatewayRunning = true;
         _activeRequests = readyStatus?.Active == true ? 1 : 0;
@@ -412,7 +533,45 @@ public sealed class GatewayForegroundService : Service
             Status = readyStatus,
         });
         UpdateNotificationSafe();
-        StartAcpWatcher(paths.DataDir);
+        StartAcpWatcher(effectiveDataDir);
+    }
+
+    private async Task CleanupFailedSpawnLockedAsync(SysProcess proc)
+    {
+        _stopRequestedFor = proc;
+        try
+        {
+            if (!proc.HasExited)
+            {
+                proc.Kill(entireProcessTree: true);
+                using var killWait = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try
+                {
+                    await proc.WaitForExitAsync(killWait.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort wait after kill.
+                }
+            }
+        }
+        catch
+        {
+            // Ignore kill races if process already exited.
+        }
+        finally
+        {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _ownedProcess, null, proc), proc))
+            {
+                _activeDataDir = null;
+            }
+
+            proc.Dispose();
+            DisposeLogWriter();
+            _gatewayRunning = false;
+            _activeRequests = 0;
+            _queuedRequests = 0;
+        }
     }
 
     private async Task StopGatewayLockedAsync(CancellationToken ct)
@@ -429,8 +588,12 @@ public sealed class GatewayForegroundService : Service
 
         StopAcpWatcher();
 
-        SysProcess? proc = _ownedProcess;
+        SysProcess? proc = Interlocked.Exchange(ref _ownedProcess, null);
         PlatformPaths? paths = _resolvedPaths;
+        string? stopDataDir = _activeDataDir ?? (paths is not null
+            ? PathResolutionRules.ResolveEffectiveDataDir(paths.ConfigFile, paths.DataDir)
+            : null);
+        _activeDataDir = null;
         _stopRequestedFor = proc;
 
         if (proc is not null)
@@ -439,9 +602,9 @@ public sealed class GatewayForegroundService : Service
             {
                 if (!proc.HasExited)
                 {
-                    if (paths is not null)
+                    if (!string.IsNullOrWhiteSpace(stopDataDir))
                     {
-                        await TrySendAcpServiceStopAsync(paths.DataDir, ct).ConfigureAwait(false);
+                        await TrySendAcpServiceStopAsync(stopDataDir, ct).ConfigureAwait(false);
                     }
 
                     using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -465,10 +628,8 @@ public sealed class GatewayForegroundService : Service
             }
             finally
             {
-                _ownedProcess = null;
                 proc.Dispose();
-                _logWriter?.Dispose();
-                _logWriter = null;
+                DisposeLogWriter();
             }
         }
 
@@ -485,7 +646,7 @@ public sealed class GatewayForegroundService : Service
         UpdateNotificationSafe();
     }
 
-    private async Task RotateNextAccountAsync()
+    private async Task RotateNextAccountAsync(CancellationToken ct)
     {
         PlatformPaths? paths = _resolvedPaths ?? _platformPaths?.Resolve();
         if (paths is null)
@@ -493,12 +654,13 @@ public sealed class GatewayForegroundService : Service
             return;
         }
 
+        string effectiveDataDir = _activeDataDir ?? PathResolutionRules.ResolveEffectiveDataDir(paths.ConfigFile, paths.DataDir);
         try
         {
-            await using var client = CreateLocalAcpClient(paths.DataDir);
-            await client.ConnectAsync().ConfigureAwait(false);
-            await client.RotateNextAsync().ConfigureAwait(false);
-            StatusDto status = await client.GetStatusAsync().ConfigureAwait(false);
+            await using var client = CreateLocalAcpClient(effectiveDataDir);
+            await client.ConnectAsync(ct).ConfigureAwait(false);
+            await client.RotateNextAsync(ct).ConfigureAwait(false);
+            StatusDto status = await client.GetStatusAsync(ct).ConfigureAwait(false);
             ApplyStatusToNotification(status);
         }
         catch
@@ -742,6 +904,25 @@ public sealed class GatewayForegroundService : Service
         }
     }
 
+    private void ReplaceLogWriter(string serviceLogFile)
+    {
+        lock (_logWriterLock)
+        {
+            _logWriter?.Dispose();
+            var logStream = new FileStream(serviceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            _logWriter = new StreamWriter(logStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+        }
+    }
+
+    private void DisposeLogWriter()
+    {
+        lock (_logWriterLock)
+        {
+            _logWriter?.Dispose();
+            _logWriter = null;
+        }
+    }
+
     private void WriteLogLineSafe(string? line)
     {
         if (line is null)
@@ -749,7 +930,10 @@ public sealed class GatewayForegroundService : Service
             return;
         }
 
-        try { _logWriter?.WriteLine(line); } catch { }
+        lock (_logWriterLock)
+        {
+            try { _logWriter?.WriteLine(line); } catch { }
+        }
     }
 
     internal static SysProcessStartInfo CreateGatewayProcessStartInfo(

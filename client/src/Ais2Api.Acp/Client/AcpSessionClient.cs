@@ -112,15 +112,18 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private readonly HashSet<string> _subscribedTopics = new(StringComparer.Ordinal);
     private readonly List<(string Topic, Action<AcpEventPushEnvelope> Handler)> _eventHandlers = [];
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pendingPongs = new(StringComparer.Ordinal);
 
     private IAcpTransport? _transport;
     private CancellationTokenSource? _sessionCts;
     private Task? _readLoopTask;
     private Task? _keepAliveTask;
     private Task? _reconnectTask;
-    private TaskCompletionSource<byte[]>? _pendingPong;
+    private long _pingSequence;
     private long _nextStreamId = -1;
     private long _lastActivityTick;
+    private int _reconnecting;
     private int _disposed;
     private volatile AcpConnectionState _state = AcpConnectionState.Disconnected;
 
@@ -144,15 +147,17 @@ public sealed class AcpSessionClient : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        await _lifecycleLock.WaitAsync(linkedCts.Token).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (_state == AcpConnectionState.Connected && _transport is { IsConnected: true })
             {
                 return;
             }
 
-            await ConnectCoreAsync(isReconnect: false, cancellationToken).ConfigureAwait(false);
+            await ConnectCoreAsync(isReconnect: false, linkedCts.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -162,6 +167,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
     private async Task ConnectCoreAsync(bool isReconnect, CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         SetState(isReconnect ? AcpConnectionState.Reconnecting : AcpConnectionState.Connecting);
 
         IAcpTransport transport = _options.TransportFactory();
@@ -280,7 +286,22 @@ public sealed class AcpSessionClient : IAsyncDisposable
                 PasswordChangeRequired = authAck.PasswordChangeRequired;
             }
 
+            if (Volatile.Read(ref _disposed) != 0 || cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+
             _transport = transport;
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _transport, null, transport), transport))
+                {
+                    await transport.DisposeAsync().ConfigureAwait(false);
+                }
+
+                throw new ObjectDisposedException(nameof(AcpSessionClient));
+            }
+
             TouchActivity();
             var sessionCts = new CancellationTokenSource();
             _sessionCts = sessionCts;
@@ -290,8 +311,12 @@ public sealed class AcpSessionClient : IAsyncDisposable
         }
         catch
         {
-            await transport.DisposeAsync().ConfigureAwait(false);
-            if (!isReconnect)
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _transport, null, transport), transport) || !ReferenceEquals(_transport, transport))
+            {
+                await transport.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (!isReconnect && Volatile.Read(ref _disposed) == 0)
             {
                 SetState(AcpConnectionState.Disconnected);
             }
@@ -442,12 +467,15 @@ public sealed class AcpSessionClient : IAsyncDisposable
     public async Task<TimeSpan> PingAsync(CancellationToken cancellationToken = default)
     {
         IAcpTransport transport = EnsureConnectedTransport();
-        byte[] nonce = new byte[8];
+        byte[] nonce = new byte[16];
         long startTick = Environment.TickCount64;
-        BinaryPrimitives.WriteInt64LittleEndian(nonce, startTick);
+        long sequence = Interlocked.Increment(ref _pingSequence);
+        BinaryPrimitives.WriteInt64LittleEndian(nonce.AsSpan(0, 8), startTick);
+        BinaryPrimitives.WriteInt64LittleEndian(nonce.AsSpan(8, 8), sequence);
+        string nonceKey = Convert.ToHexString(nonce);
 
-        var pongTcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Interlocked.Exchange(ref _pendingPong, pongTcs);
+        var pongTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingPongs[nonceKey] = pongTcs;
 
         try
         {
@@ -455,11 +483,11 @@ public sealed class AcpSessionClient : IAsyncDisposable
                 .ConfigureAwait(false);
             TouchActivity();
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
             timeoutCts.CancelAfter(_options.KeepAliveTimeout);
 
-            byte[] echoed = await pongTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
-            if (!echoed.AsSpan().SequenceEqual(nonce))
+            string echoedKey = await pongTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            if (!string.Equals(echoedKey, nonceKey, StringComparison.Ordinal))
             {
                 throw new AcpProtocolException("acp_pong_mismatch", "Received Pong payload did not match Ping payload.");
             }
@@ -469,7 +497,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         }
         finally
         {
-            Interlocked.CompareExchange(ref _pendingPong, null, pongTcs);
+            _pendingPongs.TryRemove(new KeyValuePair<string, TaskCompletionSource<string>>(nonceKey, pongTcs));
         }
     }
 
@@ -637,8 +665,11 @@ public sealed class AcpSessionClient : IAsyncDisposable
                 break;
 
             case AcpFrameType.Pong:
-                TaskCompletionSource<byte[]>? waiter = Interlocked.Exchange(ref _pendingPong, null);
-                waiter?.TrySetResult(frame.Payload.ToArray());
+                string pongKey = Convert.ToHexString(frame.Payload.Span);
+                if (_pendingPongs.TryRemove(pongKey, out TaskCompletionSource<string>? waiter))
+                {
+                    waiter.TrySetResult(pongKey);
+                }
                 break;
         }
     }
@@ -810,86 +841,150 @@ public sealed class AcpSessionClient : IAsyncDisposable
             return;
         }
 
-        _reconnectTask = Task.Run(ReconnectLoopAsync);
+        if (Interlocked.CompareExchange(ref _reconnecting, 1, 0) == 0)
+        {
+            _reconnectTask = Task.Run(ReconnectLoopAsync);
+        }
     }
 
     private async Task ReconnectLoopAsync()
     {
-        SetState(AcpConnectionState.Reconnecting);
+        CancellationToken disposeCt = _disposeCts.Token;
+        bool stoppedOnAuth = false;
+        bool ownsReconnectFlag = true;
 
-        IReadOnlyList<TimeSpan> delays = _options.ReconnectDelays.Count > 0
-            ? _options.ReconnectDelays
-            : AcpSessionOptions.DefaultReconnectDelays;
-
-        int attempt = 0;
-        while (Volatile.Read(ref _disposed) == 0)
+        try
         {
-            TimeSpan delay = delays[Math.Min(attempt, delays.Count - 1)];
-            attempt++;
+            while (Volatile.Read(ref _disposed) == 0 && !disposeCt.IsCancellationRequested)
+            {
+                SetState(AcpConnectionState.Reconnecting);
 
-            try
-            {
-                await Task.Delay(delay).ConfigureAwait(false);
-            }
-            catch
-            {
-                return;
-            }
+                IReadOnlyList<TimeSpan> delays = _options.ReconnectDelays.Count > 0
+                    ? _options.ReconnectDelays
+                    : AcpSessionOptions.DefaultReconnectDelays;
 
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
-
-            try
-            {
-                await _lifecycleLock.WaitAsync().ConfigureAwait(false);
-                try
+                int attempt = 0;
+                bool reconnected = false;
+                while (Volatile.Read(ref _disposed) == 0 && !disposeCt.IsCancellationRequested)
                 {
-                    if (Volatile.Read(ref _disposed) != 0)
+                    TimeSpan delay = delays[Math.Min(attempt, delays.Count - 1)];
+                    attempt++;
+
+                    try
+                    {
+                        await Task.Delay(delay, disposeCt).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
                     {
                         return;
                     }
 
-                    await ConnectCoreAsync(isReconnect: true, CancellationToken.None).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _lifecycleLock.Release();
+                    if (Volatile.Read(ref _disposed) != 0 || disposeCt.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        await _lifecycleLock.WaitAsync(disposeCt).ConfigureAwait(false);
+                        try
+                        {
+                            if (Volatile.Read(ref _disposed) != 0 || disposeCt.IsCancellationRequested)
+                            {
+                                return;
+                            }
+
+                            if (_state == AcpConnectionState.Connected && _transport is { IsConnected: true })
+                            {
+                                // A manual ConnectAsync already restored a live session; exit without replacing it.
+                                return;
+                            }
+
+                            await ConnectCoreAsync(isReconnect: true, disposeCt).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _lifecycleLock.Release();
+                        }
+
+                        // Automatically restore previously subscribed topics.
+                        List<string> topics = GetSubscribedTopicsSnapshot();
+                        if (topics.Count > 0)
+                        {
+                            await CallAsync(
+                                    AcpMethods.EventsSubscribe,
+                                    new EventsSubscriptionRequest { Topics = topics },
+                                    AcpJsonContext.Default.EventsSubscriptionRequest,
+                                    AcpJsonContext.Default.EventsSubscriptionResponse,
+                                    disposeCt)
+                                .ConfigureAwait(false);
+                        }
+
+                        Reconnected?.Invoke();
+                        reconnected = true;
+                        break;
+                    }
+                    catch (OperationCanceledException) when (disposeCt.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                    {
+                        return;
+                    }
+                    catch (AcpAuthenticationException authEx)
+                    {
+                        stoppedOnAuth = true;
+                        SetState(AcpConnectionState.Disconnected);
+                        ReconnectFailed?.Invoke(authEx);
+                        return;
+                    }
+                    catch
+                    {
+                        // Continue exponential backoff until reconnected or disposed.
+                    }
                 }
 
-                // Automatically restore previously subscribed topics.
-                List<string> topics = GetSubscribedTopicsSnapshot();
-                if (topics.Count > 0)
+                if (!reconnected)
                 {
-                    await CallAsync(
-                            AcpMethods.EventsSubscribe,
-                            new EventsSubscriptionRequest { Topics = topics },
-                            AcpJsonContext.Default.EventsSubscriptionRequest,
-                            AcpJsonContext.Default.EventsSubscriptionResponse)
-                        .ConfigureAwait(false);
+                    return;
                 }
 
-                Reconnected?.Invoke();
-                return;
+                // Release single-flight flag and double-check that the newly established transport did not
+                // already drop while we were finishing resubscription/notification.
+                ownsReconnectFlag = false;
+                Volatile.Write(ref _reconnecting, 0);
+                if (stoppedOnAuth
+                    || !_options.AutoReconnect
+                    || Volatile.Read(ref _disposed) != 0
+                    || disposeCt.IsCancellationRequested
+                    || _transport is not null)
+                {
+                    return;
+                }
+
+                if (Interlocked.CompareExchange(ref _reconnecting, 1, 0) != 0)
+                {
+                    return;
+                }
+
+                ownsReconnectFlag = true;
             }
-            catch (AcpAuthenticationException authEx)
+        }
+        finally
+        {
+            if (ownsReconnectFlag)
             {
-                SetState(AcpConnectionState.Disconnected);
-                ReconnectFailed?.Invoke(authEx);
-                return;
-            }
-            catch
-            {
-                // Continue exponential backoff until reconnected or disposed.
+                Volatile.Write(ref _reconnecting, 0);
             }
         }
     }
 
     private void FailAllPending(Exception exception)
     {
-        TaskCompletionSource<byte[]>? pongWaiter = Interlocked.Exchange(ref _pendingPong, null);
-        pongWaiter?.TrySetException(exception);
+        foreach (KeyValuePair<string, TaskCompletionSource<string>> pair in _pendingPongs)
+        {
+            if (_pendingPongs.TryRemove(pair.Key, out TaskCompletionSource<string>? pongWaiter))
+            {
+                pongWaiter.TrySetException(exception);
+            }
+        }
 
         foreach (KeyValuePair<uint, PendingCall> pair in _pendingCalls)
         {
@@ -993,6 +1088,11 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
     private void SetState(AcpConnectionState next)
     {
+        if (Volatile.Read(ref _disposed) != 0 && next != AcpConnectionState.Closed)
+        {
+            return;
+        }
+
         if (_state == next)
         {
             return;
@@ -1010,6 +1110,15 @@ public sealed class AcpSessionClient : IAsyncDisposable
         }
 
         SetState(AcpConnectionState.Closed);
+
+        try
+        {
+            await _disposeCts.CancelAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort cancellation during dispose.
+        }
 
         CancellationTokenSource? sessionCts = Interlocked.Exchange(ref _sessionCts, null);
         if (sessionCts is not null)
@@ -1048,6 +1157,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         }
 
         sessionCts?.Dispose();
+        _disposeCts.Dispose();
         _lifecycleLock.Dispose();
     }
 

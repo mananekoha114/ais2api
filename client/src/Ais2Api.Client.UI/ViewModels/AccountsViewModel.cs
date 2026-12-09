@@ -823,12 +823,13 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
             QuotaStatusDto status = refresh
                 ? await session.RefreshQuotasAsync().ConfigureAwait(false)
                 : await session.GetQuotasStatusAsync().ConfigureAwait(false);
-            ApplyQuotas(status, null);
+            Context.Dispatcher.Post(() => ApplyQuotas(status, null));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // The table keeps the saved quota data; the expander reports the failure.
-            ApplyQuotas(_quotas, FormatException(ex));
+            string formatted = FormatException(ex);
+            Context.Dispatcher.Post(() => ApplyQuotas(_quotas, formatted));
         }
     }
 

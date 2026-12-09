@@ -138,4 +138,14 @@ public sealed class LocaleTests
         GatewayNotificationContent busy = GatewayNotificationFormatter.Format("http://127.0.0.1:18451/", isRunning: true, activeRequests: 2, queuedRequests: 1, activeAccountLabel: "Demo");
         Assert.Equal("127.0.0.1:18451 · Generating 2 · queued 1 · Demo", busy.Body);
     }
+
+    [Fact]
+    public void CultureFor_FallsBackToInvariantCulture_WhenIcuCultureIsUnavailable()
+    {
+        CultureInfo enFallback = Locale.CultureFor(ClientLanguage.En, static name => throw new CultureNotFoundException(name));
+        CultureInfo zhFallback = Locale.CultureFor(ClientLanguage.ZhCn, static name => throw new CultureNotFoundException(name));
+
+        Assert.Equal(CultureInfo.InvariantCulture, enFallback);
+        Assert.Equal(CultureInfo.InvariantCulture, zhFallback);
+    }
 }

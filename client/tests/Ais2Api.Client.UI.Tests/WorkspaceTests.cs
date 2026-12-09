@@ -55,7 +55,7 @@ public sealed class WorkspaceTests
     }
 
     [Fact]
-    public async Task AddGatewayDialog_StaysOpenOnAFailure_AndTheCardShowsTheLastError()
+    public async Task AddGatewayDialog_StaysOpenOnAFailure_RollsBackNewProfileAndSecret_AndExistingCardShowsLastError()
     {
         var (ctx, _, _, _, _, _) = TestContextFactory.Create(
             static (_, _) => throw new InvalidOperationException("pipe not found"));
@@ -63,24 +63,94 @@ public sealed class WorkspaceTests
         WorkspaceConnectViewModel workspace = shell.WorkspaceConnect;
         AddGatewayViewModel form = workspace.AddGateway;
 
-        // An invalid remote address never adds a profile.
+        // Pre-seed an existing profile so we also verify ActiveGatewayId restoration on rollback.
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "existing-remote",
+            Name = "Existing Remote",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://existing.example.com:18451/api/acp/v1",
+        });
+        ctx.Workspace.SetActiveGateway("existing-remote");
+        workspace.RefreshProfiles();
+
+        // 1. An invalid remote address never adds a profile.
         form.KindIndex = 1;
         Assert.True(form.IsRemote);
         form.RemoteEndpoint = "not a url";
         form.RemoteAdminKey = "secret-key";
         Assert.False(await form.SubmitAsync());
         Assert.True(form.HasError);
-        Assert.Empty(ctx.Workspace.GetGateways());
+        Assert.Single(ctx.Workspace.GetGateways());
 
-        // A local gateway that cannot be reached keeps its profile, with the error on its card.
+        // 2. A remote gateway that fails to connect rolls back the new profile, saved secret, and ActiveGatewayId.
+        form.RemoteEndpoint = "wss://unreachable.example.com:18451/api/acp/v1";
+        form.RemoteAdminKey = "secret-key";
+        form.RememberCredential = true;
+        Assert.False(await form.SubmitAsync());
+        Assert.True(form.HasError);
+        Assert.True(form.CanClose);
+        Assert.Equal("existing-remote", ctx.Workspace.ActiveGatewayId);
+        Assert.Single(ctx.Workspace.GetGateways());
+
+        // 3. A local gateway that fails to connect during add rolls back cleanly too.
         form.KindIndex = 0;
         Assert.False(await form.SubmitAsync());
         Assert.True(form.HasError);
         Assert.True(form.CanClose);
+        Assert.Equal("existing-remote", ctx.Workspace.ActiveGatewayId);
+        Assert.Null(ctx.Workspace.GetGateway(WorkspaceConnectViewModel.LocalProfileId));
+
+        // 4. Reconnecting an already-saved profile that cannot be reached records the error on its card.
+        GatewayProfileItemViewModel existingCard = Assert.Single(workspace.Profiles);
+        await workspace.ConnectProfileAsync(existingCard);
+        Assert.False(existingCard.IsConnected);
+        Assert.True(existingCard.HasError);
+        Assert.Contains("pipe not found", existingCard.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AddGatewayDialog_AndOnboarding_EnforceQ2CleartextOptIn_AndShowBadge()
+    {
+        await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => gateway.ClientTransport);
+        await using var shell = new MainShellViewModel(ctx);
+        WorkspaceConnectViewModel workspace = shell.WorkspaceConnect;
+        AddGatewayViewModel form = workspace.AddGateway;
+
+        form.KindIndex = 1;
+        form.RemoteName = "LAN Gateway";
+        form.RemoteEndpoint = "ws://192.168.1.42:18451/api/acp/v1";
+        form.RemoteAdminKey = "lan-secret-2026";
+
+        // Default blocked for new non-loopback cleartext endpoint until user opts in.
+        Assert.True(form.IsInsecureCleartextEndpoint);
+        Assert.False(form.AllowInsecureCleartext);
+        Assert.False(form.CanSubmit);
+        Assert.False(await form.SubmitAsync());
+        Assert.True(form.HasError);
+        Assert.Empty(ctx.Workspace.GetGateways());
+
+        // Opting in allows connecting, persists AllowInsecureCleartext = true, and flags the card.
+        form.AllowInsecureCleartext = true;
+        Assert.True(form.CanSubmit);
+        Assert.True(await form.SubmitAsync(), form.Error);
+
         GatewayProfileItemViewModel card = Assert.Single(workspace.Profiles);
-        Assert.False(card.IsConnected);
-        Assert.True(card.HasError);
-        Assert.Contains("pipe not found", card.LastError, StringComparison.Ordinal);
+        Assert.True(card.IsInsecureCleartext);
+        Assert.True(ctx.Workspace.GetGateway(card.Id)!.Profile.AllowInsecureCleartext);
+
+        // OnboardingViewModel enforces the same Q2 guard for non-loopback ws://.
+        var onboarding = new OnboardingViewModel(ctx, workspace)
+        {
+            IsRemote = true,
+            RemoteEndpoint = "http://10.0.0.5:18451",
+            RemoteAdminKey = "lan-secret-2026",
+        };
+        Assert.True(onboarding.IsInsecureCleartextEndpoint);
+        Assert.False(onboarding.CanSubmit);
+        Assert.False(await onboarding.SubmitAsync());
+        Assert.True(onboarding.HasError);
     }
 
     [Fact]

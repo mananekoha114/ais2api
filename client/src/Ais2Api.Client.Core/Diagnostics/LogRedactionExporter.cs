@@ -44,21 +44,82 @@ public static partial class LogRedactionExporter
         "user_email",
     };
 
+    private static readonly HashSet<string> SafeCookieConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cookie_import_max_accounts",
+        "cookie_import_timeout_seconds",
+    };
+
     private static readonly HashSet<string> SecretKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "cookie",
         "cookies",
         "authorization",
+        "proxy-authorization",
+        "proxy_authorization",
         "api_key",
+        "apikey",
+        "x-api-key",
+        "x-goog-api-key",
+        "x-cookie-import-key",
         "admin_key",
         "cookie_import_key",
         "access_token",
+        "accesstoken",
         "refresh_token",
+        "refreshtoken",
         "token",
         "password",
         "passphrase",
         "secret",
+        "thoughtsignature",
+        "thought_signature",
     };
+
+    private static readonly string[] SecretKeyFragments =
+    [
+        "password",
+        "passphrase",
+        "secret",
+        "cookie",
+        "authorization",
+        "api_key",
+        "api-key",
+        "apikey",
+        "admin_key",
+        "admin-key",
+        "thoughtsignature",
+        "thought_signature",
+    ];
+
+    internal static bool IsSecretPropertyName(string propertyName)
+    {
+        if (string.IsNullOrEmpty(propertyName) || SafeCookieConfigKeys.Contains(propertyName))
+        {
+            return false;
+        }
+
+        if (SecretKeys.Contains(propertyName))
+        {
+            return true;
+        }
+
+        string lower = propertyName.ToLowerInvariant();
+        if (lower.EndsWith("_token", StringComparison.Ordinal) || lower.EndsWith("-token", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        foreach (string fragment in SecretKeyFragments)
+        {
+            if (lower.Contains(fragment, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Redacts <paramref name="lines"/> and joins them with LF line endings.
@@ -135,6 +196,12 @@ public static partial class LogRedactionExporter
         Dictionary<string, string> accounts,
         Dictionary<string, string> requests)
     {
+        if (!string.IsNullOrEmpty(propertyName) && IsSecretPropertyName(propertyName))
+        {
+            writer.WriteStringValue("<redacted>");
+            return;
+        }
+
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
@@ -198,7 +265,7 @@ public static partial class LogRedactionExporter
                 return "<email>";
             }
 
-            if (SecretKeys.Contains(propertyName))
+            if (IsSecretPropertyName(propertyName))
             {
                 return "<redacted>";
             }

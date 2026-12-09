@@ -58,7 +58,7 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
         _sessionSecrets.TryRemove(key, out _);
         lock (_fileLock)
         {
-            Dictionary<string, string> map = LoadMapLocked();
+            Dictionary<string, string> map = LoadMapLocked(throwOnError: true);
             map[key] = secret;
             SaveMapLocked(map);
         }
@@ -78,7 +78,7 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
 
         lock (_fileLock)
         {
-            Dictionary<string, string> map = LoadMapLocked();
+            Dictionary<string, string> map = LoadMapLocked(throwOnError: false);
             map.TryGetValue(key, out string? persisted);
             return ValueTask.FromResult(persisted);
         }
@@ -92,7 +92,7 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
         _sessionSecrets.TryRemove(key, out _);
         lock (_fileLock)
         {
-            Dictionary<string, string> map = LoadMapLocked();
+            Dictionary<string, string> map = LoadMapLocked(throwOnError: true);
             if (map.Remove(key))
             {
                 SaveMapLocked(map);
@@ -153,6 +153,11 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
                 {
                     if (output.PbData != IntPtr.Zero)
                     {
+                        if (output.CbData > 0)
+                        {
+                            CryptographicOperations.ZeroMemory(new Span<byte>((void*)output.PbData, (int)output.CbData));
+                        }
+
                         LocalFree(output.PbData);
                     }
                 }
@@ -196,6 +201,11 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
                 {
                     if (output.PbData != IntPtr.Zero)
                     {
+                        if (output.CbData > 0)
+                        {
+                            CryptographicOperations.ZeroMemory(new Span<byte>((void*)output.PbData, (int)output.CbData));
+                        }
+
                         LocalFree(output.PbData);
                     }
                 }
@@ -203,7 +213,7 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
         }
     }
 
-    private Dictionary<string, string> LoadMapLocked()
+    private Dictionary<string, string> LoadMapLocked(bool throwOnError)
     {
         if (!File.Exists(_dpapiFile))
         {
@@ -216,8 +226,20 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
             byte[] plaintext = UnprotectBytes(encrypted);
             try
             {
-                return JsonSerializer.Deserialize(plaintext, DesktopJsonContext.Default.DictionaryStringString)
-                    ?? new Dictionary<string, string>(StringComparer.Ordinal);
+                Dictionary<string, string>? decoded = JsonSerializer.Deserialize(
+                    plaintext,
+                    DesktopJsonContext.Default.DictionaryStringString);
+                if (decoded is null)
+                {
+                    if (throwOnError)
+                    {
+                        throw new InvalidDataException("DPAPI credential vault payload deserialized to null.");
+                    }
+
+                    return new Dictionary<string, string>(StringComparer.Ordinal);
+                }
+
+                return new Dictionary<string, string>(decoded, StringComparer.Ordinal);
             }
             finally
             {
@@ -226,6 +248,11 @@ public sealed partial class WindowsDpapiCredentialVault : ICredentialVault
         }
         catch
         {
+            if (throwOnError)
+            {
+                throw;
+            }
+
             return new Dictionary<string, string>(StringComparer.Ordinal);
         }
     }

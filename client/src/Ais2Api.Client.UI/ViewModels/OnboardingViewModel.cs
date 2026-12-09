@@ -65,7 +65,7 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
         [new SegmentOption(Tr.OnboardingModeLocalRecommended, "server"), new SegmentOption(Tr.GatewayKindRemote, "cloud")];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ModeIndex), nameof(IsLocal), nameof(CanSubmit))]
+    [NotifyPropertyChangedFor(nameof(ModeIndex), nameof(IsLocal), nameof(IsInsecureCleartextEndpoint), nameof(CanSubmit))]
     private bool _isRemote;
 
     public bool IsLocal => !IsRemote;
@@ -83,7 +83,7 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
     private string _remoteName = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSubmit))]
+    [NotifyPropertyChangedFor(nameof(IsInsecureCleartextEndpoint), nameof(CanSubmit))]
     private string _remoteEndpoint = AddGatewayViewModel.DefaultRemoteEndpoint;
 
     [ObservableProperty]
@@ -92,6 +92,21 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
 
     [ObservableProperty]
     private bool _rememberCredential = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSubmit))]
+    private bool _allowInsecureCleartext;
+
+    public bool IsInsecureCleartextEndpoint =>
+        IsRemote && GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(RemoteEndpoint);
+
+    partial void OnRemoteEndpointChanged(string value)
+    {
+        if (!GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(value) && AllowInsecureCleartext)
+        {
+            AllowInsecureCleartext = false;
+        }
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSubmit), nameof(CanEdit), nameof(CanClose))]
@@ -133,7 +148,7 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
     public OnboardingFollowUp FollowUp { get; private set; } = OnboardingFollowUp.None;
 
     public bool CanSubmit => IsReadyStep || (!IsBusy && (IsRemote
-        ? RemoteEndpoint.Trim().Length > 0 && RemoteAdminKey.Length > 0
+        ? RemoteEndpoint.Trim().Length > 0 && RemoteAdminKey.Length > 0 && (!IsInsecureCleartextEndpoint || AllowInsecureCleartext)
         : SupportsLocal));
 
     public string? SubmitText => IsReadyStep ? Tr.Done : Tr.StartAndConnect;
@@ -162,6 +177,12 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
             return true;
         }
 
+        if (IsInsecureCleartextEndpoint && !AllowInsecureCleartext)
+        {
+            Error = Tr.InsecureCleartextBlocked;
+            return false;
+        }
+
         if (!CanSubmit)
         {
             return false;
@@ -179,19 +200,23 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
                     RemoteName,
                     RemoteEndpoint,
                     RemoteAdminKey,
-                    RememberCredential);
+                    RememberCredential,
+                    AllowInsecureCleartext);
                 RemoteAdminKey = string.Empty;
             }
             else
             {
+                string dataDir = _workspaceConnect.DefaultLocalDataDir;
                 if (_context.LocalGatewayHost is { IsSupported: true } host)
                 {
                     StatusText = Tr.OnboardingStartingLocal;
-                    await host.StartOrAttachAsync();
+                    GatewayBootstrapResult bootstrap = await host.StartOrAttachAsync();
+                    dataDir = !string.IsNullOrWhiteSpace(bootstrap.DataDir)
+                        ? bootstrap.DataDir
+                        : PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
                 }
 
                 StatusText = Tr.OnboardingConnectingLocal;
-                string dataDir = _context.LocalGatewayHost?.Paths.DataDir ?? _workspaceConnect.DefaultLocalDataDir;
                 session = await _workspaceConnect.AddLocalGatewayAsync(Tr.DefaultLocalProfileName, dataDir);
             }
 

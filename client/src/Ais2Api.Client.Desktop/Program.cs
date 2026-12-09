@@ -52,16 +52,58 @@ public static class Program
 
         // 4. Boot the Avalonia desktop shell (Fluent2Theme).
         TrayService? trayService = null;
+        MainShellViewModel? desktopShell = null;
         using var systemIntegration = new DesktopSystemIntegration();
         using var visibilitySource = new DesktopWindowVisibilitySource();
         try
         {
-            AppBuilder builder = BuildAvaloniaApp(paths, resolved, singleInstance, systemIntegration, visibilitySource, events, ts => trayService = ts);
+            AppBuilder builder = BuildAvaloniaApp(
+                paths,
+                resolved,
+                singleInstance,
+                systemIntegration,
+                visibilitySource,
+                events,
+                ts => trayService = ts,
+                sh => desktopShell = sh);
             return builder.StartWithClassicDesktopLifetime(args);
         }
         finally
         {
             trayService?.Dispose();
+            if (desktopShell is not null)
+            {
+                try
+                {
+                    if (desktopShell.Context.LocalGatewayHost is { IsSupported: true } host)
+                    {
+                        if (host.CurrentState.Running && !host.CurrentState.AttachedExternal)
+                        {
+                            using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                            using (desktopShell.NotificationCenter.BeginIntentionalLocalLifecycle())
+                            {
+                                host.StopOwnedAsync(stopCts.Token).GetAwaiter().GetResult();
+                            }
+                        }
+
+                        host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    }
+                }
+                catch
+                {
+                    // Best-effort local host cleanup during desktop exit.
+                }
+
+                try
+                {
+                    desktopShell.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    // Best-effort shell cleanup during desktop exit.
+                }
+            }
+
             singleInstance.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }
@@ -198,13 +240,19 @@ public static class Program
         DesktopSystemIntegration systemIntegration,
         DesktopWindowVisibilitySource visibilitySource,
         IClientEventLog events,
-        Action<TrayService> onTrayCreated)
+        Action<TrayService> onTrayCreated,
+        Action<MainShellViewModel> onShellCreated)
     {
         return AppBuilder.Configure(() =>
             {
                 var app = new Ais2ApiApp
                 {
-                    ShellFactory = () => CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource, events),
+                    ShellFactory = () =>
+                    {
+                        MainShellViewModel shell = CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource, events);
+                        onShellCreated(shell);
+                        return shell;
+                    },
                     ConfigureDesktopWindow = (window, shell) =>
                     {
                         window.Icon = DesktopIcons.Load();

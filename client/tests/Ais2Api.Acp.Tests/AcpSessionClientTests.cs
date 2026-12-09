@@ -551,6 +551,188 @@ public sealed class AcpSessionClientTests
         }
     }
 
+    [Fact]
+    public async Task DisposeAsync_CancelsPendingReconnectDelayImmediately()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        var reconnectingTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+        });
+
+        var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = true,
+            ReconnectDelays = [TimeSpan.FromSeconds(30)],
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+        client.StateChanged += state =>
+        {
+            if (state == AcpConnectionState.Reconnecting)
+            {
+                reconnectingTcs.TrySetResult();
+            }
+        };
+
+        await client.ConnectAsync();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Drop the server connection so ReconnectLoopAsync enters the 30-second Task.Delay.
+        await serverT.CloseAsync();
+        await reconnectingTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        sw.Stop();
+
+        Assert.Equal(AcpConnectionState.Closed, client.State);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"DisposeAsync took {sw.Elapsed.TotalMilliseconds:F0}ms instead of cancelling immediately.");
+    }
+
+    [Fact]
+    public async Task ManualConnect_WinsOverBackgroundReconnect_WithoutOverwritingLiveSession()
+    {
+        int factoryCalls = 0;
+        var reconnectingTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DuplexPipeAcpTransport? firstServer = null;
+        DuplexPipeAcpTransport? secondServer = null;
+        var serverTasks = new List<Task>();
+
+        IAcpTransport Factory()
+        {
+            int call = Interlocked.Increment(ref factoryCalls);
+            (DuplexPipeAcpTransport c, DuplexPipeAcpTransport s) = DuplexPipeAcpTransport.CreatePair("ipc");
+            s.ConnectAsync().GetAwaiter().GetResult();
+            if (call == 1)
+            {
+                firstServer = s;
+            }
+            else if (call == 2)
+            {
+                secondServer = s;
+            }
+
+            serverTasks.Add(Task.Run(async () =>
+            {
+                await CompleteIpcHandshakeAsync(s);
+                while (true)
+                {
+                    AcpFrame? f = await s.ReadFrameAsync();
+                    if (f is null)
+                    {
+                        break;
+                    }
+
+                    if (f.Value.Type == AcpFrameType.Ping)
+                    {
+                        await s.WriteFrameAsync(new AcpFrame(AcpFrameType.Pong, 0, f.Value.Payload));
+                    }
+                }
+            }));
+            return c;
+        }
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = Factory,
+            AutoReconnect = true,
+            ReconnectDelays = [TimeSpan.FromMilliseconds(150)],
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+        client.StateChanged += state =>
+        {
+            if (state == AcpConnectionState.Reconnecting)
+            {
+                reconnectingTcs.TrySetResult();
+            }
+        };
+
+        await client.ConnectAsync();
+        await firstServer!.CloseAsync();
+        await reconnectingTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Manual ConnectAsync runs before the 150ms auto-reconnect delay elapses.
+        await client.ConnectAsync();
+        Assert.Equal(AcpConnectionState.Connected, client.State);
+        Assert.Equal(2, Volatile.Read(ref factoryCalls));
+
+        // Wait past the background reconnect delay and verify it did NOT create a third transport or replace the live session.
+        await Task.Delay(300);
+        Assert.Equal(2, Volatile.Read(ref factoryCalls));
+        Assert.Equal(AcpConnectionState.Connected, client.State);
+        TimeSpan rtt = await client.PingAsync();
+        Assert.True(rtt >= TimeSpan.Zero);
+
+        if (secondServer is not null)
+        {
+            await secondServer.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentPingAsync_MatchesOutOfOrderPongByUniqueNonce()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        const int pingCount = 5;
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+
+            var pings = new List<AcpFrame>(pingCount);
+            for (int i = 0; i < pingCount; i++)
+            {
+                AcpFrame? frame = await serverT.ReadFrameAsync();
+                Assert.NotNull(frame);
+                Assert.Equal(AcpFrameType.Ping, frame.Value.Type);
+                pings.Add(frame.Value);
+            }
+
+            // Reply in reverse order to ensure each PingAsync matches its own unique nonce.
+            for (int i = pings.Count - 1; i >= 0; i--)
+            {
+                await serverT.WriteFrameAsync(new AcpFrame(AcpFrameType.Pong, 0, pings[i].Payload));
+            }
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        await client.ConnectAsync();
+
+        Task<TimeSpan>[] tasks = Enumerable.Range(0, pingCount)
+            .Select(_ => client.PingAsync())
+            .ToArray();
+
+        TimeSpan[] rtts = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(rtts, static rtt => Assert.True(rtt >= TimeSpan.Zero));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WebSocketAcpTransport_CloseAsyncAndDisposeAsync_AreIdempotentAndSafe()
+    {
+        var transport = new WebSocketAcpTransport(new Uri("ws://127.0.0.1:18451/api/acp/v1"));
+        await Task.WhenAll(
+            transport.CloseAsync().AsTask(),
+            transport.CloseAsync().AsTask(),
+            transport.DisposeAsync().AsTask(),
+            transport.DisposeAsync().AsTask());
+
+        Assert.False(transport.IsConnected);
+        await Assert.ThrowsAsync<AcpDisconnectedException>(() =>
+            transport.WriteFrameAsync(new AcpFrame(AcpFrameType.Ping, 0, new byte[] { 1, 2, 3 })).AsTask());
+    }
+
     private static ValueTask SendJsonAsync<T>(
         IAcpTransport transport,
         AcpFrameType type,

@@ -60,7 +60,7 @@ public sealed class AesFileCredentialVault : ICredentialVault
         _sessionSecrets.TryRemove(key, out _);
         lock (_fileLock)
         {
-            Dictionary<string, string> map = LoadPersistedMapLocked();
+            Dictionary<string, string> map = LoadPersistedMapLocked(throwOnError: true);
             map[key] = secret;
             SavePersistedMapLocked(map);
         }
@@ -80,7 +80,7 @@ public sealed class AesFileCredentialVault : ICredentialVault
 
         lock (_fileLock)
         {
-            Dictionary<string, string> map = LoadPersistedMapLocked();
+            Dictionary<string, string> map = LoadPersistedMapLocked(throwOnError: false);
             map.TryGetValue(key, out string? persisted);
             return ValueTask.FromResult(persisted);
         }
@@ -94,7 +94,7 @@ public sealed class AesFileCredentialVault : ICredentialVault
         _sessionSecrets.TryRemove(key, out _);
         lock (_fileLock)
         {
-            Dictionary<string, string> map = LoadPersistedMapLocked();
+            Dictionary<string, string> map = LoadPersistedMapLocked(throwOnError: true);
             if (map.Remove(key))
             {
                 SavePersistedMapLocked(map);
@@ -119,25 +119,47 @@ public sealed class AesFileCredentialVault : ICredentialVault
         return ValueTask.CompletedTask;
     }
 
-    private Dictionary<string, string> LoadPersistedMapLocked()
+    private Dictionary<string, string> LoadPersistedMapLocked(bool throwOnError)
     {
-        if (!File.Exists(_vaultFile) || !File.Exists(_keyFile))
+        if (!File.Exists(_vaultFile))
         {
             return new Dictionary<string, string>(StringComparer.Ordinal);
         }
 
-        byte[] key = File.ReadAllBytes(_keyFile);
-        if (key.Length != KeySize)
+        if (!File.Exists(_keyFile))
         {
+            if (throwOnError)
+            {
+                throw new CryptographicException("Credential vault key file is missing; refusing to overwrite existing vault.");
+            }
+
             return new Dictionary<string, string>(StringComparer.Ordinal);
         }
 
+        byte[]? key = null;
         try
         {
+            key = File.ReadAllBytes(_keyFile);
+            if (key.Length != KeySize)
+            {
+                if (throwOnError)
+                {
+                    throw new CryptographicException(
+                        $"Credential vault key file has invalid length ({key.Length} bytes; expected {KeySize}).");
+                }
+
+                return new Dictionary<string, string>(StringComparer.Ordinal);
+            }
+
             byte[] blob = File.ReadAllBytes(_vaultFile);
             int headerLen = FileMagic.Length + NonceSize + TagSize;
             if (blob.Length < headerLen || !blob.AsSpan(0, FileMagic.Length).SequenceEqual(FileMagic))
             {
+                if (throwOnError)
+                {
+                    throw new InvalidDataException("Credential vault file header is invalid.");
+                }
+
                 return new Dictionary<string, string>(StringComparer.Ordinal);
             }
 
@@ -150,21 +172,41 @@ public sealed class AesFileCredentialVault : ICredentialVault
             {
                 using var aes = new AesGcm(key, TagSize);
                 aes.Decrypt(nonce, cipher, tag, plaintext, blob.AsSpan(0, FileMagic.Length + NonceSize));
-                return JsonSerializer.Deserialize(plaintext, DesktopJsonContext.Default.DictionaryStringString)
-                    ?? new Dictionary<string, string>(StringComparer.Ordinal);
-            }
-            catch
-            {
-                return new Dictionary<string, string>(StringComparer.Ordinal);
+                Dictionary<string, string>? decoded = JsonSerializer.Deserialize(
+                    plaintext,
+                    DesktopJsonContext.Default.DictionaryStringString);
+                if (decoded is null)
+                {
+                    if (throwOnError)
+                    {
+                        throw new InvalidDataException("Credential vault JSON payload deserialized to null.");
+                    }
+
+                    return new Dictionary<string, string>(StringComparer.Ordinal);
+                }
+
+                return new Dictionary<string, string>(decoded, StringComparer.Ordinal);
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(plaintext);
             }
         }
+        catch
+        {
+            if (throwOnError)
+            {
+                throw;
+            }
+
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
+            if (key is not null)
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
         }
     }
 
@@ -172,9 +214,10 @@ public sealed class AesFileCredentialVault : ICredentialVault
     {
         Directory.CreateDirectory(_stateDir);
         byte[] key = GetOrCreateKeyLocked();
-        byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(map, DesktopJsonContext.Default.DictionaryStringString);
+        byte[]? plaintext = null;
         try
         {
+            plaintext = JsonSerializer.SerializeToUtf8Bytes(map, DesktopJsonContext.Default.DictionaryStringString);
             int headerLen = FileMagic.Length + NonceSize + TagSize;
             byte[] output = new byte[headerLen + plaintext.Length];
             FileMagic.CopyTo(output, 0);
@@ -189,7 +232,11 @@ public sealed class AesFileCredentialVault : ICredentialVault
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(plaintext);
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+
             CryptographicOperations.ZeroMemory(key);
         }
     }
@@ -203,12 +250,24 @@ public sealed class AesFileCredentialVault : ICredentialVault
             {
                 return existing;
             }
+
+            CryptographicOperations.ZeroMemory(existing);
+            throw new CryptographicException(
+                $"Existing credential vault key file has unexpected length ({existing.Length} bytes; expected {KeySize}).");
         }
 
         byte[] generated = new byte[KeySize];
         RandomNumberGenerator.Fill(generated);
-        WritePrivateAtomicFile(_keyFile, generated);
-        return generated;
+        try
+        {
+            WritePrivateAtomicFile(_keyFile, generated);
+            return generated;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(generated);
+            throw;
+        }
     }
 
     internal static void WritePrivateAtomicFile(string path, byte[] data)

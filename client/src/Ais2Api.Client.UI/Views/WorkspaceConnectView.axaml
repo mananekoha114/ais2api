@@ -79,6 +79,11 @@
                   <c:ShrinkFirstPanel Spacing="8">
                     <TextBlock Classes="truncate" VerticalAlignment="Center" Text="{Binding Name}" />
                     <c:StatusBadge VerticalAlignment="Center"
+                                   Tone="Caution"
+                                   Text="{x:Static l:Tr.InsecureCleartextBadge}"
+                                   ToolTip.Tip="{x:Static l:Tr.InsecureCleartextTooltip}"
+                                   IsVisible="{Binding IsInsecureCleartext}" />
+                    <c:StatusBadge VerticalAlignment="Center"
                                    Tone="Neutral"
                                    Text="{x:Static l:Tr.CurrentGateway}"
                                    IsVisible="{Binding IsActive}" />
