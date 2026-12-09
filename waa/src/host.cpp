@@ -237,6 +237,7 @@ void Agent::load(RealmHost &realm, const Loader &loader, std::string address, do
     ++pending_;
     auto done = std::make_shared<std::atomic<bool>>(false);
     std::vector<LoaderTask> finished;
+    bool rejected = false;
     {
         std::lock_guard lock(loaders_mutex_);
         std::erase_if(loaders_, [&](LoaderTask &entry) {
@@ -244,21 +245,32 @@ void Agent::load(RealmHost &realm, const Loader &loader, std::string address, do
             finished.push_back(std::move(entry));
             return true;
         });
-        loaders_.push_back({done, std::jthread([this, &realm, &loader, address = std::move(address), id, done] {
-            struct MarkDone {
-                std::shared_ptr<std::atomic<bool>> flag;
-                ~MarkDone() { flag->store(true, std::memory_order_release); }
-            } mark_done{done};
-            bool received = false;
-            try {
-                received = loader(address, closing_);
-            } catch (...) {
-            }
-            loop_.post([this, &realm, id, received] {
-                dispatch(realm, id, Value::of(received));
-                loaded();
-            });
-        })});
+        if (loaders_.size() >= kMaxConcurrentLoaders) {
+            rejected = true;
+        } else {
+            loaders_.push_back({done, std::jthread([this, &realm, &loader, address = std::move(address), id, done] {
+                struct MarkDone {
+                    std::shared_ptr<std::atomic<bool>> flag;
+                    ~MarkDone() { flag->store(true, std::memory_order_release); }
+                } mark_done{done};
+                bool received = false;
+                try {
+                    received = loader(address, closing_);
+                } catch (...) {
+                }
+                loop_.post([this, &realm, id, received] {
+                    dispatch(realm, id, Value::of(received));
+                    loaded();
+                });
+            })});
+        }
+    }
+    finished.clear();
+    if (rejected) {
+        loop_.post([this, &realm, id] {
+            dispatch(realm, id, Value::of(false));
+            loaded();
+        });
     }
 }
 

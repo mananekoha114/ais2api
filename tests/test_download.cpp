@@ -235,3 +235,29 @@ TEST_CASE("downloader rejects non-regular cache or destination paths and cleans 
     CHECK_FALSE(fs::exists(stale_marker));
     CHECK_FALSE(fs::exists(stale_range));
 }
+
+TEST_CASE("HTTPS single-stream resume truncates on HTTP 200 and rejects mismatched Content-Range",
+          "[setup][download]") {
+    DownloadFixture server;
+    // 1. Pre-existing .part + server returns HTTP 200 (mode 1): truncates .part rather than appending.
+    server.mode = 1;
+    const auto target_200 = server.root / "resume-200.bin";
+    const auto part_200 = fs::path(target_200.string() + ".part");
+    atomic_write(part_200, std::string(65536, 'z'));
+    REQUIRE_NOTHROW(download_detail::download_with_options(server.url(), target_200, server.digest(), "",
+                                                           server.body.size(), server.options(1)));
+    REQUIRE(fs::file_size(target_200) == server.body.size());
+    REQUIRE(read_file(target_200, server.body.size() + 1) == server.body);
+
+    // 2. Pre-existing .part + server returns HTTP 206 with mismatched Content-Range start (mode 3):
+    // rejects without appending, removes corrupted .part, and retries from offset 0 (which gets 200 OK).
+    server.mode = 3;
+    const auto target_206 = server.root / "resume-206-bad.bin";
+    const auto part_206 = fs::path(target_206.string() + ".part");
+    atomic_write(part_206, server.body.substr(0, 12345));
+    REQUIRE_NOTHROW(download_detail::download_with_options(server.url(), target_206, server.digest(), "",
+                                                           server.body.size(), server.options(1)));
+    REQUIRE(fs::file_size(target_206) == server.body.size());
+    REQUIRE(read_file(target_206, server.body.size() + 1) == server.body);
+    CHECK(server.full_requests >= 2);
+}

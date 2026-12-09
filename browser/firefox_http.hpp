@@ -46,6 +46,10 @@ struct HttpRequest {
     // Through a proxy, records when the proxy answered the CONNECT of a new
     // connection (libcurl's verbose trace, which costs a little).
     bool trace_tunnel = false;
+    // When true, restricts requests to HTTPS public destinations (blocking
+    // loopback/private literal IPs and, on direct connections, non-public
+    // resolved socket addresses).
+    bool public_only = false;
 };
 // How a response's connection came about, by libcurl's timers.
 struct HttpTiming {

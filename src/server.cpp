@@ -118,6 +118,7 @@ std::int64_t round_total_tokens(const json::object &usage) {
 // Time reserved after the account scan for persisting accounts and replying.
 constexpr auto cookie_import_commit_margin = 5s;
 struct CookieImportJob {
+    using DoneCallback = std::function<void(std::optional<json::object>, std::optional<Error>)>;
     Config config;
     json::object input;
     std::string principal, request_id = "cookie-" + random_hex(12);
@@ -125,15 +126,28 @@ struct CookieImportJob {
     std::stop_source cancellation;
     std::atomic<bool> started{false}, finished{false};
     bool admin = false;
+    DoneCallback on_done;
     std::promise<json::object> completion;
     std::future<json::object> result = completion.get_future();
-    CookieImportJob(Config cfg, json::object body, std::string owner)
-        : config(std::move(cfg)), input(std::move(body)), principal(std::move(owner)) {}
+    CookieImportJob(Config cfg, json::object body, std::string owner, DoneCallback done = {})
+        : config(std::move(cfg)), input(std::move(body)), principal(std::move(owner)), on_done(std::move(done)) {}
     void resolve(json::object value) {
-        if (!finished.exchange(true)) completion.set_value(std::move(value));
+        if (!finished.exchange(true)) {
+            auto cb = std::move(on_done);
+            if (cb) {
+                try { cb(value, std::nullopt); } catch (...) {}
+            }
+            completion.set_value(std::move(value));
+        }
     }
     void reject(const Error &error) {
-        if (!finished.exchange(true)) completion.set_exception(std::make_exception_ptr(error));
+        if (!finished.exchange(true)) {
+            auto cb = std::move(on_done);
+            if (cb) {
+                try { cb(std::nullopt, error); } catch (...) {}
+            }
+            completion.set_exception(std::make_exception_ptr(error));
+        }
     }
 };
 class Service {
@@ -263,13 +277,28 @@ class Service {
         stopping_ = true;
         shutdown_.request_stop();
         emit_event("service.state", {{"stopping", true}});
-        std::lock_guard lock(queue_mutex_);
-        if (active_)
-            active_->cancel();
-        if (active_state_ && active_state_->cancel)
-            active_state_->cancel();
-        for (auto &task : queue_)
-            task.cancel();
+        std::shared_ptr<EventPipe> active_pipe;
+        std::optional<ActiveTaskState> active_state;
+        std::deque<Task> pending;
+        {
+            std::lock_guard lock(queue_mutex_);
+            active_pipe = std::move(active_);
+            active_state = std::move(active_state_);
+            active_state_.reset();
+            pending = std::move(queue_);
+            queue_.clear();
+        }
+        if (active_pipe) {
+            try { active_pipe->cancel(); } catch (...) {}
+        }
+        if (active_state && active_state->cancel) {
+            try { active_state->cancel(); } catch (...) {}
+        }
+        for (auto &task : pending) {
+            if (task.cancel) {
+                try { task.cancel(); } catch (...) {}
+            }
+        }
         available_.notify_all();
         journal_.notify_waiters();
     }
@@ -521,44 +550,49 @@ class Service {
             return it->second.result;
         }
         if (action == "config.reload") {
-            std::lock_guard update_lock(config_update_mutex_);
-            auto previous = config();
-            auto next = Config::load(previous.config_file);
-            if (restart_required(previous, next))
-                throw Error(
-                    409, "restart_required",
-                    "Browser, listener, storage and transport-limit changes require a restart");
-            std::lock_guard lock(config_mutex_);
-            config_ = std::move(next);
-            pending_config_.reset();
+            {
+                std::lock_guard update_lock(config_update_mutex_);
+                auto previous = config();
+                auto next = Config::load(previous.config_file);
+                if (restart_required(previous, next))
+                    throw Error(
+                        409, "restart_required",
+                        "Browser, listener, storage and transport-limit changes require a restart");
+                std::lock_guard lock(config_mutex_);
+                config_ = std::move(next);
+                pending_config_.reset();
+            }
             emit_event("config.changed", {{"action", "reload"}, {"restart_required", false}});
             return {{"status", "reloaded"}};
         }
         if (action == "config.patch") {
-            std::lock_guard update_lock(config_update_mutex_);
-            auto value = command.if_contains("patch");
-            if (!value || !value->is_object())
-                throw Error(400, "invalid_config", "patch must be an object");
-            const auto &patch_obj = value->as_object();
-            if (bool_or(command, "remote", false)) {
-                if (const auto *ahe = patch_obj.if_contains("admin_http_enabled");
-                    ahe && ahe->is_bool() && !ahe->as_bool() &&
-                    !bool_or(command, "confirm_remote_lockout", false)) {
-                    throw Error(
-                        409, "remote_admin_lockout",
-                        "Disabling admin_http_enabled over HTTP or remote WSS requires confirm_remote_lockout: true");
+            bool restart = false;
+            {
+                std::lock_guard update_lock(config_update_mutex_);
+                auto value = command.if_contains("patch");
+                if (!value || !value->is_object())
+                    throw Error(400, "invalid_config", "patch must be an object");
+                const auto &patch_obj = value->as_object();
+                if (bool_or(command, "remote", false)) {
+                    if (const auto *ahe = patch_obj.if_contains("admin_http_enabled");
+                        ahe && ahe->is_bool() && !ahe->as_bool() &&
+                        !bool_or(command, "confirm_remote_lockout", false)) {
+                        throw Error(
+                            409, "remote_admin_lockout",
+                            "Disabling admin_http_enabled over HTTP or remote WSS requires confirm_remote_lockout: true");
+                    }
                 }
-            }
-            const auto previous = config();
-            const auto next = (pending_config_ ? *pending_config_ : previous).patched(patch_obj);
-            const bool restart = restart_required(previous, next);
-            next.save();
-            if (!restart) {
-                std::lock_guard lock(config_mutex_);
-                config_ = next;
-                pending_config_.reset();
-            } else {
-                pending_config_ = next;
+                const auto previous = config();
+                const auto next = (pending_config_ ? *pending_config_ : previous).patched(patch_obj);
+                restart = restart_required(previous, next);
+                next.save();
+                if (!restart) {
+                    std::lock_guard lock(config_mutex_);
+                    config_ = next;
+                    pending_config_.reset();
+                } else {
+                    pending_config_ = next;
+                }
             }
             log({{"event", "config_saved"}, {"restart_required", restart}});
             emit_event("config.changed",
@@ -569,20 +603,20 @@ class Service {
             // Applies immediately even while restart-only changes are pending:
             // the new password goes into both the running configuration and the
             // saved file, without applying anything else that awaits a restart.
-            std::lock_guard update_lock(config_update_mutex_);
-            const auto password = string_or(command, "password");
-            auto running = config();
-            validate_admin_password(password, running.admin_key);
-            running.admin_key = password;
-            if (pending_config_) {
-                auto pending = *pending_config_;
-                pending.admin_key = password;
-                pending.save();
-                pending_config_ = std::move(pending);
-            } else {
-                running.save();
-            }
             {
+                std::lock_guard update_lock(config_update_mutex_);
+                const auto password = string_or(command, "password");
+                auto running = config();
+                validate_admin_password(password, running.admin_key);
+                running.admin_key = password;
+                if (pending_config_) {
+                    auto pending = *pending_config_;
+                    pending.admin_key = password;
+                    pending.save();
+                    pending_config_ = std::move(pending);
+                } else {
+                    running.save();
+                }
                 std::lock_guard lock(config_mutex_);
                 config_.admin_key = password;
             }
@@ -735,24 +769,20 @@ class Service {
     std::shared_ptr<CookieImportJob> enqueue_cookie_import(json::object input,
                                                          std::string principal, bool admin = false,
                                                          bool local_owner = false,
-                                                         std::function<void(std::optional<json::object>, std::optional<Error>)> on_done = {}) {
+                                                         CookieImportJob::DoneCallback on_done = {}) {
         auto cfg = config();
         if (!local_owner &&
             (admin ? cfg.authenticate_admin(cfg.admin_key) : cfg.authenticate_cookie_import(cfg.cookie_import_key)) != principal)
             throw Error(401, "cookie_import_authentication", "A valid Cookie import key is required");
-        auto job = std::make_shared<CookieImportJob>(std::move(cfg), std::move(input), std::move(principal));
+        auto job = std::make_shared<CookieImportJob>(std::move(cfg), std::move(input), std::move(principal), std::move(on_done));
         job->admin = admin;
-        auto weak = std::weak_ptr<CookieImportJob>(job);
-        auto finish_cb = std::make_shared<std::function<void(std::optional<json::object>, std::optional<Error>)>>(std::move(on_done));
         std::lock_guard lock(queue_mutex_);
         if (stopping_ || queue_.size() >= job->config.limits.queue_size)
             throw Error(429, "queue_full", "Work queue is full");
         TaskMeta meta{job->request_id, "cookie_import", "", "", false, job->queued};
         queue_.push_back(Task{
             meta,
-            [this, weak, local_owner, finish_cb] {
-            auto job = weak.lock();
-            if (!job) return;
+            [this, job, local_owner] {
             job->started_at = Clock::now();
             job->started.store(true, std::memory_order_release);
             std::stop_callback shutdown(shutdown_.get_token(), [&] { job->cancellation.request_stop(); });
@@ -774,12 +804,15 @@ class Service {
                 {
                     // Rotation cannot authorize a queued upload with a revoked
                     // import key, including the final credentials transaction.
-                    std::lock_guard config_lock(config_mutex_);
+                    // Hold config_update_mutex_ (never config_mutex_) across SQLite
+                    // writes so readers of Service::config() are never blocked.
+                    std::lock_guard update_lock(config_update_mutex_);
+                    const auto live = config();
                     if (!local_owner) {
-                        if ((job->admin ? config_.admin_key : config_.cookie_import_key).empty())
+                        if ((job->admin ? live.admin_key : live.cookie_import_key).empty())
                             throw Error(403, "cookie_import_disabled", "Cookie import was disabled before verification completed");
-                        if ((job->admin ? config_.authenticate_admin(job->config.admin_key)
-                                       : config_.authenticate_cookie_import(job->config.cookie_import_key)) != job->principal)
+                        if ((job->admin ? live.authenticate_admin(job->config.admin_key)
+                                       : live.authenticate_cookie_import(job->config.cookie_import_key)) != job->principal)
                             throw Error(401, "cookie_import_authentication", "Cookie import key changed; submit again");
                     }
                     check_cancel(job->cancellation.get_token());
@@ -796,35 +829,26 @@ class Service {
                 json::object res{{"imported_count", count}, {"accounts", std::move(accounts)},
                                  {"verification", "browser_identity_only"}, {"generation_verified", false},
                                  {"details", std::move(verified.details)}};
-                if (finish_cb && *finish_cb) (*finish_cb)(res, std::nullopt);
                 job->resolve(std::move(res));
             } catch (const Error &error) {
                 try { gateway_->close(); } catch (...) {}
                 log(json::object{{"event", "cookie_import_failed"},
                     {"request_id", job->request_id}, {"reason", error.code}, {"status", error.status},
                     {"elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-job->queued).count()}});
-                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, error);
                 job->reject(error);
             } catch (...) {
                 try { gateway_->close(); } catch (...) {}
                 Error err(500, "cookie_import_failed", "Cookie import failed internally");
-                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, err);
                 job->reject(err);
             }
-        }, [weak, finish_cb] {
-            if (auto job = weak.lock()) {
-                job->cancellation.request_stop();
-                Error err(503, "stopping", "Service stopped");
-                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, err);
-                job->reject(err);
-            }
-        }, [weak, finish_cb] {
-            if (auto job = weak.lock()) {
-                job->cancellation.request_stop();
-                Error err(499, "cancelled", "Request cancelled");
-                if (finish_cb && *finish_cb) (*finish_cb)(std::nullopt, err);
-                job->reject(err);
-            }
+        }, [job] {
+            job->cancellation.request_stop();
+            Error err(503, "stopping", "Service stopped");
+            job->reject(err);
+        }, [job] {
+            job->cancellation.request_stop();
+            Error err(499, "cancelled", "Request cancelled");
+            job->reject(err);
         }});
         available_.notify_one();
         return job;
@@ -1450,26 +1474,33 @@ class Service {
                                 usage && usage->is_object()) {
                                 *usage = add_usage(completed_usage, usage->as_object());
                                 auto token_val = [&](std::string_view key) -> std::optional<std::int64_t> {
-                                    if (auto *v = usage->as_object().if_contains(key); v && (v->is_int64() || v->is_uint64()))
-                                        return v->to_number<std::int64_t>();
+                                    if (auto *v = usage->as_object().if_contains(key)) {
+                                        if (v->is_int64()) return v->as_int64();
+                                        if (v->is_uint64())
+                                            return static_cast<std::int64_t>(std::min<std::uint64_t>(
+                                                v->as_uint64(),
+                                                static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())));
+                                    }
                                     return std::nullopt;
                                 };
                                 if (auto v = token_val("promptTokenCount")) trace.input_tokens = *v;
-                                if (auto v = token_val("candidatesTokenCount")) trace.output_tokens = *v;
+                                bool has_live_tokens = false;
+                                if (auto v = token_val("candidatesTokenCount")) {
+                                    trace.output_tokens = *v;
+                                    live_tokens = *v;
+                                    has_live_tokens = true;
+                                }
                                 if (auto v = token_val("thoughtsTokenCount")) trace.thought_tokens = *v;
                                 // Output was already delivered, so an overrun is
                                 // recorded once instead of failing the answer.
-                                auto output = usage->as_object().if_contains("candidatesTokenCount");
-                                if (output && (output->is_int64() || output->is_uint64()))
-                                    live_tokens = output->to_number<std::int64_t>();
-                                if (!over_budget && request.output_budget > 0 && output &&
-                                    output->as_int64() > *request.output_budget) {
+                                if (!over_budget && request.output_budget && *request.output_budget > 0 &&
+                                    has_live_tokens && live_tokens > *request.output_budget) {
                                     over_budget = true;
                                     log({{"event", "output_budget_exceeded"},
                                          {"request_id", work->usage->id()},
                                          {"account_id", account->id},
                                          {"budget", *request.output_budget},
-                                         {"output", *output}});
+                                         {"output", live_tokens}});
                                 }
                             }
                             work->pipe->push(
@@ -2309,18 +2340,23 @@ struct Admission {
         bytes = 0;
     }
 };
+bool is_direct_local_admin_request(const Config &config, std::string_view peer_ip,
+                                   const http::request_header<> &request) {
+    const auto host = request[http::field::host];
+    return !peer_ip.empty() && local_network_address(peer_ip) &&
+           request.count(http::field::host) == 1 &&
+           allowed_self_host(config, std::string_view(host.data(), host.size())) &&
+           request.find("X-Forwarded-For") == request.end() &&
+           request.find("Forwarded") == request.end() &&
+           request.find("X-Real-IP") == request.end();
+}
 void check_default_admin_access(const Config &config, const beast::tcp_stream &stream,
                                 const http::request_header<> &request,
                                 std::string_view admin_path) {
     boost::system::error_code peer_error;
     const auto peer = stream.socket().remote_endpoint(peer_error);
-    const auto host = request[http::field::host];
-    if (peer_error || !local_network_address(peer.address().to_string()) ||
-        request.count(http::field::host) != 1 ||
-        !allowed_self_host(config, std::string_view(host.data(), host.size())) ||
-        request.find("X-Forwarded-For") != request.end() ||
-        request.find("Forwarded") != request.end() ||
-        request.find("X-Real-IP") != request.end())
+    const std::string peer_ip = peer_error ? std::string{} : peer.address().to_string();
+    if (peer_error || !is_direct_local_admin_request(config, peer_ip, request))
         throw Error(403, "admin_default_password_remote",
                     "The default management password only works from this machine or a local network");
     if (!(request.method() == http::verb::get && admin_path == "/auth/check") &&
@@ -2855,19 +2891,24 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
             throw Error(403, "admin_disabled", "Set admin_key to enable management API");
         if (request.find(http::field::origin) != request.end())
             admin_origin(live_cfg, request, state);
+        boost::system::error_code peer_ec;
+        const auto peer = stream.socket().remote_endpoint(peer_ec);
+        const std::string peer_ip = peer_ec ? std::string{} : peer.address().to_string();
+        const bool direct_local =
+            !peer_ec && is_direct_local_admin_request(live_cfg, peer_ip, request);
+        if (live_cfg.admin_key_is_default() && !direct_local)
+            throw Error(403, "admin_default_password_remote",
+                        "The default management password only works from this machine or a local network");
         if (!beast::websocket::is_upgrade(request))
             throw Error(426, "upgrade_required", "ACP v2 requires a WebSocket upgrade");
         if (!acp_server || !acp_server->can_accept_websocket())
             throw Error(429, "acp_too_many_sessions",
                         "Maximum concurrent ACP WebSocket sessions reached");
-        boost::system::error_code peer_ec;
-        const auto peer = stream.socket().remote_endpoint(peer_ec);
-        const std::string peer_ip = peer_ec ? std::string{} : peer.address().to_string();
         admission.release();
         slot.reset();
         state.ws_upgraded = true;
         state.audit = false;
-        acp_server->accept_websocket(std::move(stream), std::move(request), peer_ip);
+        acp_server->accept_websocket(std::move(stream), std::move(request), peer_ip, direct_local);
         co_return;
     }
     if (request.method() == http::verb::get || request.method() == http::verb::head) {
@@ -3192,7 +3233,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, Service &service, Connect
     work->stream = (openai || responses || anthropic) ? bool_or(work->body, "stream")
                                                       : path.ends_with(":streamGenerateContent");
     work->model = (openai || responses || anthropic) ? string_or(work->body, "model")
-                                                     : decode_url(path.substr(15, path.find(':') - 15));
+                                                     : decode_url(path.substr(15, path.rfind(':') - 15));
     work->usage->configure(work->model, work->stream);
     work->pipe = std::make_shared<EventPipe>(cfg.limits.object_bytes);
     auto executor = co_await net::this_coro::executor;
@@ -3550,12 +3591,20 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     acp_host.browser_recycle = [&](bool force) { return service.recycle_browser(force); };
     acp_host.probe_import = [&](json::object input, bool local_owner,
                                 std::function<void(std::optional<json::object>, std::optional<Error>)> done) {
+        auto done_ptr = std::make_shared<CookieImportJob::DoneCallback>(std::move(done));
+        auto finish_once = [done_ptr, fired = std::make_shared<std::atomic<bool>>(false)](
+                               std::optional<json::object> res, std::optional<Error> err) {
+            if (!fired->exchange(true) && done_ptr && *done_ptr) {
+                auto cb = std::move(*done_ptr);
+                cb(std::move(res), std::move(err));
+            }
+        };
         const auto cfg_now = service.config();
         std::string principal;
         if (!local_owner) {
             auto auth = cfg_now.authenticate_admin(cfg_now.admin_key);
             if (!auth) {
-                done(std::nullopt, Error(403, "admin_disabled", "Set admin_key to enable management API"));
+                finish_once(std::nullopt, Error(403, "admin_disabled", "Set admin_key to enable management API"));
                 return;
             }
             principal = *auth;
@@ -3564,11 +3613,11 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
         }
         try {
             (void)service.enqueue_cookie_import(std::move(input), std::move(principal), true,
-                                                local_owner, std::move(done));
+                                                local_owner, finish_once);
         } catch (const Error &e) {
-            done(std::nullopt, e);
+            finish_once(std::nullopt, e);
         } catch (...) {
-            done(std::nullopt, Error(500, "cookie_import_failed", "Cookie import failed internally"));
+            finish_once(std::nullopt, Error(500, "cookie_import_failed", "Cookie import failed internally"));
         }
     };
     acp_host.log = [&](json::object record) { service.log(std::move(record)); };

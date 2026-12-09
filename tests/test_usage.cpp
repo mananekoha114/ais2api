@@ -907,3 +907,56 @@ TEST_CASE("The embedded official price snapshot matches the supported schema", "
     REQUIRE(quote.at("tiers").as_array().size() >= 2);
     REQUIRE_FALSE(price_catalog_published(catalog).empty());
 }
+
+TEST_CASE("prune_requests drains more than 1000 expired rows in order and advances usage_detail_since accurately",
+          "[usage][prune]") {
+    Directory d;
+    {
+        Store store(d.path);
+        // Seed initial usage_detail_since to a known baseline before inserting rows.
+        store.flush_requests();
+    }
+    sql(d.path / "usage.sqlite3", "UPDATE meta SET v='1000' WHERE k='usage_detail_since'");
+    {
+        sqlite3 *db = nullptr;
+        REQUIRE(sqlite3_open(path_utf8(d.path / "usage.sqlite3").c_str(), &db) == SQLITE_OK);
+        sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+        sqlite3_stmt *stmt = nullptr;
+        const char *insert_sql =
+            "INSERT INTO request_history(id,created_at,model,account,status,terminal,detail) "
+            "VALUES(?,?,'gemini-2.5-flash','a','succeeded',1,'{}')";
+        REQUIRE(sqlite3_prepare_v2(db, insert_sql, -1, &stmt, nullptr) == SQLITE_OK);
+        for (int i = 0; i < 1250; ++i) {
+            const std::string id = "old-" + std::to_string(i);
+            const std::int64_t ts = 10'000 + i;
+            sqlite3_reset(stmt);
+            sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stmt, 2, ts);
+            REQUIRE(sqlite3_step(stmt) == SQLITE_DONE);
+        }
+        for (int i = 0; i < 5; ++i) {
+            const std::string id = "new-" + std::to_string(i);
+            const std::int64_t ts = 50'000 + i;
+            sqlite3_reset(stmt);
+            sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stmt, 2, ts);
+            REQUIRE(sqlite3_step(stmt) == SQLITE_DONE);
+        }
+        sqlite3_finalize(stmt);
+        sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+    }
+
+    Store store(d.path);
+    // Pruning before 5000 deletes nothing and does not advance usage_detail_since.
+    store.prune_requests(5'000);
+    CHECK(query_number(d.path / "usage.sqlite3", "SELECT COUNT(*) FROM request_history") == 1255);
+    CHECK(query_number(d.path / "usage.sqlite3",
+                       "SELECT CAST(v AS INTEGER) FROM meta WHERE k='usage_detail_since'") == 1000);
+
+    // Pruning before 40000 deletes all 1250 expired rows across multiple 1000-row batches.
+    store.prune_requests(40'000);
+    CHECK(query_number(d.path / "usage.sqlite3", "SELECT COUNT(*) FROM request_history") == 5);
+    CHECK(query_number(d.path / "usage.sqlite3",
+                       "SELECT CAST(v AS INTEGER) FROM meta WHERE k='usage_detail_since'") == 40'000);
+}

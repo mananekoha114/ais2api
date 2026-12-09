@@ -524,3 +524,166 @@ TEST_CASE("Service shutdown waits for active count_tokens work before io_context
     if (server.thread.joinable()) server.thread.join();
     REQUIRE_FALSE(server.failure);
 }
+
+TEST_CASE("Gemini model routes extract names containing colons and streaming usage handles uint64/non-integer tokens",
+          "[http][gemini][sse]") {
+    class AuditBackend final : public GenerationBackend {
+      public:
+        std::mutex mu;
+        std::string last_model;
+        std::atomic<int> calls{0};
+        void generate(const Request &req, const Account &, const EventSink &sink, std::stop_token) override {
+            {
+                std::lock_guard lock(mu);
+                last_model = req.model;
+            }
+            const int n = calls.fetch_add(1);
+            if (n == 0) {
+                // Valid uint64 candidatesTokenCount exceeding max_tokens budget (10).
+                json::object chunk1{
+                    {"candidates",
+                     json::array{json::object{
+                         {"content", json::object{{"role", "model"}, {"parts", json::array{json::object{{"text", "part1"}}}}}}}}},
+                    {"usageMetadata",
+                     json::object{{"promptTokenCount", std::uint64_t{10}},
+                                  {"candidatesTokenCount", std::uint64_t{5}}}}};
+                sink(GenerationEvent{GenerationEvent::Kind::chunk, std::move(chunk1)});
+                json::object chunk2{
+                    {"candidates",
+                     json::array{json::object{
+                         {"content", json::object{{"role", "model"}, {"parts", json::array{json::object{{"text", "part2"}}}}}},
+                         {"finishReason", "STOP"}}}},
+                    {"usageMetadata",
+                     json::object{{"promptTokenCount", std::uint64_t{10}},
+                                  {"candidatesTokenCount", std::uint64_t{25}},
+                                  {"totalTokenCount", std::uint64_t{35}}}}};
+                sink(GenerationEvent{GenerationEvent::Kind::chunk, std::move(chunk2)});
+                return;
+            }
+            if (n == 1) {
+                // Non-integer candidatesTokenCount must fail cleanly as 502 invalid_upstream.
+                json::object bad_chunk{
+                    {"candidates",
+                     json::array{json::object{
+                         {"content", json::object{{"role", "model"}, {"parts", json::array{json::object{{"text", "bad"}}}}}},
+                         {"finishReason", "STOP"}}}},
+                    {"usageMetadata",
+                     json::object{{"promptTokenCount", 10}, {"candidatesTokenCount", "non-int"}}}};
+                sink(GenerationEvent{GenerationEvent::Kind::chunk, std::move(bad_chunk)});
+                return;
+            }
+            json::object chunk{
+                {"candidates",
+                 json::array{json::object{
+                     {"content", json::object{{"role", "model"}, {"parts", json::array{json::object{{"text", "colon-ok"}}}}}},
+                     {"finishReason", "STOP"}}}},
+                {"usageMetadata",
+                 json::object{{"promptTokenCount", 3}, {"candidatesTokenCount", 2}, {"totalTokenCount", 5}}}};
+            sink(GenerationEvent{GenerationEvent::Kind::chunk, std::move(chunk)});
+        }
+        json::array models(const Account &, std::stop_token = {}) override { return {}; }
+        json::object probe(const Account &, std::stop_token = {}) override { return {{"ready", true}}; }
+        json::object diagnostics() override { return {}; }
+        void close() override {}
+    };
+
+    fs::path directory = fs::temp_directory_path() / ("ais2api-audit-a1-" + random_hex(8));
+    fs::create_directories(directory);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+    } cleanup{directory};
+
+    Config config;
+    {
+        net::io_context io;
+        tcp::acceptor port(io, {tcp::v4(), 0});
+        config.port = port.local_endpoint().port();
+        port.close();
+    }
+    config.data_dir = directory / "data";
+    config.config_file = directory / "config.json";
+    config.configured_models = {"gemini-2.5-flash", "a:b"};
+    config.api_key = "audit-a1-" + random_hex(12);
+    atomic_write(config.config_file, json::serialize(config.to_json()), true);
+    {
+        Store store(config.data_dir);
+        store.import_accounts(json::value("SAPISID=synthetic-audit-a1"), "Audit A1");
+    }
+
+    auto backend = std::make_unique<AuditBackend>();
+    AuditBackend *backend_ptr = backend.get();
+    std::exception_ptr failure;
+    std::jthread thread([&] {
+        try { serve_with_backend(config, std::move(backend)); }
+        catch (...) { failure = std::current_exception(); }
+    });
+    struct StopGuard {
+        const Config &cfg;
+        std::jthread &th;
+        ~StopGuard() {
+            try { local_call(cfg, {{"command", "stop"}}); } catch (...) {}
+            if (th.joinable()) th.join();
+        }
+    } guard{config, thread};
+
+    bool ready = false;
+    for (const auto deadline = Clock::now() + 30s; Clock::now() < deadline;) {
+        try { ready = bool_or(local_call(config, {{"command", "status"}}), "running"); }
+        catch (const Error &) {}
+        if (ready) break;
+        std::this_thread::sleep_for(20ms);
+    }
+    REQUIRE(ready);
+
+    auto http_post = [&](std::string_view target, const std::string &body) {
+        net::io_context io;
+        tcp::socket socket(io);
+        socket.connect({net::ip::make_address("127.0.0.1"), config.port});
+        http::request<http::string_body> req(http::verb::post, target, 11);
+        req.set(http::field::host, "127.0.0.1");
+        req.set(http::field::content_type, "application/json");
+        req.set(http::field::authorization, "Bearer " + config.api_key);
+        req.body() = body;
+        req.prepare_payload();
+        http::write(socket, req);
+        boost::beast::flat_buffer buf;
+        http::response<http::string_body> res;
+        http::read(socket, buf, res);
+        return res;
+    };
+
+    // 1. Streaming with output_budget + uint64 candidatesTokenCount succeeds without throwing.
+    const std::string stream_body = json::serialize(json::object{
+        {"model", "gemini-2.5-flash"},
+        {"stream", true},
+        {"max_tokens", 10},
+        {"messages", json::array{json::object{{"role", "user"}, {"content", "hi"}}}}});
+    auto stream_res = http_post("/v1/chat/completions", stream_body);
+    CHECK(stream_res.result_int() == 200);
+    CHECK(stream_res.body().find("part1") != std::string::npos);
+    CHECK(stream_res.body().find("part2") != std::string::npos);
+    CHECK(stream_res.body().find("data: [DONE]") != std::string::npos);
+
+    // 1b. Non-integer candidatesTokenCount returns clean 502 invalid_upstream.
+    auto bad_usage_res = http_post("/v1/chat/completions", stream_body);
+    CHECK(bad_usage_res.result_int() == 502);
+    CHECK(bad_usage_res.body().find("invalid_upstream") != std::string::npos);
+
+    // 2. Gemini route with colon inside model name: /v1beta/models/a:b:generateContent
+    const std::string gemini_body = json::serialize(json::object{
+        {"contents", json::array{json::object{{"role", "user"}, {"parts", json::array{json::object{{"text", "hi"}}}}}}}});
+    auto colon_res = http_post("/v1beta/models/a:b:generateContent", gemini_body);
+    CHECK(colon_res.result_int() == 200);
+    CHECK(colon_res.body().find("colon-ok") != std::string::npos);
+    {
+        std::lock_guard lock(backend_ptr->mu);
+        CHECK(backend_ptr->last_model == "a:b");
+    }
+
+    // 3. Double stop() succeeds cleanly without double-cancelling.
+    CHECK_NOTHROW(local_call(config, {{"command", "stop"}}));
+    try { (void)local_call(config, {{"command", "stop"}}); } catch (const Error &) {}
+    if (thread.joinable()) thread.join();
+    REQUIRE_FALSE(failure);
+}

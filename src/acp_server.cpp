@@ -542,9 +542,10 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
 
     class Session : public std::enable_shared_from_this<Session> {
       public:
-        Session(std::weak_ptr<Impl> owner, bool local_ipc, std::string peer_address)
+        Session(std::weak_ptr<Impl> owner, bool local_ipc, std::string peer_address,
+                bool direct_local = false)
             : owner_(std::move(owner)), local_ipc_(local_ipc),
-              peer_address_(std::move(peer_address)) {}
+              peer_address_(std::move(peer_address)), direct_local_(direct_local) {}
         virtual ~Session() = default;
 
         virtual void start() = 0;
@@ -553,22 +554,58 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         bool is_local_ipc() const { return local_ipc_; }
         bool is_authenticated() const { return authenticated_; }
 
+        bool is_remote_session_valid(const Config &cfg, std::string_view current_hash) const {
+            if (local_ipc_) return true;
+            if (!cfg.admin_http_enabled || current_hash.empty()) return false;
+            if (authenticated_ && session_admin_key_hash_ != current_hash) return false;
+            return true;
+        }
+
+        void revoke() {
+            if (closed_ || revoked_) return;
+            revoked_ = true;
+            cancel_all_streams();
+            if (!write_queue_.empty()) {
+                close_after_flush_ = true;
+            } else {
+                close();
+            }
+        }
+
         bool is_subscribed(std::string_view topic) const {
-            return authenticated_ && subscriptions_.contains(std::string(topic));
+            return authenticated_ && !revoked_ && subscriptions_.contains(std::string(topic));
         }
 
         void enqueue_event(std::string frame_bytes) {
-            if (closed_) return;
-            if (queued_events_ >= kSessionEventQueueLimit) {
+            if (closed_ || revoked_) return;
+            if (queued_events_ >= kSessionEventQueueLimit ||
+                queued_bytes_ + frame_bytes.size() > kSessionMaxQueuedBytes) {
                 resync_required_ = true;
                 return;
             }
             ++queued_events_;
+            queued_bytes_ += frame_bytes.size();
             enqueue_raw(OutboundFrame{std::move(frame_bytes), true, false});
         }
 
         void send_frame(std::string frame_bytes, bool close_after = false) {
-            if (closed_) return;
+            if (closed_ || revoked_) return;
+            if (queued_control_frames_ >= kSessionControlQueueLimit ||
+                queued_bytes_ + frame_bytes.size() > kSessionMaxQueuedBytes) {
+                if (auto server = owner_.lock()) {
+                    if (server->host_.log) {
+                        server->host_.log(json::object{
+                            {"event", "acp_slow_consumer_closed"},
+                            {"local_ipc", local_ipc_},
+                            {"queued_control_frames", queued_control_frames_},
+                            {"queued_bytes", queued_bytes_}});
+                    }
+                }
+                close();
+                return;
+            }
+            ++queued_control_frames_;
+            queued_bytes_ += frame_bytes.size();
             enqueue_raw(OutboundFrame{std::move(frame_bytes), false, close_after});
         }
 
@@ -598,6 +635,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         }
 
         virtual void do_write() = 0;
+        virtual void on_authenticated() {}
 
         void enqueue_raw(OutboundFrame frame) {
             if (closed_) return;
@@ -608,15 +646,27 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
 
         void on_write_done(const boost::system::error_code &ec) {
             if (closed_) return;
-            const bool was_event = !write_queue_.empty() && write_queue_.front().is_event;
-            const bool close_after = !write_queue_.empty() && write_queue_.front().close_after;
-            if (!write_queue_.empty()) write_queue_.pop_front();
-            if (was_event && queued_events_ > 0) --queued_events_;
-            if (ec || close_after) {
+            bool was_event = false;
+            bool close_after = false;
+            std::size_t frame_bytes = 0;
+            if (!write_queue_.empty()) {
+                was_event = write_queue_.front().is_event;
+                close_after = write_queue_.front().close_after;
+                frame_bytes = write_queue_.front().bytes.size();
+                write_queue_.pop_front();
+            }
+            if (was_event) {
+                if (queued_events_ > 0) --queued_events_;
+            } else if (queued_control_frames_ > 0) {
+                --queued_control_frames_;
+            }
+            queued_bytes_ = queued_bytes_ >= frame_bytes ? queued_bytes_ - frame_bytes : 0;
+            if (ec || close_after || (close_after_flush_ && write_queue_.empty())) {
                 close();
                 return;
             }
-            if (resync_required_ && queued_events_ < kSessionEventQueueLimit / 2) {
+            if (!revoked_ && !close_after_flush_ && resync_required_ &&
+                queued_events_ < kSessionEventQueueLimit / 2) {
                 if (auto server = owner_.lock()) {
                     resync_required_ = false;
                     const auto seq = server->next_event_seq();
@@ -624,9 +674,14 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                                       {"seq", seq},
                                       {"timestamp_ms", unix_ms()},
                                       {"data", json::object{{"resync_required", true}}}};
-                    ++queued_events_;
-                    write_queue_.push_front(OutboundFrame{
-                        encode_json_frame(FrameType::event_push, 0, push), true, false});
+                    auto frame = encode_json_frame(FrameType::event_push, 0, push);
+                    if (queued_bytes_ + frame.size() <= kSessionMaxQueuedBytes) {
+                        ++queued_events_;
+                        queued_bytes_ += frame.size();
+                        write_queue_.push_front(OutboundFrame{std::move(frame), true, false});
+                    } else {
+                        resync_required_ = true;
+                    }
                 }
             }
             if (!write_queue_.empty()) do_write();
@@ -654,6 +709,10 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     return;
                 }
                 const std::size_t total = kHeaderBytes + static_cast<std::size_t>(header.payload_length);
+                if (!local_ipc_ && !authenticated_ && total > kPreAuthMaxFrameBytes) {
+                    close();
+                    return;
+                }
                 if (read_buffer_.size() < total) break;
                 std::string payload(reinterpret_cast<const char *>(read_buffer_.data() + kHeaderBytes),
                                     header.payload_length);
@@ -665,18 +724,23 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
 
         void handle_frame(const FrameHeader &header, std::string payload) {
             auto server = owner_.lock();
-            if (!server || closed_) return;
+            if (!server || closed_ || revoked_) return;
 
-            if (header.type == FrameType::ping) {
+            if (header.type == FrameType::ping || header.type == FrameType::pong) {
+                if (!authenticated_) {
+                    send_frame(encode_json_frame(
+                                   FrameType::rpc_response, 0,
+                                   error_payload(Error(401, "acp_unauthenticated",
+                                                       "Authenticate before sending ping/pong"))),
+                               true);
+                    return;
+                }
                 if (header.stream_id != 0 || payload.size() > kMaxPingPayloadBytes) {
                     close();
                     return;
                 }
-                send_frame(encode_frame(FrameType::pong, 0, payload));
-                return;
-            }
-            if (header.type == FrameType::pong) {
-                if (header.stream_id != 0 || payload.size() > kMaxPingPayloadBytes) close();
+                if (header.type == FrameType::ping)
+                    send_frame(encode_frame(FrameType::pong, 0, payload));
                 return;
             }
 
@@ -811,14 +875,6 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     true);
                 return;
             }
-            if (!server.consume_auth_nonce(server_nonce_, client_nonce_, now)) {
-                send_frame(
-                    encode_json_frame(FrameType::auth_ack, 0,
-                                      error_payload(Error(401, "acp_auth_failed",
-                                                          "Authentication nonce already used"))),
-                    true);
-                return;
-            }
             const auto cfg = server.host_.config();
             if (!cfg.admin_http_enabled) {
                 send_frame(
@@ -838,7 +894,8 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     true);
                 return;
             }
-            if (cfg.admin_key_is_default() && !local_network_address(peer_address_)) {
+            if (cfg.admin_key_is_default() &&
+                (!direct_local_ || !local_network_address(peer_address_))) {
                 send_frame(
                     encode_json_frame(
                         FrameType::auth_ack, 0,
@@ -848,7 +905,16 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     true);
                 return;
             }
+            if (!server.consume_auth_nonce(server_nonce_, client_nonce_, now)) {
+                send_frame(
+                    encode_json_frame(FrameType::auth_ack, 0,
+                                      error_payload(Error(401, "acp_auth_failed",
+                                                          "Authentication nonce already used"))),
+                    true);
+                return;
+            }
             authenticated_ = true;
+            on_authenticated();
             session_admin_key_hash_ = sha256(cfg.admin_key);
             json::object ack{{"ok", true},
                              {"authenticated", true},
@@ -1343,9 +1409,22 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             });
         }
 
+        static std::shared_ptr<std::string> make_secret_string(std::string value) {
+            auto ptr = std::shared_ptr<std::string>(
+                new std::string(std::move(value)),
+                [](std::string *p) {
+                    if (p) {
+                        if (!p->empty()) OPENSSL_cleanse(p->data(), p->size());
+                        delete p;
+                    }
+                });
+            if (!value.empty()) OPENSSL_cleanse(value.data(), value.size());
+            return ptr;
+        }
+
         void start_vault_export(Impl &server, std::uint32_t sid, const json::object &params) {
-            const auto passphrase = string_or(params, "passphrase");
-            if (passphrase.size() < vault::kMinPassphraseBytes || passphrase.size() > 4096)
+            auto passphrase = make_secret_string(string_or(params, "passphrase"));
+            if (passphrase->size() < vault::kMinPassphraseBytes || passphrase->size() > 4096)
                 throw Error(400, "invalid_passphrase", "Vault passphrase must be 8..4096 bytes");
             vault::ExportOptions opts;
             opts.include_models = bool_or(params, "include_models", true);
@@ -1373,19 +1452,20 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             const auto cfg = server.host_.config();
             std::weak_ptr<Session> weak_self = shared_from_this();
             std::weak_ptr<Impl> weak_srv = owner_;
-            net::post(server.bg_pool_, [weak_self, weak_srv, sid, passphrase, opts, inline_b64,
-                                        cfg]() mutable {
+            net::post(server.bg_pool_, [weak_self, weak_srv, sid, passphrase = std::move(passphrase),
+                                        opts, inline_b64, cfg]() mutable {
                 auto srv = weak_srv.lock();
                 if (!srv || srv->stopped_) return;
                 std::optional<vault::ExportResult> result;
                 std::optional<Error> err;
                 try {
-                    result = vault::export_store(srv->host_.store(), cfg, passphrase, opts);
+                    result = vault::export_store(srv->host_.store(), cfg, *passphrase, opts);
                 } catch (const Error &e) {
                     err = e;
                 } catch (...) {
                     err = Error(500, "vault_export_failed", "Vault export failed internally");
                 }
+                passphrase.reset();
                 net::post(srv->io_, [weak_self, sid, inline_b64, result = std::move(result),
                                      err = std::move(err)]() mutable {
                     auto self = weak_self.lock();
@@ -1424,9 +1504,9 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         }
 
         void start_vault_import(Impl &server, std::uint32_t sid, const json::object &params) {
-            const auto passphrase = string_or(params, "passphrase");
+            auto passphrase = make_secret_string(string_or(params, "passphrase"));
             const auto b64 = string_or(params, "vault_base64");
-            if (passphrase.size() < vault::kMinPassphraseBytes || passphrase.size() > 4096)
+            if (passphrase->size() < vault::kMinPassphraseBytes || passphrase->size() > 4096)
                 throw Error(400, "invalid_passphrase", "Vault passphrase must be 8..4096 bytes");
             if (b64.empty())
                 throw Error(400, "invalid_vault", "vault_base64 is required");
@@ -1434,19 +1514,20 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             const auto cfg = server.host_.config();
             std::weak_ptr<Session> weak_self = shared_from_this();
             std::weak_ptr<Impl> weak_srv = owner_;
-            net::post(server.bg_pool_, [weak_self, weak_srv, sid, passphrase,
+            net::post(server.bg_pool_, [weak_self, weak_srv, sid, passphrase = std::move(passphrase),
                                         raw_bytes = std::move(raw_bytes), cfg]() mutable {
                 auto srv = weak_srv.lock();
                 if (!srv || srv->stopped_) return;
                 std::optional<json::object> result;
                 std::optional<Error> err;
                 try {
-                    result = vault::import_store(srv->host_.store(), cfg, raw_bytes, passphrase);
+                    result = vault::import_store(srv->host_.store(), cfg, raw_bytes, *passphrase);
                 } catch (const Error &e) {
                     err = e;
                 } catch (...) {
                     err = Error(500, "vault_import_failed", "Vault import failed internally");
                 }
+                passphrase.reset();
                 net::post(srv->io_, [weak_self, weak_srv, sid, result = std::move(result),
                                      err = std::move(err)]() mutable {
                     auto self = weak_self.lock();
@@ -1531,9 +1612,12 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         std::weak_ptr<Impl> owner_;
         bool local_ipc_ = false;
         std::string peer_address_;
+        bool direct_local_ = false;
         bool hello_received_ = false;
         bool auth_attempted_ = false;
         bool authenticated_ = false;
+        bool revoked_ = false;
+        bool close_after_flush_ = false;
         bool closed_ = false;
         std::string client_nonce_;
         std::string server_nonce_;
@@ -1543,6 +1627,8 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         std::vector<std::uint8_t> read_buffer_;
         std::deque<OutboundFrame> write_queue_;
         std::size_t queued_events_ = 0;
+        std::size_t queued_control_frames_ = 0;
+        std::size_t queued_bytes_ = 0;
         bool resync_required_ = false;
         std::unordered_map<std::uint32_t, std::shared_ptr<TailStream>> tail_streams_;
     };
@@ -1651,18 +1737,30 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
     class WebSocketSession final : public Session {
       public:
         WebSocketSession(std::weak_ptr<Impl> owner, beast::tcp_stream stream,
-                         http::request<http::string_body> request, std::string peer_address)
-            : Session(std::move(owner), false, std::move(peer_address)),
-              ws_(std::move(stream)), request_(std::move(request)) {}
+                         http::request<http::string_body> request, std::string peer_address,
+                         bool direct_local)
+            : Session(std::move(owner), false, std::move(peer_address), direct_local),
+              ws_(std::move(stream)), auth_timer_(ws_.get_executor()),
+              request_(std::move(request)) {}
 
         void start() override {
             ws_.binary(true);
-            ws_.read_message_max(kMaxPayloadBytes + kHeaderBytes);
+            ws_.read_message_max(kPreAuthMaxFrameBytes);
             ws_.set_option(ws::stream_base::timeout::suggested(beast::role_type::server));
             ws_.set_option(ws::stream_base::decorator([](ws::response_type &res) {
                 res.set(http::field::server, "ais2api");
             }));
             auto self = std::static_pointer_cast<WebSocketSession>(shared_from_this());
+            std::weak_ptr<WebSocketSession> weak_self = self;
+            std::int64_t timeout_ms = kDefaultPreAuthTimeoutMs;
+            if (auto srv = owner_.lock()) timeout_ms = srv->auth_timeout_ms();
+            auth_timer_.expires_after(std::chrono::milliseconds(timeout_ms));
+            auth_timer_.async_wait([weak_self](const boost::system::error_code &ec) {
+                if (ec) return;
+                if (auto s = weak_self.lock()) {
+                    if (!s->closed_ && !s->authenticated_) s->close();
+                }
+            });
             ws_.async_accept(request_, [self](const boost::system::error_code &ec) {
                 if (ec || self->closed_) {
                     self->close();
@@ -1675,6 +1773,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         void close() override {
             if (closed_) return;
             closed_ = true;
+            auth_timer_.cancel();
             cancel_all_streams();
             boost::system::error_code ec;
             auto &sock = beast::get_lowest_layer(ws_).socket();
@@ -1684,6 +1783,12 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 sock.close(ec);
             }
             if (auto srv = owner_.lock()) srv->remove_session(this, false);
+        }
+
+      protected:
+        void on_authenticated() override {
+            auth_timer_.cancel();
+            ws_.read_message_max(kMaxPayloadBytes + kHeaderBytes);
         }
 
       private:
@@ -1715,6 +1820,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         }
 
         ws::stream<beast::tcp_stream> ws_;
+        net::steady_timer auth_timer_;
         http::request<http::string_body> request_;
         beast::flat_buffer ws_buf_;
     };
@@ -1723,6 +1829,16 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         : io_(io), initial_config_(initial_config), host_(std::move(host)) {}
 
     std::uint64_t next_event_seq() { return event_seq_.fetch_add(1) + 1; }
+
+    std::int64_t auth_timeout_ms() const { return auth_timeout_ms_.load(); }
+    void set_auth_timeout_ms(std::int64_t timeout_ms) {
+        auth_timeout_ms_.store(std::max<std::int64_t>(1, timeout_ms));
+    }
+
+    std::size_t used_auth_nonce_count() {
+        std::lock_guard lock(nonce_mutex_);
+        return used_nonces_.size();
+    }
 
     bool consume_auth_nonce(std::string_view server_nonce, std::string_view client_nonce,
                             std::int64_t now) {
@@ -1737,7 +1853,12 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         key.append(server_nonce);
         key.push_back(':');
         key.append(client_nonce);
-        if (!used_nonces_.insert(key).second) return false;
+        if (used_nonces_.contains(key)) return false;
+        while (used_nonces_.size() >= kMaxUsedAuthNonces && !used_nonce_order_.empty()) {
+            used_nonces_.erase(used_nonce_order_.front().second);
+            used_nonce_order_.pop_front();
+        }
+        used_nonces_.insert(key);
         used_nonce_order_.emplace_back(now, std::move(key));
         return true;
     }
@@ -1838,8 +1959,16 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
         net::post(io_, [weak_self, topic = std::move(topic), data = std::move(data), seq, ts]() mutable {
             auto self = weak_self.lock();
             if (!self || self->stopped_) return;
+            const auto cfg = self->host_.config();
+            const std::string current_hash =
+                cfg.admin_key.empty() ? std::string{} : sha256(cfg.admin_key);
+            std::vector<std::shared_ptr<Session>> to_revoke;
             std::string encoded;
             for (auto &[ptr, session] : self->sessions_) {
+                if (!session->is_remote_session_valid(cfg, current_hash)) {
+                    to_revoke.push_back(session);
+                    continue;
+                }
                 if (!session->is_subscribed(topic)) continue;
                 if (encoded.empty()) {
                     json::object envelope{{"topic", topic},
@@ -1850,6 +1979,9 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 }
                 session->enqueue_event(encoded);
             }
+            for (auto &session : to_revoke) {
+                session->revoke();
+            }
         });
     }
 
@@ -1858,7 +1990,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
     }
 
     void accept_websocket(beast::tcp_stream stream, http::request<http::string_body> request,
-                          std::string peer_address) {
+                          std::string peer_address, bool direct_local) {
         if (stopped_) return;
         if (ws_sessions_.fetch_add(1) >= kMaxSessionsPerTransport) {
             ws_sessions_.fetch_sub(1);
@@ -1867,7 +1999,8 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             return;
         }
         auto session = std::make_shared<WebSocketSession>(
-            shared_from_this(), std::move(stream), std::move(request), std::move(peer_address));
+            shared_from_this(), std::move(stream), std::move(request), std::move(peer_address),
+            direct_local);
         sessions_[session.get()] = session;
         session->start();
     }
@@ -1981,6 +2114,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
     std::atomic<std::size_t> ipc_sessions_{0};
     std::atomic<std::size_t> ws_sessions_{0};
     std::atomic<std::uint64_t> event_seq_{0};
+    std::atomic<std::int64_t> auth_timeout_ms_{kDefaultPreAuthTimeoutMs};
     std::unordered_map<Session *, std::shared_ptr<Session>> sessions_;
     std::mutex nonce_mutex_;
     std::unordered_set<std::string> used_nonces_;
@@ -2015,8 +2149,14 @@ bool AcpServer::can_accept_websocket() const {
 }
 
 void AcpServer::accept_websocket(beast::tcp_stream stream, http::request<http::string_body> request,
-                                 std::string peer_address) {
-    if (impl_) impl_->accept_websocket(std::move(stream), std::move(request), std::move(peer_address));
+                                 std::string peer_address, bool direct_local) {
+    if (impl_)
+        impl_->accept_websocket(std::move(stream), std::move(request), std::move(peer_address),
+                                direct_local);
+}
+
+void AcpServer::set_auth_timeout_ms(std::int64_t timeout_ms) {
+    if (impl_) impl_->set_auth_timeout_ms(timeout_ms);
 }
 
 std::size_t AcpServer::active_ipc_sessions() const {
@@ -2025,6 +2165,10 @@ std::size_t AcpServer::active_ipc_sessions() const {
 
 std::size_t AcpServer::active_ws_sessions() const {
     return impl_ ? impl_->ws_sessions_.load() : 0;
+}
+
+std::size_t AcpServer::used_auth_nonce_count() const {
+    return impl_ ? impl_->used_auth_nonce_count() : 0;
 }
 
 } // namespace ais2api::acp

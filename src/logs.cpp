@@ -120,7 +120,11 @@ class Writer {
         if (!SetFilePointerEx(handle_, offset, nullptr, FILE_BEGIN) || !SetEndOfFile(handle_))
             throw Error(500, "log_write", "Cannot truncate incomplete journal entry");
 #else
-        if (::ftruncate(fd_, static_cast<off_t>(new_size)) != 0)
+        int trunc_rc = 0;
+        do {
+            trunc_rc = ::ftruncate(fd_, static_cast<off_t>(new_size));
+        } while (trunc_rc < 0 && errno == EINTR);
+        if (trunc_rc != 0)
             throw Error(500, "log_write", "Cannot truncate incomplete journal entry");
 #endif
         size_ = new_size;
@@ -142,6 +146,7 @@ class Writer {
 #else
         while (!data.empty()) {
             auto count = ::write(fd_, data.data(), data.size());
+            if (count < 0 && errno == EINTR) continue;
             if (count <= 0) throw Error(500, "log_write", "Cannot persist journal entry");
             data.remove_prefix(static_cast<std::size_t>(count));
             size_ += static_cast<std::uint64_t>(count);
@@ -152,7 +157,11 @@ class Writer {
 #ifdef _WIN32
         if (!FlushFileBuffers(handle_)) throw Error(500, "log_write", "Cannot persist journal entry");
 #else
-        if (::fsync(fd_)) throw Error(500, "log_write", "Cannot flush journal");
+        int sync_rc = 0;
+        do {
+            sync_rc = ::fsync(fd_);
+        } while (sync_rc < 0 && errno == EINTR);
+        if (sync_rc != 0) throw Error(500, "log_write", "Cannot flush journal");
 #endif
     }
   private:

@@ -91,6 +91,16 @@ class ControllableBackend final : public GenerationBackend {
         return {{"ready", true}, {"email", "probe@example.com"}};
     }
 
+    json::object probe_import(Account &account, std::stop_token = {}) override {
+        if (account.auth_user == "0") {
+            return {{"ready", true},
+                    {"login", false},
+                    {"identityAmbiguous", false},
+                    {"email", "probe@example.com"}};
+        }
+        return {{"login", true}};
+    }
+
     json::object diagnostics() override { return {{"synthetic", true}}; }
 
     bool release_idle() override {
@@ -966,4 +976,474 @@ TEST_CASE("ACP v2 queue cancel isolation, events, logs.tail, vault streaming, an
         }
     }
     CHECK(filtered_cancelled);
+}
+
+TEST_CASE("ACP probe_import retains job, handles queue_full cleanly, and config.reload does not deadlock",
+          "[acp][cookie_import][config]") {
+    AcpTestServer server(true);
+    IpcClient ipc(acp::local_endpoint_address(server.config));
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::hello, 0,
+        json::object{{"version", 2},
+                     {"client_name", "probe-test"},
+                     {"client_version", "1.0.0"},
+                     {"client_nonce", random_hex(32)}}));
+    REQUIRE(ipc.read_frame().header.type == acp::FrameType::hello_ack);
+
+    // 1. Subscribe to config.changed and trigger config.reload (must not deadlock on config_mutex_).
+    auto sub = ipc.rpc(1, "events.subscribe", json::object{{"topics", json::array{"config.changed"}}});
+    REQUIRE(sub.at("ok") == true);
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 3,
+        json::object{{"method", "domain.config.reload"}, {"params", json::object{}}}));
+    bool got_reload_ok = false;
+    bool got_config_event = false;
+    for (int i = 0; i < 20 && !(got_reload_ok && got_config_event); ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 3) {
+            got_reload_ok = json::parse(f.payload).as_object().at("ok") == true;
+        } else if (f.header.type == acp::FrameType::event_push) {
+            auto ev = json::parse(f.payload).as_object();
+            if (string_or(ev, "topic") == "config.changed") got_config_event = true;
+        }
+    }
+    CHECK(got_reload_ok);
+    CHECK(got_config_event);
+
+    // 2. domain.accounts.probe_import must complete even though acp_host discards shared_ptr return.
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 5,
+        json::object{{"method", "domain.accounts.probe_import"}, {"params", sample_cookies()}}));
+    json::object probe_resp;
+    for (int i = 0; i < 30; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 5) {
+            probe_resp = json::parse(f.payload).as_object();
+            break;
+        }
+    }
+    REQUIRE(probe_resp.contains("ok"));
+    CHECK(probe_resp.at("ok") == true);
+    CHECK(probe_resp.at("data").as_object().at("imported_count") == 1);
+
+    // 3. Fill queue (queue_size=1) and call domain.accounts.probe_import -> 429 queue_full without bad_function_call.
+    auto shrink = ipc.rpc(7, "domain.config.patch",
+                          json::object{{"patch", json::object{{"limits", json::object{{"queue_size", 1}}}}}});
+    REQUIRE(shrink.at("ok") == true);
+
+    {
+        std::lock_guard lock(server.backend_ptr->mutex);
+        server.backend_ptr->hold_first = true;
+    }
+    const std::string gen_body = json::serialize(json::object{
+        {"model", "gemini-2.5-flash"},
+        {"messages", json::array{json::object{{"role", "user"}, {"content", "hold"}}}}});
+    std::jthread req1([&] {
+        try { (void)server.http_call(http::verb::post, "/v1/chat/completions", gen_body, server.api); }
+        catch (...) {}
+    });
+    for (const auto deadline = Clock::now() + 5s; Clock::now() < deadline;) {
+        if (server.backend_ptr->started_count.load() >= 1) break;
+        std::this_thread::sleep_for(10ms);
+    }
+    std::jthread req2([&] {
+        try { (void)server.http_call(http::verb::post, "/v1/chat/completions", gen_body, server.api); }
+        catch (...) {}
+    });
+    for (const auto deadline = Clock::now() + 5s; Clock::now() < deadline;) {
+        auto q = server.http_call(http::verb::get, "/api/admin/v1/status", "", server.admin);
+        if (q.result_int() == 200) {
+            auto snap = ipc.rpc(9, "queue.snapshot");
+            if (snap.at("ok") == true && !snap.at("data").as_object().at("queued").as_array().empty()) break;
+        }
+        std::this_thread::sleep_for(15ms);
+    }
+
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 11,
+        json::object{{"method", "domain.accounts.probe_import"}, {"params", sample_cookies()}}));
+    json::object full_resp;
+    for (int i = 0; i < 30; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 11) {
+            full_resp = json::parse(f.payload).as_object();
+            break;
+        }
+    }
+    REQUIRE(full_resp.contains("ok"));
+    CHECK(full_resp.at("ok") == false);
+    CHECK(string_or(full_resp.at("error").as_object(), "code") == "queue_full");
+
+    {
+        std::lock_guard lock(server.backend_ptr->mutex);
+        server.backend_ptr->release_hold = true;
+    }
+    server.backend_ptr->cv.notify_all();
+    req1.join();
+    req2.join();
+}
+
+TEST_CASE("ACP WS default password blocks reverse-proxy headers and non-self Host", "[acp][ws][security]") {
+    AcpTestServer server(true, "admin");
+
+    auto raw_upgrade = [&](std::string host_header,
+                           std::vector<std::pair<std::string, std::string>> extra_headers) {
+        net::io_context io;
+        tcp::socket sock(io);
+        sock.connect({net::ip::make_address("127.0.0.1"), server.config.port});
+        http::request<http::string_body> req(http::verb::get, "/api/acp/v1", 11);
+        req.set(http::field::host, host_header);
+        req.set(http::field::upgrade, "websocket");
+        req.set(http::field::connection, "Upgrade");
+        req.set(http::field::sec_websocket_version, "13");
+        req.set(http::field::sec_websocket_key, "dGhlIHNhbXBsZSBub25jZQ==");
+        for (const auto &[k, v] : extra_headers) req.set(k, v);
+        http::write(sock, req);
+        beast::flat_buffer buf;
+        http::response<http::string_body> res;
+        http::read(sock, buf, res);
+        return res;
+    };
+
+    const std::string self_host = "127.0.0.1:" + std::to_string(server.config.port);
+    auto xff = raw_upgrade(self_host, {{"X-Forwarded-For", "203.0.113.5"}});
+    CHECK(xff.result_int() == 403);
+    CHECK(xff.body().find("admin_default_password_remote") != std::string::npos);
+
+    auto fwd = raw_upgrade(self_host, {{"Forwarded", "for=203.0.113.5"}});
+    CHECK(fwd.result_int() == 403);
+    CHECK(fwd.body().find("admin_default_password_remote") != std::string::npos);
+
+    auto xri = raw_upgrade(self_host, {{"X-Real-IP", "203.0.113.5"}});
+    CHECK(xri.result_int() == 403);
+    CHECK(xri.body().find("admin_default_password_remote") != std::string::npos);
+
+    auto bad_host = raw_upgrade("evil.example.com", {});
+    CHECK(bad_host.result_int() == 403);
+    CHECK(bad_host.body().find("admin_default_password_remote") != std::string::npos);
+
+    // Direct local upgrade without forwarding headers succeeds with default password.
+    WsAcpClient ws_client(server.config.port);
+    const std::string cnonce = random_hex(32);
+    ws_client.write_raw(acp::encode_json_frame(
+        acp::FrameType::hello, 0,
+        json::object{{"version", 2}, {"client_name", "direct"}, {"client_version", "1.0"}, {"client_nonce", cnonce}}));
+    auto hack = ws_client.read_frame();
+    REQUIRE(hack.header.type == acp::FrameType::hello_ack);
+    const auto hobj = json::parse(hack.payload).as_object();
+    const auto hmac = acp::compute_auth_hmac("admin", string_or(hobj, "server_nonce"),
+                                             hobj.at("server_time").as_int64(), cnonce);
+    ws_client.write_raw(acp::encode_json_frame(acp::FrameType::auth, 0, json::object{{"hmac", hmac}}));
+    auto aack = ws_client.read_frame();
+    REQUIRE(aack.header.type == acp::FrameType::auth_ack);
+    const auto aobj = json::parse(aack.payload).as_object();
+    CHECK(aobj.at("ok") == true);
+    CHECK(aobj.at("password_change_required") == true);
+}
+
+TEST_CASE("ACP WS password change and admin_http_enabled disablement revoke remote sessions live",
+          "[acp][ws][security]") {
+    AcpTestServer server(true);
+
+    auto auth_ws = [&](WsAcpClient &client, std::string_view key) {
+        const std::string cnonce = random_hex(32);
+        client.write_raw(acp::encode_json_frame(
+            acp::FrameType::hello, 0,
+            json::object{{"version", 2}, {"client_name", "ws"}, {"client_version", "1.0"}, {"client_nonce", cnonce}}));
+        auto hack = client.read_frame();
+        REQUIRE(hack.header.type == acp::FrameType::hello_ack);
+        const auto hobj = json::parse(hack.payload).as_object();
+        const auto hmac = acp::compute_auth_hmac(key, string_or(hobj, "server_nonce"),
+                                                 hobj.at("server_time").as_int64(), cnonce);
+        client.write_raw(acp::encode_json_frame(acp::FrameType::auth, 0, json::object{{"hmac", hmac}}));
+        auto aack = client.read_frame();
+        REQUIRE(aack.header.type == acp::FrameType::auth_ack);
+        REQUIRE(json::parse(aack.payload).as_object().at("ok") == true);
+    };
+
+    WsAcpClient ws_a(server.config.port);
+    WsAcpClient ws_b(server.config.port);
+    auth_ws(ws_a, server.admin);
+    auth_ws(ws_b, server.admin);
+
+    IpcClient ipc(acp::local_endpoint_address(server.config));
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::hello, 0,
+        json::object{{"version", 2}, {"client_name", "ipc"}, {"client_version", "1.0"}, {"client_nonce", random_hex(32)}}));
+    REQUIRE(ipc.read_frame().header.type == acp::FrameType::hello_ack);
+
+    // 1. Session A changes password -> A stays alive, IPC stays alive, B is revoked & closed.
+    const std::string next_pw = "RotatedAdminPass-2026-" + random_hex(6);
+    auto chpw = ws_a.rpc(1, "auth.change_password", json::object{{"password", next_pw}});
+    REQUIRE(chpw.at("ok") == true);
+
+    // Wait briefly for async publish_event("config.changed") to run on server io_context.
+    bool b_closed = false;
+    try {
+        (void)ws_b.read_frame();
+    } catch (...) {
+        b_closed = true;
+    }
+    CHECK(b_closed);
+    CHECK(ws_a.rpc(3, "domain.status").at("ok") == true);
+    CHECK(ipc.rpc(1, "domain.status").at("ok") == true);
+
+    // 2. Session A disables admin_http_enabled with confirm_remote_lockout: true ->
+    // A receives its RpcResponse FIRST, then is disconnected, while IPC stays alive.
+    auto lockout = ws_a.rpc(5, "domain.config.patch",
+                            json::object{{"patch", json::object{{"admin_http_enabled", false}}},
+                                         {"confirm_remote_lockout", true}});
+    REQUIRE(lockout.at("ok") == true);
+
+    bool a_closed = false;
+    try {
+        (void)ws_a.read_frame();
+    } catch (...) {
+        a_closed = true;
+    }
+    CHECK(a_closed);
+    CHECK(ipc.rpc(3, "domain.status").at("ok") == true);
+}
+
+TEST_CASE("ACP WS rejects pre-auth ping, enforces auth deadline, isolates invalid HMAC nonces, and caps slow consumers",
+          "[acp][ws][security]") {
+    fs::path dir = fs::temp_directory_path() / ("ais2api-acp-dos-" + random_hex(8));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+    } cleanup{dir};
+
+    Config cfg;
+    cfg.data_dir = dir / "data";
+    cfg.config_file = dir / "config.json";
+    cfg.admin_key = "dos-test-admin-" + random_hex(12);
+    cfg.admin_http_enabled = true;
+    Store store(cfg.data_dir);
+    logs::Journal journal(cfg.data_dir);
+
+    std::atomic<int> slow_closed_logs{0};
+    acp::Host host;
+    host.config = [&] { return cfg; };
+    host.stopping = [] { return false; };
+    host.stop_service = [] {};
+    host.control = [](const json::object &) { return json::object{{"running", true}}; };
+    host.model_catalog = [] { return json::object{{"models", json::array{}}}; };
+    host.store = [&]() -> Store & { return store; };
+    host.journal = [&]() -> logs::Journal & { return journal; };
+    host.pricing_status = [] { return json::object{}; };
+    host.pricing_refresh = [] { return json::object{}; };
+    host.quotas_status = [] { return json::object{}; };
+    host.quotas_refresh = [] { return json::object{}; };
+    host.queue_snapshot = [] { return json::object{{"active", nullptr}, {"queued", json::array{}}}; };
+    host.queue_cancel = [](std::string_view) { return json::object{{"cancelled", false}}; };
+    host.queue_drain = [](bool) { return json::object{{"cancelled_queued", 0}, {"cancelled_active", false}}; };
+    host.browser_recycle = [](bool) { return json::object{{"recycled", false}}; };
+    host.log = [&](json::object record) {
+        if (string_or(record, "event") == "acp_slow_consumer_closed")
+            slow_closed_logs.fetch_add(1);
+    };
+
+    net::io_context io;
+    tcp::acceptor acceptor(io, {net::ip::make_address("127.0.0.1"), 0});
+    const unsigned short port = acceptor.local_endpoint().port();
+    acp::AcpServer server(io, cfg, std::move(host));
+    server.set_auth_timeout_ms(200);
+    server.start();
+
+    std::function<void()> accept_loop;
+    accept_loop = [&] {
+        acceptor.async_accept([&](boost::system::error_code ec, tcp::socket sock) {
+            if (ec) return;
+            auto stream = std::make_shared<beast::tcp_stream>(std::move(sock));
+            auto buf = std::make_shared<beast::flat_buffer>();
+            auto req = std::make_shared<http::request<http::string_body>>();
+            http::async_read(*stream, *buf, *req, [&, stream, buf, req](boost::system::error_code rec, std::size_t) {
+                if (!rec) server.accept_websocket(std::move(*stream), std::move(*req), "127.0.0.1", true);
+            });
+            accept_loop();
+        });
+    };
+    accept_loop();
+    std::jthread io_thread([&] { io.run(); });
+    struct StopIo {
+        acp::AcpServer &srv;
+        tcp::acceptor &acc;
+        net::io_context &ioc;
+        std::jthread &th;
+        ~StopIo() {
+            boost::system::error_code ec;
+            acc.close(ec);
+            srv.stop();
+            ioc.stop();
+            if (th.joinable()) th.join();
+        }
+    } stop_io{server, acceptor, io, io_thread};
+
+    // 1. Pre-auth ping is rejected with 401 and disconnects.
+    {
+        WsAcpClient client(port);
+        client.write_raw(acp::encode_frame(acp::FrameType::ping, 0, "sneaky"));
+        auto resp = client.read_frame();
+        CHECK(resp.header.type == acp::FrameType::rpc_response);
+        const auto obj = json::parse(resp.payload).as_object();
+        CHECK(obj.at("ok") == false);
+        CHECK(string_or(obj.at("error").as_object(), "code") == "acp_unauthenticated");
+        bool closed = false;
+        try { (void)client.read_frame(); } catch (...) { closed = true; }
+        CHECK(closed);
+    }
+
+    // 2. Idle unauthenticated WS session is closed by auth deadline timer.
+    {
+        WsAcpClient idle(port);
+        bool closed = false;
+        try { (void)idle.read_frame(); } catch (...) { closed = true; }
+        CHECK(closed);
+    }
+
+    // 3. Invalid HMAC auth attempts do NOT consume used_nonces_.
+    for (int i = 0; i < 3; ++i) {
+        WsAcpClient bad(port);
+        bad.write_raw(acp::encode_json_frame(
+            acp::FrameType::hello, 0,
+            json::object{{"version", 2}, {"client_name", "bad"}, {"client_version", "1.0"}, {"client_nonce", random_hex(32)}}));
+        REQUIRE(bad.read_frame().header.type == acp::FrameType::hello_ack);
+        bad.write_raw(acp::encode_json_frame(
+            acp::FrameType::auth, 0, json::object{{"hmac", std::string(64, '0')}}));
+        auto aack = bad.read_frame();
+        CHECK(aack.header.type == acp::FrameType::auth_ack);
+        CHECK(json::parse(aack.payload).as_object().at("ok") == false);
+    }
+    CHECK(server.used_auth_nonce_count() == 0);
+
+    // 4. Valid HMAC inserts exactly one nonce and authenticated slow consumer exceeding 512 control frames is closed.
+    server.set_auth_timeout_ms(5000);
+    {
+        WsAcpClient slow(port);
+        const std::string cnonce = random_hex(32);
+        slow.write_raw(acp::encode_json_frame(
+            acp::FrameType::hello, 0,
+            json::object{{"version", 2}, {"client_name", "slow"}, {"client_version", "1.0"}, {"client_nonce", cnonce}}));
+        auto hack = slow.read_frame();
+        REQUIRE(hack.header.type == acp::FrameType::hello_ack);
+        const auto hobj = json::parse(hack.payload).as_object();
+        const auto hmac = acp::compute_auth_hmac(cfg.admin_key, string_or(hobj, "server_nonce"),
+                                                 hobj.at("server_time").as_int64(), cnonce);
+        slow.write_raw(acp::encode_json_frame(acp::FrameType::auth, 0, json::object{{"hmac", hmac}}));
+        auto aack = slow.read_frame();
+        REQUIRE(json::parse(aack.payload).as_object().at("ok") == true);
+        CHECK(server.used_auth_nonce_count() == 1);
+
+        // Coalesce 600 ping frames in a single WebSocket message so server enqueues > 512 pong frames
+        // in one consume_incoming_bytes() loop before any async_write completes.
+        std::string burst;
+        const std::string one_ping = acp::encode_frame(acp::FrameType::ping, 0, "p");
+        burst.reserve(one_ping.size() * 600);
+        for (int i = 0; i < 600; ++i) burst.append(one_ping);
+        slow.write_raw(burst);
+
+        for (const auto deadline = Clock::now() + 5s; Clock::now() < deadline;) {
+            if (slow_closed_logs.load() > 0 && server.active_ws_sessions() == 0) break;
+            std::this_thread::sleep_for(15ms);
+        }
+        CHECK(slow_closed_logs.load() >= 1);
+        CHECK(server.active_ws_sessions() == 0);
+    }
+}
+
+TEST_CASE("Vault import_store is atomic on invalid account and normalizes valid accounts", "[acp][vault]") {
+    fs::path dir = fs::temp_directory_path() / ("ais2api-vault-atomic-" + random_hex(8));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+    } cleanup{dir};
+
+    Config cfg;
+    cfg.data_dir = dir / "dst";
+    Store dst_store(cfg.data_dir);
+
+    // 1. Account 1 valid, Account 2 has invalid fingerprint seed -> entire import rejected, Account 1 not persisted.
+    json::object bad_payload{
+        {"version", 1},
+        {"exported_at", unix_seconds()},
+        {"accounts",
+         json::array{
+             json::object{
+                 {"id", "acc_valid_1"},
+                 {"name", "Valid One"},
+                 {"email", "valid1@example.com"},
+                 {"auth_user", "0"},
+                 {"disabled", false},
+                 {"benefit_tier", "pro"},
+                 {"storage_state", sample_cookies()},
+                 {"fingerprint",
+                  json::object{{"seed", 54321}, {"timezone", "Asia/Tokyo"}, {"locale", "ja-JP"}, {"backend", "camoufox"}}}},
+             json::object{
+                 {"id", "acc_bad_2"},
+                 {"name", "Bad Seed"},
+                 {"email", "bad2@example.com"},
+                 {"auth_user", "0"},
+                 {"disabled", false},
+                 {"storage_state", sample_cookies()},
+                 {"fingerprint", json::object{{"seed", 999}}}}}}};
+    const std::string bad_sealed = vault::seal_bytes(json::serialize(bad_payload), "vault-pass-2026", 100000);
+    CHECK_THROWS_AS(vault::import_store(dst_store, cfg, bad_sealed, "vault-pass-2026"), Error);
+    CHECK(dst_store.accounts().empty());
+
+    // 2. Account 1 valid, Account 2 has invalid storage_state (no cookies) -> rejected, Account 1 still not persisted.
+    json::object bad_cookies_payload = bad_payload;
+    bad_cookies_payload["accounts"].as_array()[1].as_object()["fingerprint"] =
+        json::object{{"seed", 65432}};
+    bad_cookies_payload["accounts"].as_array()[1].as_object()["storage_state"] =
+        json::object{{"cookies", json::array{}}};
+    const std::string bad_cookies_sealed =
+        vault::seal_bytes(json::serialize(bad_cookies_payload), "vault-pass-2026", 100000);
+    CHECK_THROWS_AS(vault::import_store(dst_store, cfg, bad_cookies_sealed, "vault-pass-2026"), Error);
+    CHECK(dst_store.accounts().empty());
+
+    // 3. Valid 2-account vault with custom seed, region, tier, and matching firefox_identity imports atomically.
+    json::object good_payload{
+        {"version", 1},
+        {"exported_at", unix_seconds()},
+        {"accounts",
+         json::array{
+             json::object{
+                 {"id", "acc_valid_1"},
+                 {"name", "Valid One"},
+                 {"email", "valid1@example.com"},
+                 {"auth_user", "0"},
+                 {"disabled", false},
+                 {"benefit_tier", "pro"},
+                 {"storage_state", sample_cookies()},
+                 {"fingerprint",
+                  json::object{{"seed", 54321}, {"timezone", "Asia/Tokyo"}, {"locale", "ja-JP"}, {"backend", "camoufox"}}},
+                 {"firefox_identity", json::object{{"seed", 54321}, {"ua", "Firefox/158"}}}},
+             json::object{
+                 {"id", "acc_valid_2"},
+                 {"name", "Valid Two"},
+                 {"email", "valid2@example.com"},
+                 {"auth_user", "1"},
+                 {"disabled", true},
+                 {"benefit_tier", "ultra"},
+                 {"storage_state", sample_cookies()},
+                 {"fingerprint",
+                  json::object{{"seed", 67890}, {"timezone", "UTC"}, {"locale", "en-US"}, {"backend", "auto"}}}}}}};
+    const std::string good_sealed = vault::seal_bytes(json::serialize(good_payload), "vault-pass-2026", 100000);
+    auto imported = vault::import_store(dst_store, cfg, good_sealed, "vault-pass-2026");
+    CHECK(imported.at("imported") == 2);
+    CHECK(dst_store.accounts().size() == 2);
+    const auto fp1 = dst_store.fingerprint("acc_valid_1");
+    CHECK(fp1.seed == 54321);
+    CHECK(fp1.timezone == "Asia/Tokyo");
+    CHECK(fp1.locale == "ja-JP");
+    CHECK(fp1.backend == "camoufox");
+    CHECK(dst_store.benefit_tier("acc_valid_1") == "pro");
+    auto ff1 = dst_store.firefox_identity("acc_valid_1");
+    REQUIRE(ff1.has_value());
+    CHECK(string_or(*ff1, "ua") == "Firefox/158");
+    const auto fp2 = dst_store.fingerprint("acc_valid_2");
+    CHECK(fp2.seed == 67890);
+    CHECK(dst_store.benefit_tier("acc_valid_2") == "ultra");
 }

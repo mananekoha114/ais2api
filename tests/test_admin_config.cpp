@@ -3,6 +3,10 @@
 #include "ais2api/management.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstdlib>
+#ifdef _WIN32
+#include <windows.h>
+#include <aclapi.h>
+#endif
 using namespace ais2api;
 namespace {
 struct AdminDirectory {
@@ -488,3 +492,63 @@ TEST_CASE("cooldown config defaults, partial PATCH, env precedence, validation, 
     CHECK(from_env.cooldown.rate_limit_model_seconds == 12);
     CHECK(from_env.cooldown.probe_interval_seconds == 35);
 }
+
+TEST_CASE("Config::patched and Config::validate reject redacted proxy credentials", "[config][admin][proxy]") {
+    AdminDirectory dir;
+    auto cfg = Config::load(dir.path / "config.json");
+
+    for (const auto *bad_proxy : {"http://***@127.0.0.1:7890",
+                                  "https://***@proxy.example:8443/path",
+                                  "socks5://***@127.0.0.1:1080",
+                                  "***@127.0.0.1:7890",
+                                  "  http://***@127.0.0.1:7890  "}) {
+        try {
+            (void)cfg.patched({{"proxy", bad_proxy}});
+            FAIL("Expected redacted proxy credentials to be rejected");
+        } catch (const Error &error) {
+            CHECK(error.status == 400);
+            CHECK(error.code == "invalid_config");
+        }
+        Config direct = cfg;
+        direct.proxy = bad_proxy;
+        CHECK_THROWS_AS(direct.validate(), Error);
+    }
+
+    for (const auto *good_proxy : {"",
+                                   "http://127.0.0.1:7890",
+                                   "http://user:pass@127.0.0.1:7890",
+                                   "socks5://user:pass@127.0.0.1:1080"}) {
+        CHECK_NOTHROW(cfg.patched({{"proxy", good_proxy}}));
+    }
+}
+
+#ifdef _WIN32
+TEST_CASE("Windows atomic_write with secret=true applies protected owner-only DACL at creation",
+          "[config][security]") {
+    AdminDirectory dir;
+    const auto secret_path = dir.path / "secret.json";
+    atomic_write(secret_path, "{\"secret\":\"synthetic\"}", true);
+
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc = GetNamedSecurityInfoW(secret_path.c_str(), SE_FILE_OBJECT,
+                                           DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl,
+                                           nullptr, &sd);
+    REQUIRE(rc == ERROR_SUCCESS);
+    REQUIRE(sd != nullptr);
+    REQUIRE(dacl != nullptr);
+    struct SdGuard {
+        PSECURITY_DESCRIPTOR ptr;
+        ~SdGuard() { LocalFree(ptr); }
+    } sd_guard{sd};
+
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    REQUIRE(GetSecurityDescriptorControl(sd, &control, &revision) != 0);
+    CHECK((control & SE_DACL_PROTECTED) != 0);
+
+    ACL_SIZE_INFORMATION size_info{};
+    REQUIRE(GetAclInformation(dacl, &size_info, sizeof(size_info), AclSizeInformation) != 0);
+    CHECK(size_info.AceCount == 1);
+}
+#endif

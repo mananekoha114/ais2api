@@ -99,6 +99,7 @@ class Agent {
     js::Handle shared_ = 0, track_ = 0, notify_ = 0;
     std::list<RealmHost> realms_;
     // The threads of requests in flight, joined before the agent goes.
+    static constexpr std::size_t kMaxConcurrentLoaders = 16;
     struct LoaderTask {
         std::shared_ptr<std::atomic<bool>> done;
         std::jthread thread;
