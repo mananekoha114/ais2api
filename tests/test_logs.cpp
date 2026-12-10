@@ -247,6 +247,7 @@ TEST_CASE("Journal concurrent reader survives rapid rotations and log_sources ha
     std::atomic<bool> started{false};
     std::atomic<bool> done{false};
     std::atomic<int> read_errors{0};
+    std::string last_error;
     std::vector<std::int64_t> seen;
     std::jthread reader([&] {
         std::string cursor = "0";
@@ -263,7 +264,12 @@ TEST_CASE("Journal concurrent reader survives rapid rotations and log_sources ha
                 }
                 cursor = string_or(page, "next_cursor");
                 more = bool_or(page, "has_more");
+            } catch (const std::exception& e) {
+                last_error = e.what();
+                ++read_errors;
+                break;
             } catch (...) {
+                last_error = "unknown exception";
                 ++read_errors;
                 break;
             }
@@ -278,6 +284,7 @@ TEST_CASE("Journal concurrent reader survives rapid rotations and log_sources ha
     }
     done.store(true);
     reader.join();
+    INFO("last_error=" << last_error);
     CHECK(read_errors.load() == 0);
     REQUIRE_FALSE(seen.empty());
     for (std::size_t i = 1; i < seen.size(); ++i)
