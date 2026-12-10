@@ -7,6 +7,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
@@ -388,5 +389,39 @@ public sealed class AcpSerializationAndAuthTests
         Assert.Equal(
             "wss://gateway.example.com/custom/acp",
             WebSocketAcpTransport.NormalizeWebSocketUri(new Uri("wss://gateway.example.com/custom/acp")).ToString());
+    }
+
+    [Fact]
+    public void DefaultClientVersion_MatchesDirectoryBuildPropsAndHelloPayloadDefault()
+    {
+        string version = AcpProtocolConstants.DefaultClientVersion;
+        Assert.False(string.IsNullOrWhiteSpace(version));
+        Assert.NotEqual("0.0.0", version);
+        Assert.NotEqual("0.2.0", version);
+        Assert.DoesNotContain('+', version);
+
+        var hello = new AcpHelloPayload();
+        Assert.Equal(version, hello.ClientVersion);
+
+        string? propsPath = FindClientDirectoryBuildProps();
+        Assert.NotNull(propsPath);
+        XDocument doc = XDocument.Load(propsPath);
+        string? propsVersion = doc.Descendants("Version").FirstOrDefault()?.Value.Trim();
+        Assert.False(string.IsNullOrWhiteSpace(propsVersion));
+        Assert.Equal(propsVersion, version);
+    }
+
+    private static string? FindClientDirectoryBuildProps()
+    {
+        for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            string candidate = Path.Combine(dir.FullName, "client", "Directory.Build.props");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 }

@@ -120,7 +120,7 @@ public static class Program
         {
             // 1. ACP frame codec round-trip.
             byte[] helloPayload = JsonSerializer.SerializeToUtf8Bytes(
-                new AcpHelloPayload { Version = 2, Client = AcpProtocolConstants.DefaultClientName, ClientVersion = "0.2.0", ClientNonce = AcpHmacAuth.GenerateNonceHex() },
+                new AcpHelloPayload { Version = 2, Client = AcpProtocolConstants.DefaultClientName, ClientVersion = AcpProtocolConstants.DefaultClientVersion, ClientNonce = AcpHmacAuth.GenerateNonceHex() },
                 AcpJsonContext.Default.AcpHelloPayload);
             byte[] wire = AcpFrameCodec.Encode(new AcpFrame(AcpFrameType.Hello, 0, helloPayload));
             AcpFrame decoded = AcpFrameCodec.DecodeSingle(wire);

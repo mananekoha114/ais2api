@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Reflection;
+
 namespace Ais2Api.Acp.Protocol;
 
 /// <summary>
@@ -19,12 +21,24 @@ public static class AcpProtocolConstants
     public const int MaxPingPayloadBytes = 64;
 
     public const string DefaultClientName = "ais2api-avalonia";
-    public const string DefaultClientVersion = "0.3.0";
+    public static readonly string DefaultClientVersion = ReadAssemblyVersion(typeof(AcpProtocolConstants).Assembly);
     public const string WebSocketPath = "/api/acp/v1";
     public const string EndpointFileName = "acp.endpoint.json";
     public const string UnixSocketFileName = "acp.sock";
     public const string WindowsPipePrefix = @"\\.\pipe\";
     public const string WindowsAcpPipeNamePrefix = "ais2api-acp-";
+
+    internal static string ReadAssemblyVersion(Assembly assembly)
+    {
+        string? version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            version = assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        }
+
+        int plus = version.IndexOf('+', StringComparison.Ordinal);
+        return plus >= 0 ? version[..plus] : version;
+    }
 }
 
 /// <summary>

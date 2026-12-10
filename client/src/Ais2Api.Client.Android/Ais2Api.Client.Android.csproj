@@ -8,7 +8,7 @@
     <RootNamespace>Ais2Api.Client.Android</RootNamespace>
     <ApplicationId>io.github.mananekoha114.ais2api</ApplicationId>
     <ApplicationVersion>2</ApplicationVersion>
-    <ApplicationDisplayVersion>0.3.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidUseDefaultAotProfile>false</AndroidUseDefaultAotProfile>
     <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
