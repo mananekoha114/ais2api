@@ -13,50 +13,143 @@
 
 using namespace ais2api;
 
+namespace {
+
+std::set<std::string> object_keys(const json::object &obj) {
+    std::set<std::string> keys;
+    for (const auto &entry : obj) keys.emplace(entry.key());
+    return keys;
+}
+
+std::set<std::string> query_param_names(const json::array &params) {
+    std::set<std::string> names;
+    for (const auto &item : params) {
+        const auto &obj = item.as_object();
+        if (obj.at("in").as_string() == "query") {
+            names.emplace(obj.at("name").as_string());
+        }
+    }
+    return names;
+}
+
+bool has_header_param(const json::array &params, std::string_view name) {
+    for (const auto &item : params) {
+        const auto &obj = item.as_object();
+        if (obj.at("in").as_string() == "header" && obj.at("name").as_string() == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void check_log_schemas(const json::object &log_page, const json::object &raw_log_page) {
+    const auto &log_props = log_page.at("properties").as_object();
+    REQUIRE(log_props.contains("oldest_cursor"));
+    CHECK(log_props.at("oldest_cursor").as_object().at("type") == "string");
+    CHECK(log_props.at("oldest_cursor").as_object().at("pattern") == "^[0-9]+$");
+
+    const auto &record_schema = log_props.at("entries")
+                                    .as_object()
+                                    .at("items")
+                                    .as_object()
+                                    .at("properties")
+                                    .as_object()
+                                    .at("record")
+                                    .as_object();
+    CHECK(record_schema.at("additionalProperties") == true);
+    const auto &record_props = record_schema.at("properties").as_object();
+    CHECK(record_props.contains("timestamp"));
+    CHECK(record_props.contains("id"));
+    CHECK(record_props.contains("event"));
+    REQUIRE(record_props.contains("level"));
+    const auto &level_enum = record_props.at("level").as_object().at("enum").as_array();
+    const json::array expected_levels = {"debug", "info", "warn", "error"};
+    CHECK(level_enum == expected_levels);
+
+    const auto &raw_props = raw_log_page.at("properties").as_object();
+    REQUIRE(raw_props.contains("truncated_head"));
+    CHECK(raw_props.at("truncated_head").as_object().at("type") == "boolean");
+}
+
+} // namespace
+
 TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schema][acp]") {
     const fs::path root(AIS2API_SOURCE_DIR);
+    const auto config_schema =
+        json::parse(read_file(root / "schemas" / "config.schema.json", 1 << 20)).as_object();
     const auto openapi =
         json::parse(read_file(root / "schemas" / "management.openapi.json", 4 << 20)).as_object();
     const auto acp_schema =
         json::parse(read_file(root / "schemas" / "acp-v2.schema.json", 2 << 20)).as_object();
 
-    // 1. Verify admin_http_enabled in management.openapi.json
+    const auto &config_schema_props = config_schema.at("properties").as_object();
     const auto &openapi_config_props = openapi.at("components")
                                            .at("schemas")
                                            .at("ConfigPatch")
                                            .at("properties")
                                            .as_object();
-    REQUIRE(openapi_config_props.contains("admin_http_enabled"));
-    const auto &ahe_openapi = openapi_config_props.at("admin_http_enabled").as_object();
-    CHECK(ahe_openapi.at("type") == "boolean");
-    CHECK(ahe_openapi.at("default") == true);
-
-    // 2. Verify shared config properties between management.openapi.json and acp-v2.schema.json
     const auto &acp_config_props =
         acp_schema.at("$defs").at("ConfigPatchShared").at("properties").as_object();
-    for (const auto &entry : openapi_config_props) {
-        const std::string key(entry.key());
-        CAPTURE(key);
-        CHECK(acp_config_props.contains(key));
-    }
-    const auto &openapi_limits = openapi_config_props.at("limits").at("properties").as_object();
-    const auto &acp_limits = acp_config_props.at("limits").at("properties").as_object();
-    for (const auto &entry : openapi_limits) {
-        const std::string key(entry.key());
-        CAPTURE(key);
-        CHECK(acp_limits.contains(key));
+
+    // 1. Verify admin_http_enabled across all three config schemas
+    for (const auto *props : {&config_schema_props, &openapi_config_props, &acp_config_props}) {
+        REQUIRE(props->contains("admin_http_enabled"));
+        const auto &ahe = props->at("admin_http_enabled").as_object();
+        CHECK(ahe.at("type") == "boolean");
+        CHECK(ahe.at("default") == true);
     }
 
-    // 2b. Verify cooldown sub-properties stay in sync across config.schema.json, OpenAPI, and ACP v2
-    const auto config_schema =
-        json::parse(read_file(root / "schemas" / "config.schema.json", 1 << 20)).as_object();
-    const auto &config_cooldown =
-        config_schema.at("properties").at("cooldown").at("properties").as_object();
+    // 2. Enforce strict bidirectional key-set equality across Config::to_json() and all 3 schemas
+    const json::object runtime_config = Config{}.to_json();
+    const std::set<std::string> runtime_top_keys = object_keys(runtime_config);
+    CHECK(runtime_top_keys.size() == 28);
+    CHECK(object_keys(config_schema_props) == runtime_top_keys);
+    CHECK(object_keys(openapi_config_props) == runtime_top_keys);
+    CHECK(object_keys(acp_config_props) == runtime_top_keys);
+
+    const auto &runtime_limits = runtime_config.at("limits").as_object();
+    const auto &config_limits = config_schema_props.at("limits").at("properties").as_object();
+    const auto &openapi_limits = openapi_config_props.at("limits").at("properties").as_object();
+    const auto &acp_limits = acp_config_props.at("limits").at("properties").as_object();
+    const std::set<std::string> runtime_limit_keys = object_keys(runtime_limits);
+    CHECK(runtime_limit_keys.size() == 10);
+    CHECK(object_keys(config_limits) == runtime_limit_keys);
+    CHECK(object_keys(openapi_limits) == runtime_limit_keys);
+    CHECK(object_keys(acp_limits) == runtime_limit_keys);
+
+    // 2a. Verify limits.request_bytes upper bound matches Config::validate() (64 MiB)
+    constexpr std::int64_t kMaxRequestBytes = 67108864;
+    CHECK(config_limits.at("request_bytes").as_object().at("maximum").as_int64() ==
+          kMaxRequestBytes);
+    CHECK(openapi_limits.at("request_bytes").as_object().at("maximum").as_int64() ==
+          kMaxRequestBytes);
+    CHECK(acp_limits.at("request_bytes").as_object().at("maximum").as_int64() == kMaxRequestBytes);
+
+    Config valid_limit_cfg;
+    valid_limit_cfg.data_dir = fs::absolute("data").lexically_normal();
+    valid_limit_cfg.limits.request_bytes = static_cast<std::size_t>(kMaxRequestBytes);
+    CHECK_NOTHROW(valid_limit_cfg.validate());
+
+    Config over_limit_cfg = valid_limit_cfg;
+    over_limit_cfg.limits.request_bytes = static_cast<std::size_t>(kMaxRequestBytes) + 1u;
+    bool rejected_over_limit = false;
+    try {
+        over_limit_cfg.validate();
+    } catch (const Error &err) {
+        rejected_over_limit = (err.code == "invalid_config");
+    }
+    CHECK(rejected_over_limit);
+
+    // 2b. Verify cooldown sub-properties stay in sync across Config::to_json() and all 3 schemas
+    const auto &runtime_cooldown = runtime_config.at("cooldown").as_object();
+    const auto &config_cooldown = config_schema_props.at("cooldown").at("properties").as_object();
     const auto &openapi_cooldown = openapi_config_props.at("cooldown").at("properties").as_object();
     const auto &acp_cooldown = acp_config_props.at("cooldown").at("properties").as_object();
-    CHECK(config_cooldown.size() == 10);
-    CHECK(openapi_cooldown.size() == 10);
-    CHECK(acp_cooldown.size() == 10);
+    const std::set<std::string> runtime_cooldown_keys = object_keys(runtime_cooldown);
+    CHECK(runtime_cooldown_keys.size() == 10);
+    CHECK(object_keys(config_cooldown) == runtime_cooldown_keys);
+    CHECK(object_keys(openapi_cooldown) == runtime_cooldown_keys);
+    CHECK(object_keys(acp_cooldown) == runtime_cooldown_keys);
     for (const auto &entry : config_cooldown) {
         const std::string key(entry.key());
         CAPTURE(key);
@@ -67,6 +160,28 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
         CHECK(openapi_cooldown.at(key).at("default") == entry.value().at("default"));
     }
 
+    // 2c. Verify /logs, /logs/stream, and ACP LogsReadParams / LogPage / RawLogPage stay in sync
+    const std::set<std::string> expected_log_params = {
+        "cursor", "limit",      "source",     "tail", "tail_bytes",
+        "min_level", "events",  "request_id", "account_id", "q",
+    };
+    const auto &logs_get_params =
+        openapi.at("paths").at("/logs").at("get").at("parameters").as_array();
+    const auto &logs_stream_params =
+        openapi.at("paths").at("/logs/stream").at("get").at("parameters").as_array();
+    const auto &acp_logs_read_props =
+        acp_schema.at("$defs").at("LogsReadParams").at("properties").as_object();
+    CHECK(query_param_names(logs_get_params) == expected_log_params);
+    CHECK(query_param_names(logs_stream_params) == expected_log_params);
+    CHECK(has_header_param(logs_stream_params, "Last-Event-ID"));
+    CHECK(object_keys(acp_logs_read_props) == expected_log_params);
+
+    const auto &openapi_schemas = openapi.at("components").at("schemas").as_object();
+    check_log_schemas(openapi_schemas.at("LogPage").as_object(),
+                      openapi_schemas.at("RawLogPage").as_object());
+    check_log_schemas(acp_schema.at("$defs").at("LogPage").as_object(),
+                      acp_schema.at("$defs").at("RawLogPage").as_object());
+
     // 3. Verify ACP wire constants match C++ header constants byte-for-byte
     const auto &wire = acp_schema.at("x-acp-wire").as_object();
     const auto &magic = wire.at("magic").as_array();
@@ -76,13 +191,24 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     CHECK(wire.at("version").as_int64() == acp::kVersion);
     CHECK(wire.at("header_bytes").as_int64() == static_cast<std::int64_t>(acp::kHeaderBytes));
     CHECK(wire.at("max_payload_bytes").as_int64() == static_cast<std::int64_t>(acp::kMaxPayloadBytes));
+    CHECK(wire.at("max_ping_payload_bytes").as_int64() ==
+          static_cast<std::int64_t>(acp::kMaxPingPayloadBytes));
     CHECK(wire.at("max_vault_chunk_bytes").as_int64() ==
           static_cast<std::int64_t>(acp::kMaxVaultChunkBytes));
     CHECK(wire.at("max_sessions_per_transport").as_int64() ==
           static_cast<std::int64_t>(acp::kMaxSessionsPerTransport));
     CHECK(wire.at("session_event_queue_limit").as_int64() ==
           static_cast<std::int64_t>(acp::kSessionEventQueueLimit));
+    CHECK(wire.at("session_control_queue_limit").as_int64() ==
+          static_cast<std::int64_t>(acp::kSessionControlQueueLimit));
+    CHECK(wire.at("session_max_queued_bytes").as_int64() ==
+          static_cast<std::int64_t>(acp::kSessionMaxQueuedBytes));
+    CHECK(wire.at("pre_auth_max_frame_bytes").as_int64() ==
+          static_cast<std::int64_t>(acp::kPreAuthMaxFrameBytes));
+    CHECK(wire.at("max_used_auth_nonces").as_int64() ==
+          static_cast<std::int64_t>(acp::kMaxUsedAuthNonces));
     CHECK(wire.at("auth_window_seconds").as_int64() == acp::kAuthWindowSeconds);
+    CHECK(wire.at("default_pre_auth_timeout_ms").as_int64() == acp::kDefaultPreAuthTimeoutMs);
 
     const auto &ft = wire.at("frame_types").as_object();
     CHECK(ft.at("Hello").as_int64() == static_cast<std::int64_t>(acp::FrameType::hello));
