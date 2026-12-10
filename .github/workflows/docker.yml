@@ -80,6 +80,9 @@ jobs:
           set -eu
           data="$RUNNER_TEMP/ais2api-data"
           mkdir -p "$data"
+          # Verify entrypoint argument passthrough and non-root drop without --entrypoint.
+          docker run --rm "$IMAGE" help | grep -q 'ais2api:'
+          test "$(docker run --rm "$IMAGE" id -u)" = 10001
           # A new configuration starts on Camoufox, which setup installs into
           # the data volume. Verify init and doctor before downloading it.
           docker run --rm --entrypoint /app/bin/ais2api \
@@ -97,12 +100,19 @@ jobs:
           fresh="$RUNNER_TEMP/ais2api-fresh"
           mkdir -p "$fresh"
           docker run -d --name ais2api-smoke \
+            -e AIS2API_SKIP_SETUP=1 \
             -p 18452:18451 -v "$fresh:/data" "$IMAGE"
           trap 'docker logs ais2api-smoke; docker rm -f ais2api-smoke' EXIT
           for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18452/health >/dev/null 2>&1; then break; fi
             sleep 2
           done
+          # PID 1 must drop privileges to the fixed non-root account (10001:10001).
+          docker exec ais2api-smoke grep -Eq '^Uid:[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001$' /proc/1/status
+          docker exec ais2api-smoke grep -Eq '^Gid:[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001$' /proc/1/status
+          # Healthcheck probe must bypass ambient proxy settings for loopback.
+          docker exec -e HTTP_PROXY=http://127.0.0.1:9 ais2api-smoke \
+            curl -fsS --noproxy '127.0.0.1,localhost' http://127.0.0.1:18451/health >/dev/null
           curl -fsS http://127.0.0.1:18452/health
           curl -fsS http://127.0.0.1:18452/ | grep -q 'id="app"'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18452/ready)" = 503
