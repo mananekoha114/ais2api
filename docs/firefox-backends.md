@@ -229,8 +229,8 @@ P4 其余主线项（静态依赖、无浏览器身份、页面桥接隐藏、�
 |---|---|
 | 新账号的默认后端 | 已确定（2026-11-15 P4 对照实验后：桌面与服务器为 `camoufox`，Termux 原生 NDK 为 `spidermonkey`，均可由 `auto` 6 小时自动切换） |
 | 多账号并发 | SpiderMonkey 后端稳定后 |
-| 整个核心拆成库 | 桌面 App 或 Android App 立项时 |
-| Android App 的兜底方案（GeckoView） | Android App 立项时 |
+| 整个核心拆成库 | 桌面与 Android 跨平台 Avalonia 客户端已随 v0.3.0 发布（桌面端通过独立网关进程 + `ACP v2` 通信，Android 打包原生 `libais2api_exec.so` 运行 SpiderMonkey 引擎）；整核心拆为进程内共享库暂不急需，按需再定 |
+| Android App 的兜底方案（GeckoView） | Android 客户端已随 v0.3.0 发布，当前使用原生 `libais2api_exec.so`（SpiderMonkey 引擎）；仅当纯 SpiderMonkey 长期不可用时再评估 GeckoView 兜底 |
 
 ## 参考
 

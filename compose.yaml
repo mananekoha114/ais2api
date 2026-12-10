@@ -20,4 +20,6 @@ services:
     # the container log, unless AIS2API_ADMIN_KEY is set.
     # environment:
     #   AIS2API_ADMIN_KEY: "replace-with-a-long-random-value"
+    #   AIS2API_SKIP_SETUP: "1"                # skip automatic runtime download on startup
+    #   AIS2API_SETUP_BACKEND: "spidermonkey"  # camoufox (default) or spidermonkey
     #   TZ: "Asia/Shanghai"

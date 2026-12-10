@@ -497,6 +497,15 @@ def stage_desktop_payload(platform: str, client_publish_dir: Path, core_install_
         ensure_camoufox_bundled(stage_dir, core_exe, platform, read_manifest(), camoufox_dir)
 
 
+def _link_or_copy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> str | os.PathLike[str]:
+    """Hardlink regular files on the same filesystem, falling back to shutil.copy2 on OSError."""
+    try:
+        os.link(src, dst)
+        return dst
+    except OSError:
+        return shutil.copy2(src, dst)
+
+
 def build_windows(version: str, formats: list[str], client_publish_dir: Path,
                   core_install_dir: Path, stage_root: Path, output_dir: Path, *,
                   without_camoufox: bool, camoufox_dir: Path | None) -> list[Path]:
@@ -515,7 +524,7 @@ def build_windows(version: str, formats: list[str], client_publish_dir: Path,
         if pkg_wrap.exists():
             shutil.rmtree(pkg_wrap)
         pkg_dir = pkg_wrap / root_name
-        shutil.copytree(base_stage, pkg_dir)
+        shutil.copytree(base_stage, pkg_dir, copy_function=_link_or_copy)
         (pkg_dir / 'portable.flag').write_bytes(
             b'# Portable mode enabled for archive distribution.\n'
         )
@@ -593,7 +602,7 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         if tar_wrap.exists():
             shutil.rmtree(tar_wrap)
         pkg_dir = tar_wrap / prefix
-        shutil.copytree(base_stage, pkg_dir, symlinks=True)
+        shutil.copytree(base_stage, pkg_dir, symlinks=True, copy_function=_link_or_copy)
         install_sh = pkg_dir / 'install-desktop.sh'
         shutil.copy2(INSTALLER_DIR / 'linux' / 'install-desktop.sh', install_sh)
         install_sh.chmod(0o755)
@@ -605,6 +614,7 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
             tar.add(pkg_dir, arcname=prefix, filter=normalize_tar_info)
         write_sha256(out_tgz)
         artifacts.append(out_tgz)
+        shutil.rmtree(tar_wrap)
 
     if 'deb' in formats:
         dpkg_deb = shutil.which('dpkg-deb')
@@ -614,7 +624,7 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         if deb_stage.exists():
             shutil.rmtree(deb_stage)
         opt_dir = deb_stage / 'opt' / 'ais2api-client'
-        shutil.copytree(base_stage, opt_dir, symlinks=True)
+        shutil.copytree(base_stage, opt_dir, symlinks=True, copy_function=_link_or_copy)
         usr_bin = deb_stage / 'usr' / 'bin'
         usr_bin.mkdir(parents=True, exist_ok=True)
         os.symlink('/opt/ais2api-client/ais2api-client-launch.sh', usr_bin / 'ais2api-client')
@@ -640,6 +650,7 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         run_cmd([dpkg_deb, '--root-owner-group', '-Zxz', '--build', str(deb_stage), str(out_deb)])
         write_sha256(out_deb)
         artifacts.append(out_deb)
+        shutil.rmtree(deb_stage)
 
     if 'appimage' in formats:
         appimagetool = os.environ.get('APPIMAGETOOL') or shutil.which('appimagetool')
@@ -649,7 +660,7 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         if appdir.exists():
             shutil.rmtree(appdir)
         lib_dir = appdir / 'usr' / 'lib' / 'ais2api-client'
-        shutil.copytree(base_stage, lib_dir, symlinks=True)
+        shutil.copytree(base_stage, lib_dir, symlinks=True, copy_function=_link_or_copy)
         apprun_dst = appdir / 'AppRun'
         shutil.copy2(INSTALLER_DIR / 'linux' / 'AppRun', apprun_dst)
         apprun_dst.chmod(0o755)
@@ -666,6 +677,7 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         out_appimage.chmod(out_appimage.stat().st_mode | 0o755)
         write_sha256(out_appimage)
         artifacts.append(out_appimage)
+        shutil.rmtree(appdir)
 
     return artifacts
 
@@ -790,7 +802,15 @@ def build_android_native_so(sdk_root: Path) -> Path:
     return out_so
 
 
-def build_android(version: str, android_so: Path | None, stage_root: Path, output_dir: Path) -> list[Path]:
+def build_android(version: str, android_so: Path | None, stage_root: Path, output_dir: Path, *,
+                  require_release_signing: bool = False) -> list[Path]:
+    if require_release_signing and not (
+        os.environ.get('ANDROID_KEYSTORE_BASE64', '').strip()
+        or os.environ.get('ANDROID_KEYSTORE_PATH', '').strip()
+    ):
+        raise RuntimeError(
+            '--require-release-signing requires ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PATH'
+        )
     sdk_root = find_android_sdk()
     java_home = find_java_home()
     if java_home is None:
@@ -874,6 +894,10 @@ def build_android(version: str, android_so: Path | None, stage_root: Path, outpu
             if not ks_pass or not key_alias:
                 raise RuntimeError('ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS must be set with keystore')
         else:
+            if require_release_signing:
+                raise RuntimeError(
+                    '--require-release-signing requires ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PATH'
+                )
             ks_file = ks_dir / 'ephemeral-ci.keystore'
             ks_pass = secrets.token_hex(16)
             key_pass = ks_pass
@@ -960,6 +984,11 @@ def main(argv: list[str] | None = None) -> int:
         help='Dev-only flag: omit bundled Camoufox runtime on desktop platforms',
     )
     parser.add_argument(
+        '--require-release-signing',
+        action='store_true',
+        help='Fail Android packaging unless ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PATH is set',
+    )
+    parser.add_argument(
         '--ensure-fpgen-model',
         action='store_true',
         help='Resolve/download and verify the pinned fpgen model directory, print its path, and exit',
@@ -975,7 +1004,10 @@ def main(argv: list[str] | None = None) -> int:
     version = args.version or read_canonical_version()
 
     if target_platform == 'android-arm64':
-        artifacts = build_android(version, args.android_so, args.stage_root, args.output_dir)
+        artifacts = build_android(
+            version, args.android_so, args.stage_root, args.output_dir,
+            require_release_signing=args.require_release_signing,
+        )
     elif target_platform == 'macos-arm64':
         publish_dir = args.client_publish_dir or publish_desktop_client(target_platform)
         artifacts = build_macos(version, publish_dir, args.stage_root, args.output_dir)

@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Text.Json;
+using Ais2Api.Acp.Protocol;
 
 namespace Ais2Api.Acp.Models;
 
@@ -19,8 +20,8 @@ public sealed record AcpEndpointDiscovery
 public sealed record AcpHelloPayload
 {
     public int Version { get; init; } = 2;
-    public string Client { get; init; } = "ais2api-avalonia";
-    public string ClientVersion { get; init; } = "0.3.0";
+    public string Client { get; init; } = AcpProtocolConstants.DefaultClientName;
+    public string ClientVersion { get; init; } = AcpProtocolConstants.DefaultClientVersion;
     public string ClientNonce { get; init; } = string.Empty;
 }
 

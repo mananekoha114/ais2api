@@ -18,6 +18,7 @@ if(AIS2API_BUILD_WEBUI)
     DEPENDS "${webui_dir}/package.json" "${webui_dir}/package-lock.json"
     WORKING_DIRECTORY "${webui_dir}" VERBATIM)
   file(GLOB_RECURSE webui_sources CONFIGURE_DEPENDS "${webui_dir}/src/*" "${webui_dir}/public/*")
+  list(FILTER webui_sources EXCLUDE REGEX "\\.(test|spec)\\.(ts|tsx|js|mjs|cjs)$")
   set(webui_assets "${CMAKE_CURRENT_BINARY_DIR}/generated/webui_assets.inc")
   add_custom_command(OUTPUT "${webui_assets}"
     COMMAND "${AIS2API_NPM}" run build
@@ -26,8 +27,11 @@ if(AIS2API_BUILD_WEBUI)
       "${webui_dir}/vite.config.ts" "${webui_dir}/tsconfig.json" "${webui_dir}/embed.mjs"
     WORKING_DIRECTORY "${webui_dir}" VERBATIM)
   add_custom_target(ais2api_webui DEPENDS "${webui_assets}")
-  add_dependencies(ais2api_core ais2api_webui)
-  target_compile_definitions(ais2api_core PRIVATE AIS2API_BUILD_WEBUI)
-  target_include_directories(ais2api_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_sources(ais2api_webui_assets PRIVATE
+    FILE_SET webui_generated TYPE HEADERS
+    BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    FILES "${webui_assets}")
+  target_compile_definitions(ais2api_webui_assets PRIVATE AIS2API_BUILD_WEBUI)
+  target_include_directories(ais2api_webui_assets PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   install(FILES "${webui_dir}/public/THIRD_PARTY_LICENSES.txt" DESTINATION share/licenses/ais2api-webui)
 endif()

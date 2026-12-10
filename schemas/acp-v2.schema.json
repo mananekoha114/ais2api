@@ -13,7 +13,12 @@
     "max_vault_chunk_bytes": 262144,
     "max_sessions_per_transport": 8,
     "session_event_queue_limit": 256,
+    "session_control_queue_limit": 512,
+    "session_max_queued_bytes": 33554432,
+    "pre_auth_max_frame_bytes": 16384,
+    "max_used_auth_nonces": 4096,
     "auth_window_seconds": 60,
+    "default_pre_auth_timeout_ms": 10000,
     "frame_types": {
       "Hello": 1,
       "HelloAck": 2,
@@ -322,12 +327,20 @@
         "cookie_import_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 240 },
         "data_dir": { "type": "string" },
         "browser_executable": { "type": "string" },
+        "browser_backend": { "type": "string", "enum": ["camoufox"], "default": "camoufox" },
         "proxy": { "type": "string" },
+        "browser_proxy_relay": { "type": "boolean", "default": false },
         "headless": { "type": "boolean" },
         "ignore_unsupported_parameters": { "type": "boolean" },
         "search_model_drop_functions": { "type": "boolean" },
         "continuation_retry_enabled": { "type": "boolean" },
+        "browser_idle_seconds": {
+          "type": "integer",
+          "default": 0,
+          "anyOf": [{ "const": 0 }, { "minimum": 10, "maximum": 86400 }]
+        },
         "nonstream_keepalive_seconds": { "type": "integer", "minimum": 0, "maximum": 120 },
+        "request_retention_days": { "type": "integer", "default": 90, "minimum": 1, "maximum": 3650 },
         "model_aliases": { "type": "object" },
         "configured_models": { "type": "array" },
         "model_defaults": { "type": "object" },
@@ -335,16 +348,16 @@
         "limits": {
           "type": "object",
           "properties": {
-            "request_bytes": { "type": "integer" },
-            "object_bytes": { "type": "integer" },
-            "relay_bytes": { "type": "integer" },
-            "queue_size": { "type": "integer" },
-            "queue_seconds": { "type": "integer" },
-            "response_header_seconds": { "type": "integer" },
-            "generation_seconds": { "type": "integer" },
-            "stream_idle_seconds": { "type": "integer" },
-            "max_attempts": { "type": "integer" },
-            "max_continuation_retries": { "type": "integer" }
+            "request_bytes": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+            "object_bytes": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "relay_bytes": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "queue_size": { "type": "integer", "minimum": 1, "maximum": 4096 },
+            "queue_seconds": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "response_header_seconds": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "generation_seconds": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "stream_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "max_attempts": { "type": "integer", "minimum": 1, "maximum": 16 },
+            "max_continuation_retries": { "type": "integer", "minimum": 1, "maximum": 16 }
           }
         },
         "cooldown": {
@@ -468,6 +481,78 @@
         "events": { "type": "object" },
         "logs": { "type": "object" },
         "google_verified": { "type": "boolean" }
+      }
+    },
+    "LogsReadParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": ["string", "null"] },
+        "cursor": { "type": ["string", "null"], "pattern": "^[0-9]*$" },
+        "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 500 },
+        "tail": { "type": ["integer", "null"], "minimum": 1, "maximum": 2000 },
+        "tail_bytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 1048576 },
+        "min_level": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "enum": ["debug", "info", "warn", "error"] }
+          ]
+        },
+        "events": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string" },
+            {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+            }
+          ]
+        },
+        "request_id": { "type": ["string", "null"], "maxLength": 128 },
+        "account_id": { "type": ["string", "null"], "maxLength": 128 },
+        "q": { "type": ["string", "null"], "maxLength": 256 }
+      }
+    },
+    "LogPage": {
+      "type": "object",
+      "required": ["entries", "next_cursor", "has_more"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cursor": { "type": "string" },
+              "record": {
+                "type": "object",
+                "properties": {
+                  "timestamp": { "type": "integer" },
+                  "id": { "type": "string" },
+                  "event": { "type": "string" },
+                  "level": { "type": "string", "enum": ["debug", "info", "warn", "error"] }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "next_cursor": { "type": "string", "pattern": "^[0-9]+$" },
+        "oldest_cursor": { "type": "string", "pattern": "^[0-9]+$" },
+        "has_more": { "type": "boolean" }
+      }
+    },
+    "RawLogPage": {
+      "type": "object",
+      "required": ["source", "next_cursor", "has_more", "encoding", "data"],
+      "properties": {
+        "source": { "type": "string" },
+        "cursor": { "type": "string" },
+        "next_cursor": { "type": "string" },
+        "has_more": { "type": "boolean" },
+        "encoding": { "const": "base64" },
+        "data": { "type": "string", "contentEncoding": "base64" },
+        "truncated_head": { "type": "boolean" }
       }
     }
   }

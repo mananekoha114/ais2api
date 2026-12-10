@@ -1,5 +1,5 @@
 {
-  "name": "ais2api", "version-string": "0.1.0-dev",
+  "name": "ais2api", "version-string": "0.3.0",
   "license": "MPL-2.0",
   "builtin-baseline": "664933b8d385dfc01f4e0cdff4c7c74e71f6a740",
   "dependencies": ["boost-asio", "boost-beast", "boost-json", "openssl", "sqlite3",

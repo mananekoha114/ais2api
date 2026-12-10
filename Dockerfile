@@ -9,7 +9,7 @@
 #
 # Install the pinned vcpkg dependencies in their own layer. A source change
 # then rebuilds only the gateway, not Boost, OpenSSL, ada-url or libarchive.
-FROM debian:13-slim AS build
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
 
 ARG BUILD_JOBS=4
 
@@ -71,9 +71,14 @@ RUN baseline=$(cmake \
       --clean-after-build \
     && rm -rf /root/.cache/vcpkg /opt/vcpkg/downloads /opt/vcpkg/buildtrees /opt/vcpkg/packages
 
+COPY webui/package.json webui/package-lock.json /src/webui/
+# hadolint ignore=DL3003
+RUN cd /src/webui && npm ci --no-audit --no-fund && touch node_modules/.ais2api-deps
+
 COPY . .
 
-RUN triplet=$(cat /tmp/vcpkg-triplet) \
+RUN touch /src/webui/node_modules/.ais2api-deps \
+    && triplet=$(cat /tmp/vcpkg-triplet) \
     && cmake -S . -B build/linux -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_TESTING=OFF \
@@ -91,7 +96,7 @@ RUN triplet=$(cat /tmp/vcpkg-triplet) \
 # Firefox backend need it. The image carries the packages it runs with (Xvfb
 # among them), and the entrypoint installs Camoufox into the data volume when
 # needed.
-FROM debian:13-slim AS runtime
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -114,7 +119,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tzdata \
       xvfb \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /data
+    && groupadd --system --gid 10001 ais2api \
+    && useradd --system --uid 10001 --gid 10001 \
+      --home-dir /home/ais2api --create-home \
+      --shell /usr/sbin/nologin ais2api \
+    && mkdir -p /data /home/ais2api \
+    && chown 10001:10001 /data /home/ais2api
 
 LABEL org.opencontainers.image.title="ais2api" \
       org.opencontainers.image.description="Native AI Studio gateway with Gemini and OpenAI-compatible APIs" \
@@ -130,7 +140,12 @@ EXPOSE 18451
 VOLUME ["/data"]
 
 # hadolint ignore=DL3025
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${AIS2API_PORT:-18451}/health" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
+  CMD curl -fsS --noproxy '127.0.0.1,localhost' "http://127.0.0.1:${AIS2API_PORT:-18451}/health" || exit 1
 
+# Keep the container entrypoint as root so entrypoint.sh can repair /data
+# ownership on v0.3.0 upgrades and host bind mounts before immediately dropping
+# privileges to 10001:10001 via setpriv (while remaining compatible with
+# explicit docker run --user).
+# hadolint ignore=DL3002
 ENTRYPOINT ["/usr/local/bin/ais2api-entrypoint"]

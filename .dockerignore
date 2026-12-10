@@ -16,6 +16,10 @@ tools
 runtime
 browser-runtime
 logs
+client
+docs/local
+AGENTS.md
+CLAUDE.md
 **/__pycache__
 **/.pytest_cache
 **/.ruff_cache

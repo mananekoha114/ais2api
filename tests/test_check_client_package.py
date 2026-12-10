@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -21,6 +22,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -750,6 +752,73 @@ class ClientPackageValidatorTests(unittest.TestCase):
             for k, v in saved.items():
                 if v is not None:
                     os.environ[k] = v
+
+    def test_build_client_link_or_copy(self):
+        spec = importlib.util.spec_from_file_location('build_client', ROOT / 'scripts/build-client.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+
+        src = self.tmp / 'payload.bin'
+        src.write_bytes(b'hardlink-payload-bytes')
+
+        # 1. Hardlink on the same filesystem shares the underlying file
+        dst_link = self.tmp / 'linked.bin'
+        ret = builder._link_or_copy(src, dst_link)
+        self.assertEqual(ret, dst_link)
+        self.assertEqual(dst_link.read_bytes(), b'hardlink-payload-bytes')
+        self.assertTrue(os.path.samefile(src, dst_link))
+
+        # 2. Fallback to shutil.copy2 when os.link raises OSError (e.g. EXDEV)
+        dst_copy = self.tmp / 'copied.bin'
+        with mock.patch.object(
+            builder.os, 'link', side_effect=OSError(errno.EXDEV, 'Invalid cross-device link')
+        ):
+            ret_copy = builder._link_or_copy(src, dst_copy)
+        self.assertEqual(ret_copy, dst_copy)
+        self.assertEqual(dst_copy.read_bytes(), b'hardlink-payload-bytes')
+        self.assertFalse(os.path.samefile(src, dst_copy))
+
+        # 3. Works with shutil.copytree(copy_function=_link_or_copy)
+        src_tree = self.tmp / 'tree_src'
+        (src_tree / 'sub').mkdir(parents=True)
+        (src_tree / 'sub' / 'file.dat').write_bytes(b'tree-bytes')
+        dst_tree = self.tmp / 'tree_dst'
+        shutil.copytree(src_tree, dst_tree, copy_function=builder._link_or_copy)
+        self.assertTrue(os.path.samefile(src_tree / 'sub' / 'file.dat', dst_tree / 'sub' / 'file.dat'))
+        shutil.rmtree(dst_tree)
+        self.assertEqual((src_tree / 'sub' / 'file.dat').read_bytes(), b'tree-bytes')
+
+    def test_build_client_require_release_signing_rejects_missing_keystore(self):
+        spec = importlib.util.spec_from_file_location('build_client', ROOT / 'scripts/build-client.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+
+        saved = {
+            k: os.environ.pop(k, None)
+            for k in ('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PATH')
+        }
+        try:
+            with self.assertRaisesRegex(RuntimeError, '--require-release-signing'):
+                builder.build_android(
+                    '0.3.0', None, self.tmp / 'stage', self.tmp / 'out',
+                    require_release_signing=True,
+                )
+
+            # Whitespace-only values must also be rejected via CLI entry point
+            os.environ['ANDROID_KEYSTORE_BASE64'] = '   '
+            os.environ['ANDROID_KEYSTORE_PATH'] = ''
+            with self.assertRaisesRegex(RuntimeError, 'ANDROID_KEYSTORE_BASE64'):
+                builder.main([
+                    '--platform', 'android-arm64',
+                    '--require-release-signing',
+                    '--stage-root', str(self.tmp / 'stage'),
+                    '--output-dir', str(self.tmp / 'out'),
+                ])
+        finally:
+            for k in ('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PATH'):
+                os.environ.pop(k, None)
+                if saved[k] is not None:
+                    os.environ[k] = saved[k]
 
 
 if __name__ == '__main__':

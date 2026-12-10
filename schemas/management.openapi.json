@@ -2241,6 +2241,75 @@
               "type": "string"
             },
             "description": "Omit for structured journal; otherwise use an ID from /logs/sources."
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000
+            },
+            "description": "Return the most recent matching structured journal entries (1..2000). Supported only for the structured journal and mutually exclusive with cursor."
+          },
+          {
+            "name": "tail_bytes",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
+            "description": "Read up to the last N bytes from a raw log source (1..1048576). Supported only for raw log sources and mutually exclusive with cursor."
+          },
+          {
+            "name": "min_level",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ]
+            },
+            "description": "Minimum structured journal log severity to include. Supported only for the structured journal."
+          },
+          {
+            "name": "events",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated structured journal event names to include (up to 64 names, each 1..64 characters). Supported only for the structured journal."
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Filter structured journal entries by exact request ID. Supported only for the structured journal."
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Filter structured journal entries by exact account ID. Supported only for the structured journal."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "Case-insensitive substring search across structured journal entries. Supported only for the structured journal."
           }
         ]
       }
@@ -2314,6 +2383,75 @@
               "type": "string"
             },
             "description": "Omit for structured journal; otherwise use an ID from /logs/sources."
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000
+            },
+            "description": "Return the most recent matching structured journal entries (1..2000). Supported only for the structured journal and mutually exclusive with cursor."
+          },
+          {
+            "name": "tail_bytes",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
+            "description": "Read up to the last N bytes from a raw log source (1..1048576). Supported only for raw log sources and mutually exclusive with cursor."
+          },
+          {
+            "name": "min_level",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ]
+            },
+            "description": "Minimum structured journal log severity to include. Supported only for the structured journal."
+          },
+          {
+            "name": "events",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated structured journal event names to include (up to 64 names, each 1..64 characters). Supported only for the structured journal."
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Filter structured journal entries by exact request ID. Supported only for the structured journal."
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Filter structured journal entries by exact account ID. Supported only for the structured journal."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "Case-insensitive substring search across structured journal entries. Supported only for the structured journal."
           },
           {
             "name": "Last-Event-ID",
@@ -3381,6 +3519,26 @@
                 },
                 "record": {
                   "type": "object",
+                  "properties": {
+                    "timestamp": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "level": {
+                      "type": "string",
+                      "enum": [
+                        "debug",
+                        "info",
+                        "warn",
+                        "error"
+                      ]
+                    }
+                  },
                   "additionalProperties": true
                 }
               }
@@ -3389,6 +3547,11 @@
           "next_cursor": {
             "type": "string",
             "pattern": "^[0-9]+$"
+          },
+          "oldest_cursor": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Cursor of the oldest entry in this page when present."
           },
           "has_more": {
             "type": "boolean"
@@ -3423,6 +3586,10 @@
           "data": {
             "type": "string",
             "contentEncoding": "base64"
+          },
+          "truncated_head": {
+            "type": "boolean",
+            "description": "True when tail_bytes began after the start of the raw log file."
           }
         }
       },
@@ -3746,8 +3913,21 @@
             "type": "string",
             "description": "Explicit browser path, or empty to auto-detect the locked browser-runtime bundle beside the executable."
           },
+          "browser_backend": {
+            "type": "string",
+            "enum": [
+              "camoufox"
+            ],
+            "default": "camoufox",
+            "description": "Default browser configuration: new accounts are stored as auto (Camoufox on desktop/server, SpiderMonkey on Termux when compiled in) and switch temporarily between Firefox backends for 6 hours on repeated post-recovery 403s when both are ready. Stored accounts keep their own backend (auto, camoufox or spidermonkey). Applies without a restart."
+          },
           "proxy": {
             "type": "string"
+          },
+          "browser_proxy_relay": {
+            "type": "boolean",
+            "default": false,
+            "description": "Route the browser through a local relay that authenticates to proxy (http:// or socks5://, with or without credentials) and only opens tunnels to port 443. Requires a restart."
           },
           "headless": {
             "type": "boolean",
@@ -3768,12 +3948,33 @@
             "default": true,
             "description": "Enable bounded retries of empty ordinary continuation HTTP 403 denials. Normal continuation remains available when false. Applies to the next generation without restarting."
           },
+          "browser_idle_seconds": {
+            "type": "integer",
+            "default": 0,
+            "anyOf": [
+              {
+                "const": 0
+              },
+              {
+                "minimum": 10,
+                "maximum": 86400
+              }
+            ],
+            "description": "Optional memory saving: stop the browser after this many seconds without any work; 0 keeps it running. The next request starts it again (cold start). Takes effect without restarting."
+          },
           "nonstream_keepalive_seconds": {
             "type": "integer",
             "default": 0,
             "minimum": 0,
             "maximum": 120,
             "description": "Seconds a non-streaming generation may wait before the response commits as 200 JSON with one newline per interval; 0 disables it. Takes effect without restarting."
+          },
+          "request_retention_days": {
+            "type": "integer",
+            "default": 90,
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Retain completed request details for this many days. Lifetime usage and estimated costs remain after expiry. Takes effect without restarting."
           },
           "model_aliases": {
             "type": "object",
@@ -3834,7 +4035,7 @@
               "request_bytes": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 4294967295,
+                "maximum": 67108864,
                 "default": 33554432
               },
               "object_bytes": {

@@ -85,6 +85,24 @@ docker compose up -d --build
 
 `-p 18451:18451` 会在宿主机所有网卡上开放端口。只在本机使用时，改为 `-p 127.0.0.1:18451:18451`（`compose.yaml` 中同理）。
 
+### 非 root 运行与命令透传
+
+镜像内置系统用户与组 `ais2api`（固定 UID/GID `10001:10001`）：
+
+- **自适应降权（默认）**：容器以 root 进入入口脚本后，仅在数据目录或配置目录属主不符时自动修正为 `10001:10001`（保证从 `v0.3.0` 存量 root 数据卷或宿主机绑定挂载无缝升级），随后立即通过 `setpriv` 降权至 `10001:10001` 执行 `ais2api`、Camoufox 与传入命令。
+- **直接 `--user` 运行**：也支持直接传 `--user 10001:10001`（或其他非 root UID/GID，含 Kubernetes `runAsNonRoot: true`）；此时入口脚本跳过 `chown` 与 `setpriv` 直接执行，需确保宿主机挂载的 `/data` 对该 UID 可写。
+
+入口脚本完整透传命令行参数（`"$@"`）：
+
+```sh
+# 直接执行 ais2api 子命令（无需 --entrypoint，不触发自动 init/setup）
+docker run --rm ais2api:local help
+docker run --rm -v "$PWD/data:/data" ais2api:local doctor --config /data/config.json
+
+# 传 - 开头的选项时附加到 ais2api serve；传其他外部命令（如 id、sh）时直接执行
+docker run --rm ais2api:local id
+```
+
 ## 数据目录
 
 | 路径 | 内容 |
@@ -112,6 +130,8 @@ docker compose up -d --build
 | `AIS2API_BROWSER_EXECUTABLE` | 浏览器可执行文件 |
 | `AIS2API_PROXY` | 上游代理 |
 | `AIS2API_HEADLESS` | 是否无界面运行，默认 `true` |
+| `AIS2API_SKIP_SETUP` | 设为 `1`/`true`/`yes`/`on`（不区分大小写）时跳过首次启动的自动 `setup`（适合已预置运行时或快速启动验证） |
+| `AIS2API_SETUP_BACKEND` | 指定首次自动 `setup` 准备的后端，可选 `camoufox` 或 `spidermonkey`（设为 `spidermonkey` 仅下载轻量的 `fpgen` 模型并跳过约 1.3 GB 的 Camoufox；非法值会直接报错退出） |
 | `AIS2API_CONFIG_FILE` | 容器入口使用的配置文件路径，默认 `$AIS2API_DATA_DIR/config.json`，程序本身没有这个变量 |
 
 `api_key` 和 `cookie_import_key` 只从配置文件读取。修改后重启容器，或在服务运行时执行：
@@ -120,7 +140,7 @@ docker compose up -d --build
 docker exec ais2api /app/bin/ais2api config reload --config /data/config.json
 ```
 
-健康检查请求 `/health`。通过 `AIS2API_PORT` 修改容器内端口时，健康检查会跟随；只修改配置文件中的端口时，需要同时覆盖镜像的健康检查。
+健康检查每 30 秒通过 `curl --noproxy '127.0.0.1,localhost'` 请求本地 `/health`（不受容器代理环境变量干扰），并提供 300 秒启动宽限期（`--start-period=300s`）以容纳首次下载 Camoufox。通过 `AIS2API_PORT` 修改容器内端口时，健康检查会跟随；只修改配置文件中的端口时，需要同时覆盖镜像的健康检查。
 
 ## 浏览器
 
@@ -131,6 +151,7 @@ docker exec ais2api /app/bin/ais2api config reload --config /data/config.json
 - 镜像不含 Camoufox 本身（约 1.3 GB），只带运行它所需的系统包，包括 Xvfb。
 - 默认后端为 `camoufox`，或者有账号使用 Firefox 后端时，入口脚本会在启动服务前把 Camoufox 安装到 `/data/runtime/camoufox/`，并用本地页面验证一次。
   - 第一次启动要下载约 1.3 GB，之后复用。
+  - 若只需进程内 SpiderMonkey 后端，可设置 `AIS2API_SETUP_BACKEND=spidermonkey`，首次启动将只准备 `fpgen` 模型并跳过 Camoufox 下载；已提前准备好运行时或不需要自动准备时，可设置 `AIS2API_SKIP_SETUP=1`。
   - 安装失败时服务照常启动，但不就绪；在容器里运行 `ais2api browser update camoufox --yes` 可以重试。
 - Firefox 需要较大的共享内存，请加上 `--shm-size=1g`（`compose.yaml` 已设置 `shm_size`）。
 
@@ -165,7 +186,7 @@ docker run -d --name ais2api \
 ## 限制
 
 - 提供 `linux/amd64` 与 `linux/arm64` 镜像。
-- 容器内以 root 运行，浏览器在无系统沙箱的隔离用户命名空间外启动。
+- 服务与浏览器默认以非 root 用户 `ais2api`（UID/GID `10001:10001`）运行：入口脚本仅在必要时修正 `/data` 属主后通过 `setpriv` 降权，也支持 `--user` 直接以非 root 启动；容器内无浏览器系统沙箱，由容器隔离层提供隔离。
 - 容器没有系统 D-Bus，浏览器或 Xvfb 日志可能会提示总线不可用，不影响 BiDi 与生成。
 - 生成请求串行处理，超过队列上限返回 `429 queue_full`。
 - 构建和冒烟测试只验证程序启动、配置生成、随机管理密码、嵌入式 Web 控制台和 `/health`，不验证 Google 登录、账号探测或真实生成。Camoufox 的首次安装由 `camoufox-runtime.yml` 单独验证（见 [持续集成](platforms.md#持续集成)）。
