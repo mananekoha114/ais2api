@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "https://aistudio.google.com/docs/pricing",
-  "published_at": "2026-12-08T18:19:05Z",
+  "published_at": "2026-12-10T22:36:33Z",
   "currency": "USD",
   "unit": "USD per 1M tokens",
   "service_tier": "standard",
@@ -386,22 +386,6 @@
               "above_tokens": 0,
               "input": 1.5,
               "output": 7.5,
-              "cache_read": null
-            }
-          ]
-        }
-      ]
-    },
-    "gemini-omni-1.1-flash": {
-      "name": "Gemini Omni 1.1 Flash",
-      "periods": [
-        {
-          "from": null,
-          "tiers": [
-            {
-              "above_tokens": 0,
-              "input": 1.5,
-              "output": 9.0,
               "cache_read": null
             }
           ]
