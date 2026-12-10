@@ -27,22 +27,26 @@ TEST_CASE("Config::save writes recursively indented JSON and round-trips escaped
     auto config = Config::load(file);
     config.browser_executable = directory.path / "browser";
     config.model_defaults = {
-        {"nested", json::object{
-            {"message", "quote: \" slash: \\ newline: \n tab: \t"},
-            {"items", json::array{1, json::object{{"deep", json::array{"x", "y"}}}, json::array{}}},
-            {"empty_array", json::array{}},
-            {"empty_object", json::object{}}
+        {"gemini-2.5-flash", json::object{
+            {"systemInstruction", json::object{
+                {"parts", json::array{json::object{{"text", "quote: \" slash: \\ newline: \n tab: \t"}}}}
+            }},
+            {"generationConfig", json::object{
+                {"stopSequences", json::array{"x", "y"}},
+                {"temperature", 0.5}
+            }},
+            {"safetySettings", json::array{}},
+            {"toolConfig", json::object{}}
         }}
     };
     config.save();
 
     const auto saved = read_text(file);
     CHECK(saved.ends_with('\n'));
-    CHECK(saved.find("\n  \"model_defaults\": {\n    \"nested\": {\n") != std::string::npos);
-    CHECK(saved.find("\"items\": [\n        1,\n") != std::string::npos);
-    CHECK(saved.find("\"deep\": [\n            \"x\",\n") != std::string::npos);
-    CHECK(saved.find("\"empty_array\": []") != std::string::npos);
-    CHECK(saved.find("\"empty_object\": {}") != std::string::npos);
+    CHECK(saved.find("\n  \"model_defaults\": {\n    \"gemini-2.5-flash\": {\n") != std::string::npos);
+    CHECK(saved.find("\"stopSequences\": [\n          \"x\",\n") != std::string::npos);
+    CHECK(saved.find("\"safetySettings\": []") != std::string::npos);
+    CHECK(saved.find("\"toolConfig\": {}") != std::string::npos);
     CHECK(saved.find("\"browser_executable\": \"browser\"") != std::string::npos);
     CHECK(json::parse(saved).as_object() == config.to_json(true));
 
@@ -55,14 +59,14 @@ TEST_CASE("loading a partial configuration fills defaults, preserves values and 
     Directory directory;
     const auto file = directory.path / "config.json";
     atomic_write(file,
-        R"({"port":19000,"data_dir":"relative-data","browser_executable":"","limits":{"queue_size":12},"model_defaults":{"nested":{"keep":"value"}}})");
+        R"({"port":19000,"data_dir":"relative-data","browser_executable":"","limits":{"queue_size":12},"model_defaults":{"gemini-2.5-flash":{"generationConfig":{"temperature":0.4}}}})");
 
     const auto config = Config::load(file);
     CHECK(config.port == 19000);
     CHECK(config.data_dir == file.parent_path() / "relative-data");
     CHECK(config.limits.queue_size == 12);
     CHECK(config.limits.request_bytes == Config{}.limits.request_bytes);
-    CHECK(config.model_defaults.at("nested").as_object().at("keep") == "value");
+    CHECK(config.model_defaults.at("gemini-2.5-flash").as_object().at("generationConfig").as_object().at("temperature") == 0.4);
 
     const auto migrated = read_text(file);
     CHECK(migrated.ends_with('\n'));
@@ -70,11 +74,15 @@ TEST_CASE("loading a partial configuration fills defaults, preserves values and 
     CHECK(persisted.at("version") == 1);
     CHECK(persisted.at("ignore_unsupported_parameters") == false);
     CHECK(persisted.at("search_model_drop_functions") == true);
+    CHECK(persisted.at("expose_search_variants") == true);
+    CHECK(persisted.at("default_safety_threshold") == "OFF");
+    CHECK(persisted.at("backend_failover_seconds") == 21600);
     CHECK(persisted.at("continuation_retry_enabled") == true);
     CHECK(persisted.at("limits").at("max_continuation_retries") == 1);
     CHECK(persisted.at("browser_idle_seconds") == 0);
     CHECK(persisted.at("browser_proxy_relay") == false);
-    CHECK(persisted.at("browser_backend") == "camoufox");
+    CHECK(persisted.at("default_account_backend") == "auto");
+    CHECK_FALSE(persisted.contains("browser_backend"));
     CHECK_FALSE(persisted.contains("browser_remote_allow_origins"));
     CHECK_FALSE(persisted.contains("browser_site_isolation"));
     CHECK(persisted.at("port") == 19000);
@@ -82,7 +90,7 @@ TEST_CASE("loading a partial configuration fills defaults, preserves values and 
     CHECK(persisted.at("browser_executable") == "");
     CHECK(persisted.at("limits").as_object().at("queue_size") == 12);
     CHECK(persisted.at("limits").as_object().contains("request_bytes"));
-    CHECK(persisted.at("model_defaults").as_object().at("nested").as_object().at("keep") == "value");
+    CHECK(persisted.at("model_defaults").as_object().at("gemini-2.5-flash").as_object().at("generationConfig").as_object().at("temperature") == 0.4);
 
     // Give the file an old timestamp so the second load proves it did not
     // replace an already canonical file.

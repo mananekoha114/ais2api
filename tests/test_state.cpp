@@ -1029,3 +1029,27 @@ TEST_CASE("CooldownConfig controls disabling, custom durations, Retry-After, pro
     Store reopened(legacy_dir.path);
     CHECK(reopened.failure(legacy_id, "m", "rate_limit_model") == 20);
 }
+
+TEST_CASE("Store honors tool_registry_size LRU cap and cooldown.terms_seconds",
+          "[state][limits][cooldown]") {
+    Directory d;
+    Store store(d.path);
+    store.set_tool_registry_size(64);
+    CHECK(store.tool_registry_size() == 64);
+    for (int i = 0; i < 70; ++i)
+        store.put_tool("principal-a", "call_" + std::to_string(i), {{"idx", i}});
+    // Oldest entries (0..5) were evicted, newest 64 entries (6..69) remain.
+    CHECK_FALSE(store.get_tool("principal-a", "call_0").has_value());
+    CHECK_FALSE(store.get_tool("principal-a", "call_5").has_value());
+    CHECK(store.get_tool("principal-a", "call_6").has_value());
+    CHECK(store.get_tool("principal-a", "call_69").has_value());
+
+    const auto acc = string_or(store.import_accounts(credential("terms"))[0].as_object(), "id");
+    CooldownConfig custom;
+    custom.terms_seconds = 120;
+    CHECK(store.failure(acc, "m", "terms_required", 0, 0, custom) == 120);
+    store.reset_account(acc);
+    custom.terms_seconds = 0;
+    CHECK(store.failure(acc, "m", "terms_required", 0, 0, custom) == 0);
+    REQUIRE(store.choose("m", {}, false, nullptr, custom)->id == acc);
+}

@@ -214,9 +214,9 @@ class PortableSmoke:
         configuration = self.cli("config", "show").get("config", {})
         self.check(prefix + "_resolved_data_directory",
                    Path(configuration.get("data_dir", "")).resolve() == (self.program / "data").resolve())
-        if "AIS2API_BROWSER_BACKEND" not in self.environment:
+        if "AIS2API_DEFAULT_ACCOUNT_BACKEND" not in self.environment and "AIS2API_BROWSER_BACKEND" not in self.environment:
             self.check(prefix + "_new_installation_backend",
-                       configuration.get("browser_backend") == "camoufox")
+                       configuration.get("default_account_backend") == "auto")
         self.check(prefix + "_offline_status", self.cli("status").get("running") is False)
         self.port = free_port()
         self.current = prefix + "_start"

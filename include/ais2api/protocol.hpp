@@ -51,6 +51,9 @@ ModelSelection resolve_model(std::string_view requested, const Config& config);
 // Throws Error 400 invalid_argument unless `target` is a usable
 // `model_aliases` value: a valid model name with an optional valid suffix.
 void validate_model_target(std::string_view target);
+// Throws Error 400 invalid_config unless `model_defaults` maps valid model ids
+// or "*" to Gemini request default objects with valid top-level keys/types.
+void validate_model_defaults(const json::object& model_defaults);
 // Whether this model (after aliases, `models/`, a thinking suffix and
 // `-search`) supports XHIGH.
 bool supports_xhigh_thinking(std::string_view model, const Config& config = {});

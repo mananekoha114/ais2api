@@ -3652,6 +3652,23 @@
               "null"
             ]
           },
+          "browser_backend": {
+            "type": "string",
+            "enum": [
+              "camoufox",
+              "spidermonkey"
+            ],
+            "description": "Resolved effective default Firefox backend (compatibility field)."
+          },
+          "default_account_backend": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "camoufox",
+              "spidermonkey"
+            ],
+            "description": "Configured default Firefox backend for auto accounts."
+          },
           "deprecations": {
             "type": "array",
             "description": "Active deprecations remaining in this installation (empty array).",
@@ -3913,13 +3930,15 @@
             "type": "string",
             "description": "Explicit browser path, or empty to auto-detect the locked browser-runtime bundle beside the executable."
           },
-          "browser_backend": {
+          "default_account_backend": {
             "type": "string",
             "enum": [
-              "camoufox"
+              "auto",
+              "camoufox",
+              "spidermonkey"
             ],
-            "default": "camoufox",
-            "description": "Default browser configuration: new accounts are stored as auto (Camoufox on desktop/server, SpiderMonkey on Termux when compiled in) and switch temporarily between Firefox backends for 6 hours on repeated post-recovery 403s when both are ready. Stored accounts keep their own backend (auto, camoufox or spidermonkey). Applies without a restart."
+            "default": "auto",
+            "description": "Default Firefox backend for accounts set to auto (or unsettled). auto selects Camoufox on desktop/server and SpiderMonkey on Termux/Android when compiled in; camoufox or spidermonkey forces that backend for auto accounts (falling back to camoufox when SpiderMonkey is not compiled in). Applies without a restart."
           },
           "proxy": {
             "type": "string"
@@ -3942,6 +3961,31 @@
             "type": "boolean",
             "default": true,
             "description": "When a *-search model request carries function declarations, drop them and keep Google Search (true), or keep the caller's tools unchanged without injecting search (false). Takes effect without restarting."
+          },
+          "expose_search_variants": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether /v1/models and /v1beta/models expand synthetic *-search variants. Direct calls to *-search models continue to work when false. Takes effect without restarting."
+          },
+          "default_safety_threshold": {
+            "type": "string",
+            "enum": [
+              "OFF",
+              "BLOCK_NONE",
+              "BLOCK_ONLY_HIGH",
+              "BLOCK_MEDIUM_AND_ABOVE",
+              "BLOCK_LOW_AND_ABOVE",
+              "UNSET"
+            ],
+            "default": "OFF",
+            "description": "Default safety threshold injected into Gemini/Gemma non-image requests when neither the caller nor model_defaults supplies safetySettings; UNSET skips injection. Takes effect without restarting."
+          },
+          "backend_failover_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 604800,
+            "default": 21600,
+            "description": "Duration in seconds for automatic temporary Firefox backend failover on repeated post-recovery 403s; 0 disables automatic failover. Takes effect without restarting."
           },
           "continuation_retry_enabled": {
             "type": "boolean",
@@ -4088,10 +4132,38 @@
               },
               "max_continuation_retries": {
                 "type": "integer",
-                "minimum": 1,
+                "minimum": 0,
                 "maximum": 16,
                 "default": 1,
-                "description": "Maximum extra continuation retries per answer, shared across rounds; retained while continuation_retry_enabled is false. Applies to the next generation."
+                "description": "Maximum extra continuation retries per answer, shared across rounds (0 disables continuation retries); retained while continuation_retry_enabled is false. Applies to the next generation."
+              },
+              "max_connections": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1024,
+                "default": 32,
+                "description": "Maximum concurrent HTTP connections accepted by the gateway. Takes effect without restarting."
+              },
+              "http_read_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600,
+                "default": 30,
+                "description": "HTTP header/body read timeout in seconds. Takes effect without restarting."
+              },
+              "admission_memory_bytes": {
+                "type": "integer",
+                "minimum": 1048576,
+                "maximum": 4294967295,
+                "default": 268435456,
+                "description": "Total live request admission memory budget in bytes (must be at least limits.request_bytes). Takes effect without restarting."
+              },
+              "tool_registry_size": {
+                "type": "integer",
+                "minimum": 64,
+                "maximum": 65536,
+                "default": 4096,
+                "description": "Maximum number of tool-call signature entries retained in the LRU registry. Takes effect without restarting."
               }
             }
           },
@@ -4145,6 +4217,13 @@
                 "default": 300,
                 "description": "Account-wide cooldown duration in seconds for transient authentication errors (0 disables cooldown for this kind)."
               },
+              "terms_seconds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400,
+                "default": 3600,
+                "description": "Account-wide cooldown duration in seconds when AI Studio requires accepting updated terms (0 disables cooldown for this kind)."
+              },
               "respect_retry_after": {
                 "type": "boolean",
                 "default": true,
@@ -4163,6 +4242,35 @@
                 "maximum": 300,
                 "default": 30,
                 "description": "Sliding window in seconds for detecting upstream model congestion from mixed 503/429 or multi-account opaque 429s (0 disables congestion suppression)."
+              }
+            }
+          },
+          "downloads": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Runtime and asset download mirror settings. SHA-256 verification remains strictly enforced. Takes effect without restarting.",
+            "properties": {
+              "github_mirror": {
+                "type": "string",
+                "default": "",
+                "description": "Optional mirror prefix or {url} template for https://github.com/ and https://raw.githubusercontent.com/ URLs. Empty uses direct GitHub downloads; non-empty must be HTTPS or a private/loopback HTTP URL without credentials, query, or fragment."
+              }
+            }
+          },
+          "catalogs": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Remote pricing and tier quota catalog sources. Set a URL to empty string for offline mode using only the embedded snapshot. Takes effect without restarting.",
+            "properties": {
+              "pricing_url": {
+                "type": "string",
+                "default": "https://raw.githubusercontent.com/mananekoha114/ais2api/pricing-data/gemini.json",
+                "description": "Remote pricing catalog URL, or empty string for offline embedded-snapshot mode."
+              },
+              "quota_url": {
+                "type": "string",
+                "default": "https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json",
+                "description": "Remote tier quota catalog URL, or empty string for offline embedded-snapshot mode."
               }
             }
           },
@@ -4186,6 +4294,15 @@
               "pattern": "^https?://(?:\\[[0-9A-Fa-f:]+\\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9.])?)(?::[0-9]{1,5})?$"
             },
             "description": "Exact HTTP(S) origins allowed for management; empty permits same-origin only. No paths, credentials or wildcards."
+          },
+          "api_origins": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string",
+              "pattern": "^(?:\\*|https?://(?:\\[[0-9A-Fa-f:]+\\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9.])?)(?::[0-9]{1,5})?)$"
+            },
+            "description": "Allowed CORS origins for inference API routes (\"*\" or exact http(s)://host[:port]). Does not apply to management or ACP routes. Takes effect without restarting."
           }
         }
       },

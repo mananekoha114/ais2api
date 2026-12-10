@@ -1713,3 +1713,34 @@ TEST_CASE("Benchmark 500-chunk OpenAI streaming delta throughput", "[.bench]") {
         REQUIRE_FALSE(has_stream_row);
     }
 }
+
+TEST_CASE("model_defaults wildcard and default_safety_threshold follow request > model > wildcard > family precedence",
+          "[protocol][defaults][safety]") {
+    Config cfg;
+    cfg.default_safety_threshold = "BLOCK_ONLY_HIGH";
+    const auto wildcard_defaults = obj(R"({"generationConfig":{"temperature":0.4,"topP":0.9}})");
+    const auto specific_defaults = obj(R"({"generationConfig":{"temperature":0.2}})");
+    cfg.model_defaults["*"] = wildcard_defaults;
+    cfg.model_defaults["gemini-2.5-flash"] = specific_defaults;
+    const auto req_body = obj(R"({"contents":[{"parts":[{"text":"hi"}]}]})");
+
+    // Exact model overrides "*", "*" fills remaining fields, default_safety_threshold applies.
+    auto flash = normalize_gemini("gemini-2.5-flash", req_body, false, cfg);
+    CHECK(flash.gemini.at("generationConfig").as_object().at("temperature") == 0.2);
+    CHECK(flash.gemini.at("generationConfig").as_object().at("topP") == 0.9);
+    REQUIRE(flash.gemini.contains("safetySettings"));
+    const auto &safety = flash.gemini.at("safetySettings").as_array();
+    REQUIRE(safety.size() == 4);
+    for (const auto &entry : safety)
+        CHECK(entry.as_object().at("threshold") == "BLOCK_ONLY_HIGH");
+
+    // Unlisted model inherits "*" defaults.
+    auto pro = normalize_gemini("gemini-2.5-pro", req_body, false, cfg);
+    CHECK(pro.gemini.at("generationConfig").as_object().at("temperature") == 0.4);
+    CHECK(pro.gemini.at("generationConfig").as_object().at("topP") == 0.9);
+
+    // default_safety_threshold == "UNSET" skips injecting default safetySettings.
+    cfg.default_safety_threshold = "UNSET";
+    auto unset = normalize_gemini("gemini-2.5-pro", req_body, false, cfg);
+    CHECK_FALSE(unset.gemini.contains("safetySettings"));
+}

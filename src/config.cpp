@@ -170,17 +170,21 @@ json::object Config::to_json(bool portable_paths) const {
           {"admin_key", admin_key},
           {"admin_http_enabled", admin_http_enabled},
           {"admin_origins", admin_origins},
+          {"api_origins", api_origins},
           {"cookie_import_key", cookie_import_key},
           {"cookie_import_max_accounts", cookie_import_max_accounts},
           {"cookie_import_timeout_seconds", cookie_import_timeout_seconds},
           {"data_dir", stored_path(data_dir, config_file, portable_paths)},
           {"browser_executable", stored_path(browser_executable, config_file, portable_paths)},
-          {"browser_backend", browser_backend},
+          {"default_account_backend", default_account_backend},
           {"proxy", proxy},
           {"browser_proxy_relay", browser_proxy_relay},
           {"headless", headless},
           {"ignore_unsupported_parameters", ignore_unsupported_parameters},
           {"search_model_drop_functions", search_model_drop_functions},
+          {"expose_search_variants", expose_search_variants},
+          {"default_safety_threshold", default_safety_threshold},
+          {"backend_failover_seconds", backend_failover_seconds},
           {"continuation_retry_enabled", continuation_retry_enabled},
           {"browser_idle_seconds", browser_idle_seconds},
           {"nonstream_keepalive_seconds", nonstream_keepalive_seconds},
@@ -195,7 +199,11 @@ json::object Config::to_json(bool portable_paths) const {
             {"generation_seconds", limits.generation_seconds},
             {"stream_idle_seconds", limits.stream_idle_seconds},
             {"max_attempts", limits.max_attempts},
-            {"max_continuation_retries", limits.max_continuation_retries}}},
+            {"max_continuation_retries", limits.max_continuation_retries},
+            {"max_connections", limits.max_connections},
+            {"http_read_seconds", limits.http_read_seconds},
+            {"admission_memory_bytes", limits.admission_memory_bytes},
+            {"tool_registry_size", limits.tool_registry_size}}},
           {"cooldown",
            {{"enabled", cooldown.enabled},
             {"rate_limit_minute_seconds", cooldown.rate_limit_minute_seconds},
@@ -204,9 +212,15 @@ json::object Config::to_json(bool portable_paths) const {
             {"daily_reset_cooldown_enabled", cooldown.daily_reset_cooldown_enabled},
             {"permission_seconds", cooldown.permission_seconds},
             {"auth_seconds", cooldown.auth_seconds},
+            {"terms_seconds", cooldown.terms_seconds},
             {"respect_retry_after", cooldown.respect_retry_after},
             {"probe_interval_seconds", cooldown.probe_interval_seconds},
             {"congestion_window_seconds", cooldown.congestion_window_seconds}}},
+          {"downloads",
+           {{"github_mirror", downloads.github_mirror}}},
+          {"catalogs",
+           {{"pricing_url", catalogs.pricing_url},
+            {"quota_url", catalogs.quota_url}}},
           {"model_aliases", model_aliases},
           {"configured_models", configured_models},
           {"model_defaults", model_defaults},
@@ -235,13 +249,22 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
     auto v = json::parse(original);
     if (!v.is_object())
       throw Error(400, "invalid_config", "Configuration must be an object");
-    // Drop removed CDP options and map legacy "cloakbrowser" configs cleanly.
+    // Drop removed CDP options and migrate legacy browser_backend cleanly.
+    // Map legacy "camoufox"/"cloakbrowser" to "auto" so existing Termux/Android
+    // users remain on SpiderMonkey while desktops remain on Camoufox.
     auto &loaded = v.as_object();
     loaded.erase("browser_remote_allow_origins");
     loaded.erase("browser_site_isolation");
-    if (auto backend = loaded.if_contains("browser_backend");
-        backend && backend->is_string() && backend->as_string() == "cloakbrowser")
-      *backend = "camoufox";
+    if (auto backend = loaded.if_contains("browser_backend")) {
+      if (!loaded.if_contains("default_account_backend")) {
+        if (backend->is_string() &&
+            (backend->as_string() == "camoufox" || backend->as_string() == "cloakbrowser"))
+          loaded["default_account_backend"] = "auto";
+        else
+          loaded["default_account_backend"] = *backend;
+      }
+      loaded.erase("browser_backend");
+    }
     // Fill missing fields recursively without changing stored paths or values.
     // Keep this separate from runtime settings so temporary overrides stay out
     // of the file, and browser auto-detection is repeated after relocation.
@@ -259,27 +282,36 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
     (void)parse_config(c, o);
   }
   json::object e;
-  for (auto pair : {std::pair{"AIS2API_ADMIN_KEY", "admin_key"},
+  for (auto pair : {std::pair{"AIS2API_API_KEY", "api_key"},
+                    {"AIS2API_ADMIN_KEY", "admin_key"},
+                    {"AIS2API_COOKIE_IMPORT_KEY", "cookie_import_key"},
                     {"AIS2API_BIND", "bind"},
                     {"AIS2API_DATA_DIR", "data_dir"},
                     {"AIS2API_BROWSER_EXECUTABLE", "browser_executable"},
-                    {"AIS2API_BROWSER_BACKEND", "browser_backend"},
-                    {"AIS2API_PROXY", "proxy"}}) {
+                    {"AIS2API_DEFAULT_ACCOUNT_BACKEND", "default_account_backend"},
+                    {"AIS2API_PROXY", "proxy"},
+                    {"AIS2API_DEFAULT_SAFETY_THRESHOLD", "default_safety_threshold"}}) {
     auto v = env(pair.first);
     if (env_exists(pair.first))
       e[pair.second] = v;
   }
-  // Containers set up for the removed CloakBrowser backend may still export
-  // AIS2API_BROWSER_BACKEND=cloakbrowser; it migrates like a stored value.
-  if (auto backend = e.if_contains("browser_backend");
-      backend && backend->is_string() && backend->as_string() == "cloakbrowser")
-    *backend = "camoufox";
+  // Legacy alias: AIS2API_BROWSER_BACKEND applies only when
+  // AIS2API_DEFAULT_ACCOUNT_BACKEND is unset ("cloakbrowser" maps to "auto").
+  if (!e.if_contains("default_account_backend") && env_exists("AIS2API_BROWSER_BACKEND")) {
+    auto v = env("AIS2API_BROWSER_BACKEND");
+    e["default_account_backend"] = v == "cloakbrowser" ? std::string("auto") : std::move(v);
+  }
   for (auto pair :
-       {std::pair{"AIS2API_PORT", "port"}, {"AIS2API_HEADLESS", "headless"},
+       {std::pair{"AIS2API_PORT", "port"},
+        {"AIS2API_HEADLESS", "headless"},
         {"AIS2API_ADMIN_HTTP_ENABLED", "admin_http_enabled"},
+        {"AIS2API_COOKIE_IMPORT_MAX_ACCOUNTS", "cookie_import_max_accounts"},
+        {"AIS2API_COOKIE_IMPORT_TIMEOUT_SECONDS", "cookie_import_timeout_seconds"},
         {"AIS2API_BROWSER_PROXY_RELAY", "browser_proxy_relay"},
         {"AIS2API_IGNORE_UNSUPPORTED_PARAMETERS", "ignore_unsupported_parameters"},
         {"AIS2API_SEARCH_MODEL_DROP_FUNCTIONS", "search_model_drop_functions"},
+        {"AIS2API_EXPOSE_SEARCH_VARIANTS", "expose_search_variants"},
+        {"AIS2API_BACKEND_FAILOVER_SECONDS", "backend_failover_seconds"},
         {"AIS2API_CONTINUATION_RETRY_ENABLED", "continuation_retry_enabled"},
         {"AIS2API_BROWSER_IDLE_SECONDS", "browser_idle_seconds"},
         {"AIS2API_NONSTREAM_KEEPALIVE_SECONDS", "nonstream_keepalive_seconds"},
@@ -294,8 +326,11 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
     }
   }
   for (auto pair : {std::pair{"AIS2API_ADMIN_ORIGINS", "admin_origins"},
+                    {"AIS2API_API_ORIGINS", "api_origins"},
                     {"AIS2API_LIMITS", "limits"},
                     {"AIS2API_COOLDOWN", "cooldown"},
+                    {"AIS2API_DOWNLOADS", "downloads"},
+                    {"AIS2API_CATALOGS", "catalogs"},
                     {"AIS2API_MODEL_ALIASES", "model_aliases"},
                     {"AIS2API_CONFIGURED_MODELS", "configured_models"},
                     {"AIS2API_MODEL_DEFAULTS", "model_defaults"},
@@ -323,7 +358,11 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
                     {"AIS2API_GENERATION_SECONDS", "generation_seconds"},
                     {"AIS2API_STREAM_IDLE_SECONDS", "stream_idle_seconds"},
                     {"AIS2API_MAX_ATTEMPTS", "max_attempts"},
-                    {"AIS2API_MAX_CONTINUATION_RETRIES", "max_continuation_retries"}}) {
+                    {"AIS2API_MAX_CONTINUATION_RETRIES", "max_continuation_retries"},
+                    {"AIS2API_MAX_CONNECTIONS", "max_connections"},
+                    {"AIS2API_HTTP_READ_SECONDS", "http_read_seconds"},
+                    {"AIS2API_ADMISSION_MEMORY_BYTES", "admission_memory_bytes"},
+                    {"AIS2API_TOOL_REGISTRY_SIZE", "tool_registry_size"}}) {
     auto value = env(pair.first);
     if (env_exists(pair.first)) {
       try {
@@ -348,6 +387,7 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
                     {"AIS2API_COOLDOWN_DAILY_RESET_ENABLED", "daily_reset_cooldown_enabled"},
                     {"AIS2API_COOLDOWN_PERMISSION_SECONDS", "permission_seconds"},
                     {"AIS2API_COOLDOWN_AUTH_SECONDS", "auth_seconds"},
+                    {"AIS2API_COOLDOWN_TERMS_SECONDS", "terms_seconds"},
                     {"AIS2API_COOLDOWN_RESPECT_RETRY_AFTER", "respect_retry_after"},
                     {"AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS", "probe_interval_seconds"},
                     {"AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS", "congestion_window_seconds"}}) {
@@ -367,6 +407,26 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
       throw Error(400, "invalid_config", "AIS2API_COOLDOWN must be an object");
     merge(e.at("cooldown").as_object(), cooldown_env);
   }
+  if (env_exists("AIS2API_GITHUB_MIRROR")) {
+    if (!e.if_contains("downloads"))
+      e["downloads"] = json::object{};
+    if (!e.at("downloads").is_object())
+      throw Error(400, "invalid_config", "AIS2API_DOWNLOADS must be an object");
+    e.at("downloads").as_object()["github_mirror"] = env("AIS2API_GITHUB_MIRROR");
+  }
+  json::object catalogs_env;
+  for (auto pair : {std::pair{"AIS2API_PRICING_URL", "pricing_url"},
+                    {"AIS2API_QUOTA_URL", "quota_url"}}) {
+    if (env_exists(pair.first))
+      catalogs_env[pair.second] = env(pair.first);
+  }
+  if (!catalogs_env.empty()) {
+    if (!e.if_contains("catalogs"))
+      e["catalogs"] = json::object{};
+    if (!e.at("catalogs").is_object())
+      throw Error(400, "invalid_config", "AIS2API_CATALOGS must be an object");
+    merge(e.at("catalogs").as_object(), catalogs_env);
+  }
   merge(o, e);
   merge(o, overrides);
   auto result = parse_config(std::move(c), std::move(o));
@@ -378,12 +438,15 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
   return result;
 }
 static Config parse_config(Config c, json::object o) {
-  fields(o, {"version", "bind", "port", "api_key", "admin_key", "admin_http_enabled", "admin_origins", "cookie_import_key",
-             "cookie_import_max_accounts", "cookie_import_timeout_seconds", "data_dir", "browser_executable",
-             "browser_backend", "proxy", "browser_proxy_relay", "headless", "ignore_unsupported_parameters",
-             "search_model_drop_functions", "browser_idle_seconds", "limits", "cooldown", "model_aliases",
-             "configured_models", "model_defaults", "tier_quotas", "request_retention_days", "continuation_retry_enabled",
-             "nonstream_keepalive_seconds"});
+  fields(o, {"version", "bind", "port", "api_key", "admin_key", "admin_http_enabled", "admin_origins",
+             "api_origins", "cookie_import_key", "cookie_import_max_accounts",
+             "cookie_import_timeout_seconds", "data_dir", "browser_executable",
+             "default_account_backend", "proxy", "browser_proxy_relay", "headless",
+             "ignore_unsupported_parameters", "search_model_drop_functions",
+             "expose_search_variants", "default_safety_threshold", "backend_failover_seconds",
+             "browser_idle_seconds", "limits", "cooldown", "downloads", "catalogs", "model_aliases",
+             "configured_models", "model_defaults", "tier_quotas", "request_retention_days",
+             "continuation_retry_enabled", "nonstream_keepalive_seconds"});
   auto text = [&](const char *k) {
     if (!o.at(k).is_string())
       throw Error(400, "invalid_config", "Expected string: " + std::string(k));
@@ -404,6 +467,9 @@ static Config parse_config(Config c, json::object o) {
   if (!o.at("admin_origins").is_array())
     throw Error(400, "invalid_config", "admin_origins must be an array");
   c.admin_origins = o.at("admin_origins").as_array();
+  if (!o.at("api_origins").is_array())
+    throw Error(400, "invalid_config", "api_origins must be an array");
+  c.api_origins = o.at("api_origins").as_array();
   c.cookie_import_key = text("cookie_import_key");
   auto import_accounts = number(o.at("cookie_import_max_accounts"));
   auto import_timeout = number(o.at("cookie_import_timeout_seconds"));
@@ -418,9 +484,7 @@ static Config parse_config(Config c, json::object o) {
     c.data_dir = fs::absolute(c.data_dir).lexically_normal();
   if (!c.browser_executable.empty())
     c.browser_executable = fs::absolute(c.browser_executable).lexically_normal();
-  c.browser_backend = text("browser_backend");
-  if (c.browser_backend != "camoufox")
-    throw Error(400, "invalid_config", "browser_backend must be camoufox");
+  c.default_account_backend = text("default_account_backend");
   c.proxy = text("proxy");
   if (!o.at("browser_proxy_relay").is_bool())
     throw Error(400, "invalid_config", "browser_proxy_relay must be boolean");
@@ -434,6 +498,14 @@ static Config parse_config(Config c, json::object o) {
   if (!o.at("search_model_drop_functions").is_bool())
     throw Error(400, "invalid_config", "search_model_drop_functions must be boolean");
   c.search_model_drop_functions = o.at("search_model_drop_functions").as_bool();
+  if (!o.at("expose_search_variants").is_bool())
+    throw Error(400, "invalid_config", "expose_search_variants must be boolean");
+  c.expose_search_variants = o.at("expose_search_variants").as_bool();
+  c.default_safety_threshold = text("default_safety_threshold");
+  const auto failover = number(o.at("backend_failover_seconds"));
+  if (failover > 604800)
+    throw Error(400, "invalid_config", "backend_failover_seconds must be 0..604800");
+  c.backend_failover_seconds = static_cast<unsigned>(failover);
   if (!o.at("continuation_retry_enabled").is_bool())
     throw Error(400, "invalid_config", "continuation_retry_enabled must be boolean");
   c.continuation_retry_enabled = o.at("continuation_retry_enabled").as_bool();
@@ -449,14 +521,17 @@ static Config parse_config(Config c, json::object o) {
   if (retention < 1 || retention > 3650)
     throw Error(400, "invalid_config", "request_retention_days must be 1..3650");
   c.request_retention_days = static_cast<unsigned>(retention);
-  if (!o.at("limits").is_object() || !o.at("cooldown").is_object() || !o.at("model_aliases").is_object() ||
-      !o.at("configured_models").is_array() ||
+  if (!o.at("limits").is_object() || !o.at("cooldown").is_object() ||
+      !o.at("downloads").is_object() || !o.at("catalogs").is_object() ||
+      !o.at("model_aliases").is_object() || !o.at("configured_models").is_array() ||
       !o.at("model_defaults").is_object() || !o.at("tier_quotas").is_object())
     throw Error(400, "invalid_config", "Invalid configuration container");
   auto &l = o.at("limits").as_object();
   fields(l, {"request_bytes", "object_bytes", "relay_bytes", "queue_size",
              "queue_seconds", "response_header_seconds", "generation_seconds",
-             "stream_idle_seconds", "max_attempts", "max_continuation_retries"});
+             "stream_idle_seconds", "max_attempts", "max_continuation_retries",
+             "max_connections", "http_read_seconds", "admission_memory_bytes",
+             "tool_registry_size"});
   auto n = [&](const char *k) {
     auto x = number(l.at(k));
     if (!x || x > std::numeric_limits<unsigned>::max())
@@ -472,12 +547,23 @@ static Config parse_config(Config c, json::object o) {
   c.limits.generation_seconds = n("generation_seconds");
   c.limits.stream_idle_seconds = n("stream_idle_seconds");
   c.limits.max_attempts = n("max_attempts");
-  c.limits.max_continuation_retries = n("max_continuation_retries");
+  const auto cont_retries = number(l.at("max_continuation_retries"));
+  if (cont_retries > 16)
+    throw Error(400, "invalid_config", "max_continuation_retries must be 0..16");
+  c.limits.max_continuation_retries = static_cast<unsigned>(cont_retries);
+  c.limits.max_connections = n("max_connections");
+  c.limits.http_read_seconds = n("http_read_seconds");
+  const auto admission_mem = number(l.at("admission_memory_bytes"));
+  if (admission_mem < 1048576 || admission_mem > 4294967295ull)
+    throw Error(400, "invalid_config", "limits.admission_memory_bytes must be 1048576..4294967295");
+  c.limits.admission_memory_bytes = static_cast<std::size_t>(admission_mem);
+  c.limits.tool_registry_size = n("tool_registry_size");
   auto &cd = o.at("cooldown").as_object();
   fields(cd, {"enabled", "rate_limit_minute_seconds", "rate_limit_model_seconds",
               "rate_limit_day_seconds", "daily_reset_cooldown_enabled",
-              "permission_seconds", "auth_seconds", "respect_retry_after",
-              "probe_interval_seconds", "congestion_window_seconds"});
+              "permission_seconds", "auth_seconds", "terms_seconds",
+              "respect_retry_after", "probe_interval_seconds",
+              "congestion_window_seconds"});
   auto cd_bool = [&](const char *k) {
     if (!cd.at(k).is_bool())
       throw Error(400, "invalid_config", std::string("cooldown.") + k + " must be boolean");
@@ -497,9 +583,23 @@ static Config parse_config(Config c, json::object o) {
   c.cooldown.daily_reset_cooldown_enabled = cd_bool("daily_reset_cooldown_enabled");
   c.cooldown.permission_seconds = cd_uint("permission_seconds", 86400);
   c.cooldown.auth_seconds = cd_uint("auth_seconds", 86400);
+  c.cooldown.terms_seconds = cd_uint("terms_seconds", 86400);
   c.cooldown.respect_retry_after = cd_bool("respect_retry_after");
   c.cooldown.probe_interval_seconds = cd_uint("probe_interval_seconds", 3600);
   c.cooldown.congestion_window_seconds = cd_uint("congestion_window_seconds", 300);
+  auto &dl = o.at("downloads").as_object();
+  fields(dl, {"github_mirror"});
+  if (!dl.at("github_mirror").is_string())
+    throw Error(400, "invalid_config", "downloads.github_mirror must be a string");
+  c.downloads.github_mirror = std::string(dl.at("github_mirror").as_string());
+  auto &cat = o.at("catalogs").as_object();
+  fields(cat, {"pricing_url", "quota_url"});
+  if (!cat.at("pricing_url").is_string())
+    throw Error(400, "invalid_config", "catalogs.pricing_url must be a string");
+  if (!cat.at("quota_url").is_string())
+    throw Error(400, "invalid_config", "catalogs.quota_url must be a string");
+  c.catalogs.pricing_url = std::string(cat.at("pricing_url").as_string());
+  c.catalogs.quota_url = std::string(cat.at("quota_url").as_string());
   c.model_aliases = o.at("model_aliases").as_object();
   c.configured_models = o.at("configured_models").as_array();
   c.model_defaults = o.at("model_defaults").as_object();
@@ -522,7 +622,9 @@ static bool has_redacted_proxy_credentials(std::string_view proxy) {
 Config Config::patched(const json::object& patch) const {
   auto o = to_json();
   for (const auto& entry : patch) {
-    if ((entry.key() == "limits" || entry.key() == "cooldown") && entry.value().is_object())
+    if ((entry.key() == "limits" || entry.key() == "cooldown" ||
+         entry.key() == "downloads" || entry.key() == "catalogs") &&
+        entry.value().is_object())
       merge(o.at(entry.key()).as_object(), entry.value().as_object());
     else
       o[entry.key()] = entry.value();
@@ -537,17 +639,14 @@ Config Config::patched(const json::object& patch) const {
     const std::string_view next(value->as_string().data(), value->as_string().size());
     validate_admin_password(next, {});
   }
-  // Only limits and cooldown merge recursively. Model maps and arrays replace the old value.
+  // Only limits, cooldown, downloads, and catalogs merge recursively. Model maps and arrays replace the old value.
   return parse_config(*this, std::move(o));
 }
 bool restart_required(const Config& previous, const Config& next) {
   return next.bind != previous.bind || next.port != previous.port ||
     next.data_dir != previous.data_dir || next.browser_executable != previous.browser_executable ||
     next.proxy != previous.proxy || next.browser_proxy_relay != previous.browser_proxy_relay ||
-    next.headless != previous.headless ||
-    next.limits.generation_seconds != previous.limits.generation_seconds ||
-    next.limits.stream_idle_seconds != previous.limits.stream_idle_seconds ||
-    next.limits.object_bytes != previous.limits.object_bytes || next.limits.relay_bytes != previous.limits.relay_bytes;
+    next.headless != previous.headless;
 }
 static bool valid_admin_origin(std::string_view origin) {
   auto start = origin.starts_with("https://") ? 8u : origin.starts_with("http://") ? 7u : 0u;
@@ -588,6 +687,12 @@ static bool valid_admin_origin(std::string_view origin) {
   return true;
 }
 
+static bool valid_safety_threshold(std::string_view threshold) {
+  return threshold == "OFF" || threshold == "BLOCK_NONE" || threshold == "BLOCK_ONLY_HIGH" ||
+         threshold == "BLOCK_MEDIUM_AND_ABOVE" || threshold == "BLOCK_LOW_AND_ABOVE" ||
+         threshold == "UNSET";
+}
+
 void Config::validate() const {
   if (admin_key == "***" || api_key == "***" || cookie_import_key == "***")
     throw Error(400, "invalid_config", "Redacted secrets cannot be saved");
@@ -598,6 +703,30 @@ void Config::validate() const {
   for (const auto& origin : admin_origins)
     if (!origin.is_string() || !valid_admin_origin(std::string_view(origin.as_string().data(), origin.as_string().size())))
       throw Error(400, "invalid_config", "admin_origins must contain exact HTTP(S) origins");
+  for (const auto& origin : api_origins) {
+    if (!origin.is_string())
+      throw Error(400, "invalid_config", "api_origins must contain \"*\" or exact HTTP(S) origins");
+    const std::string_view text(origin.as_string().data(), origin.as_string().size());
+    if (text != "*" && !valid_admin_origin(text))
+      throw Error(400, "invalid_config", "api_origins must contain \"*\" or exact HTTP(S) origins");
+  }
+  if (default_account_backend != "auto" && default_account_backend != "camoufox" &&
+      default_account_backend != "spidermonkey")
+    throw Error(400, "invalid_config", "default_account_backend must be auto, camoufox or spidermonkey");
+  if (!valid_safety_threshold(default_safety_threshold))
+    throw Error(400, "invalid_config",
+                "default_safety_threshold must be OFF, BLOCK_NONE, BLOCK_ONLY_HIGH, BLOCK_MEDIUM_AND_ABOVE, BLOCK_LOW_AND_ABOVE or UNSET");
+  if (backend_failover_seconds > 604800)
+    throw Error(400, "invalid_config", "backend_failover_seconds must be 0..604800");
+  if (!downloads.github_mirror.empty() && !valid_remote_url(downloads.github_mirror, false))
+    throw Error(400, "invalid_config",
+                "downloads.github_mirror must be empty, an HTTPS URL, or a private/loopback HTTP URL without credentials, query or fragment");
+  if (!catalogs.pricing_url.empty() && !valid_remote_url(catalogs.pricing_url, true))
+    throw Error(400, "invalid_config",
+                "catalogs.pricing_url must be empty, an HTTPS URL, or a private/loopback HTTP URL without credentials or fragment");
+  if (!catalogs.quota_url.empty() && !valid_remote_url(catalogs.quota_url, true))
+    throw Error(400, "invalid_config",
+                "catalogs.quota_url must be empty, an HTTPS URL, or a private/loopback HTTP URL without credentials or fragment");
   if (bind.empty() || data_dir.empty() || !port)
     throw Error(400, "invalid_config",
                 "Bind, data directory and port are required");
@@ -642,6 +771,7 @@ void Config::validate() const {
   for (auto &m : configured_models)
     if (!m.is_string() && !m.is_object())
       throw Error(400, "invalid_config", "Invalid configured model");
+  validate_model_defaults(model_defaults);
   (void)parse_quota_overrides(tier_quotas);
   if (!limits.request_bytes || limits.request_bytes > 64ull * 1024 * 1024 ||
       !limits.object_bytes || !limits.relay_bytes ||
@@ -651,13 +781,24 @@ void Config::validate() const {
       !limits.max_attempts || limits.max_attempts > 16 ||
       limits.queue_size > 4096 || limits.relay_bytes > limits.object_bytes)
     throw Error(400, "invalid_config", "Inconsistent resource limits");
-  if (!limits.max_continuation_retries || limits.max_continuation_retries > 16)
-    throw Error(400, "invalid_config", "max_continuation_retries must be 1..16");
+  if (limits.max_continuation_retries > 16)
+    throw Error(400, "invalid_config", "max_continuation_retries must be 0..16");
+  if (!limits.max_connections || limits.max_connections > 1024)
+    throw Error(400, "invalid_config", "limits.max_connections must be 1..1024");
+  if (!limits.http_read_seconds || limits.http_read_seconds > 3600)
+    throw Error(400, "invalid_config", "limits.http_read_seconds must be 1..3600");
+  if (limits.admission_memory_bytes < 1048576 || limits.admission_memory_bytes > 4294967295ull ||
+      limits.admission_memory_bytes < limits.request_bytes)
+    throw Error(400, "invalid_config",
+                "limits.admission_memory_bytes must be 1048576..4294967295 and at least limits.request_bytes");
+  if (limits.tool_registry_size < 64 || limits.tool_registry_size > 65536)
+    throw Error(400, "invalid_config", "limits.tool_registry_size must be 64..65536");
   if (cooldown.rate_limit_minute_seconds > 86400 ||
       cooldown.rate_limit_model_seconds > 86400 ||
       cooldown.rate_limit_day_seconds > 86400 ||
       cooldown.permission_seconds > 86400 ||
-      cooldown.auth_seconds > 86400)
+      cooldown.auth_seconds > 86400 ||
+      cooldown.terms_seconds > 86400)
     throw Error(400, "invalid_config", "Cooldown durations must be 0..86400 seconds");
   if (cooldown.probe_interval_seconds > 3600)
     throw Error(400, "invalid_config", "cooldown.probe_interval_seconds must be 0..3600");
@@ -715,6 +856,128 @@ bool local_network_address(std::string_view text) {
   // Loopback, RFC 1918 private ranges and 169.254/16 link-local.
   return within(0x7f000000, 8) || within(0x0a000000, 8) || within(0xac100000, 12) ||
          within(0xc0a80000, 16) || within(0xa9fe0000, 16);
+}
+namespace {
+bool ascii_ci_equal(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i])))
+      return false;
+  return true;
+}
+bool parse_remote_url(std::string_view url, bool allow_query, bool &is_https,
+                      std::string_view &host_out) {
+  if (url.size() > 2048) return false;
+  if (url.starts_with("https://")) {
+    is_https = true;
+    url.remove_prefix(8);
+  } else if (url.starts_with("http://")) {
+    is_https = false;
+    url.remove_prefix(7);
+  } else {
+    return false;
+  }
+  for (unsigned char ch : url)
+    if (ch <= 32 || ch >= 127 || ch == '\\') return false;
+  if (url.find('#') != std::string_view::npos) return false;
+  if (!allow_query && url.find('?') != std::string_view::npos) return false;
+  const auto end = url.find_first_of("/?");
+  const auto authority = url.substr(0, end);
+  if (authority.empty() || authority.find('@') != std::string_view::npos ||
+      authority.find('*') != std::string_view::npos)
+    return false;
+  std::string_view host, port;
+  if (authority.front() == '[') {
+    const auto close = authority.find(']');
+    if (close == std::string_view::npos) return false;
+    host = authority.substr(1, close - 1);
+    boost::system::error_code ec;
+    auto address = boost::asio::ip::make_address(std::string(host), ec);
+    if (ec || !address.is_v6() || host.find('%') != std::string_view::npos) return false;
+    const auto rest = authority.substr(close + 1);
+    if (!rest.empty()) {
+      if (rest.front() != ':') return false;
+      port = rest.substr(1);
+      if (port.empty()) return false;
+    }
+  } else {
+    const auto colon = authority.find(':');
+    host = authority.substr(0, colon);
+    if (colon != std::string_view::npos) {
+      port = authority.substr(colon + 1);
+      if (port.empty()) return false;
+    }
+    if (host.empty() || host.size() > 253) return false;
+    auto labels = host;
+    if (labels.back() == '.') labels.remove_suffix(1);
+    if (labels.empty()) return false;
+    while (!labels.empty()) {
+      const auto dot = labels.find('.');
+      const auto label = labels.substr(0, dot);
+      if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-')
+        return false;
+      for (unsigned char ch : label)
+        if (!std::isalnum(ch) && ch != '-') return false;
+      if (dot == std::string_view::npos) break;
+      labels.remove_prefix(dot + 1);
+    }
+  }
+  if (!port.empty()) {
+    unsigned value = 0;
+    for (unsigned char ch : port) {
+      if (ch < '0' || ch > '9') return false;
+      value = value * 10 + (ch - '0');
+      if (value > 65535) return false;
+    }
+    if (!value) return false;
+  }
+  host_out = host;
+  return true;
+}
+bool host_is_local(std::string_view host) {
+  if (!host.empty() && host.back() == '.') host.remove_suffix(1);
+  return ascii_ci_equal(host, "localhost") || local_network_address(host);
+}
+} // namespace
+bool valid_remote_url(std::string_view url, bool allow_query) {
+  bool is_https = false;
+  std::string_view host;
+  if (!parse_remote_url(url, allow_query, is_https, host)) return false;
+  return is_https || host_is_local(host);
+}
+bool is_local_http_url(std::string_view url) {
+  bool is_https = false;
+  std::string_view host;
+  if (!parse_remote_url(url, true, is_https, host)) return false;
+  return !is_https && host_is_local(host);
+}
+std::string rewrite_github_url(std::string_view url, std::string_view mirror) {
+  if (mirror.empty()) return std::string(url);
+  if (!url.starts_with("https://github.com/") &&
+      !url.starts_with("https://raw.githubusercontent.com/"))
+    return std::string(url);
+  constexpr std::string_view placeholder = "{url}";
+  if (mirror.find(placeholder) != std::string_view::npos) {
+    std::string out;
+    out.reserve(mirror.size() + url.size());
+    std::size_t cursor = 0;
+    while (cursor < mirror.size()) {
+      const auto next = mirror.find(placeholder, cursor);
+      if (next == std::string_view::npos) {
+        out.append(mirror.substr(cursor));
+        break;
+      }
+      out.append(mirror.substr(cursor, next - cursor));
+      out.append(url);
+      cursor = next + placeholder.size();
+    }
+    return out;
+  }
+  std::string out(mirror);
+  if (!out.ends_with('/')) out.push_back('/');
+  out.append(url);
+  return out;
 }
 std::optional<std::string> Config::authenticate_admin(std::string_view secret) const {
   if (admin_key.empty() || secret.empty() || secret.size() > 4096) return std::nullopt;

@@ -39,11 +39,15 @@ void PriceService::refresh() {
     wake_.notify_all();
 }
 json::object PriceService::status() {
+    const auto cfg = config_();
+    const bool offline = cfg.catalogs.pricing_url.empty();
+    const std::string effective_url =
+        offline ? std::string{} : rewrite_github_url(cfg.catalogs.pricing_url, cfg.downloads.github_mirror);
     json::array sources;
     auto saved = store_.price_sources();
-    json::object item{{"source", price_source}, {"url", price_catalog_url}, {"fetched_at", 0},
-                      {"attempted_at", 0}, {"error", ""}, {"models", 0}, {"published_at", ""},
-                      {"embedded", false}};
+    json::object item{{"source", price_source}, {"url", effective_url}, {"offline", offline},
+                      {"fetched_at", 0}, {"attempted_at", 0}, {"error", ""}, {"models", 0},
+                      {"published_at", ""}, {"embedded", false}};
     if (auto p = saved.if_contains(price_source)) {
         auto &s = p->as_object();
         for (auto key : {"fetched_at", "attempted_at", "error"})
@@ -58,6 +62,7 @@ json::object PriceService::status() {
     std::lock_guard lock(mutex_);
     return {{"currency", "USD"},
             {"refreshing", refreshing_ || requested_},
+            {"offline", offline},
             {"sources", std::move(sources)},
             {"error", error_}};
 }
@@ -88,17 +93,20 @@ void PriceService::run(std::stop_token token) {
             store_.prune_requests(
                 (unix_seconds() - static_cast<std::int64_t>(cfg.request_retention_days) * 86400) *
                 1000);
+            const bool offline = cfg.catalogs.pricing_url.empty();
             auto saved = store_.price_sources();
             auto p = saved.if_contains(price_source);
             bool due = !p || (unix_seconds() - p->at("fetched_at").as_int64() >= 86400 &&
                               unix_seconds() - p->at("attempted_at").as_int64() >= 3600);
-            if (manual || (automatic_ && due)) {
+            if (!offline && (manual || (automatic_ && due))) {
                 {
                     std::lock_guard lock(mutex_);
                     refreshing_ = true;
                 }
                 try {
-                    auto text = fetch_(price_catalog_url, cfg.proxy, token);
+                    const auto url = rewrite_github_url(cfg.catalogs.pricing_url,
+                                                        cfg.downloads.github_mirror);
+                    auto text = fetch_(url, cfg.proxy, token);
                     boost::system::error_code ec;
                     auto data = json::parse(text, ec);
                     if (ec)

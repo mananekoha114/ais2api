@@ -219,6 +219,8 @@ public:
     void rename_managed_key(std::string_view id, std::string name);
     void revoke_managed_key(std::string_view id);
     std::optional<std::string> authenticate_managed(std::string_view secret);
+    void set_tool_registry_size(std::size_t limit);
+    std::size_t tool_registry_size() const;
     void put_tool(std::string_view principal, std::string_view call_id, const json::object& metadata);
     std::optional<json::object> get_tool(std::string_view principal, std::string_view call_id);
     // Copies state.sqlite3 to `target` and usage.sqlite3 to usage_backup_path(target).

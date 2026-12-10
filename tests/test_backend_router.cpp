@@ -47,7 +47,7 @@ class RecordingGateway final : public GenerationBackend {
         calls_.log.push_back(name_ + ":benefit_tier:" + account.id);
         return "pro";
     }
-    void reconfigure(const Config &config) override { calls_.log.push_back(name_ + ":reconfigure:" + config.browser_backend); }
+    void reconfigure(const Config &config) override { calls_.log.push_back(name_ + ":reconfigure:" + config.default_account_backend); }
     void close() override { calls_.log.push_back(name_ + ":close"); }
     void reset_session() override { calls_.log.push_back(name_ + ":reset_session"); }
     void clear_template() override { calls_.log.push_back(name_ + ":clear_template"); }
@@ -204,7 +204,7 @@ TEST_CASE("the router serves each account on its own gateway and keeps one brows
     Account candidate = account("acc_candidate");
     router.probe_import(candidate);
     CHECK(calls.log == std::vector<std::string>{"camoufox:probe:acc_candidate"});
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "camoufox";
     calls.log.clear();
     router.reconfigure(config);
     if (spidermonkey_available()) {
@@ -394,4 +394,38 @@ TEST_CASE("BackendRouter serializes concurrent switches and recovers when close 
     REQUIRE_NOTHROW(router.generate({}, account(sm), {}, {}));
     CHECK(shared->cam_closes.load() == closes_before + 1);
     CHECK(string_or(router.diagnostics(), "backend") == "spidermonkey");
+}
+
+TEST_CASE("default_account_backend controls auto-account routing and honors platform defaults",
+          "[router][backend]") {
+    CHECK(effective_backend("auto", "auto", "windows-x64") == "camoufox");
+    CHECK(effective_backend("auto", "camoufox", "termux-arm64") == "camoufox");
+    CHECK(effective_backend("auto", "auto", "termux-arm64") ==
+          (spidermonkey_available() ? "spidermonkey" : "camoufox"));
+    CHECK(effective_backend("auto", "spidermonkey", "windows-x64") ==
+          (spidermonkey_available() ? "spidermonkey" : "camoufox"));
+    // Explicit per-account backend overrides default_account_backend.
+    CHECK(effective_backend("camoufox", "spidermonkey", "windows-x64") == "camoufox");
+    CHECK(effective_backend("spidermonkey", "camoufox", "windows-x64") ==
+          (spidermonkey_available() ? "spidermonkey" : "camoufox"));
+
+    Directory dir;
+    Store store(dir.path);
+    const auto acc_id = import_account(store, "auto-acc");
+    store.set_backend(acc_id, "auto");
+    Config cfg;
+    cfg.data_dir = dir.path;
+    cfg.default_account_backend = "spidermonkey";
+    Calls calls;
+    BackendRouter router(
+        cfg, store,
+        [&](std::string_view backend, const Config &, Store &) {
+            return std::make_unique<RecordingGateway>(std::string(backend), calls, false);
+        },
+        {}, "windows-x64");
+    CHECK(router.backend_for(account(acc_id)) ==
+          (spidermonkey_available() ? "spidermonkey" : "camoufox"));
+    cfg.default_account_backend = "camoufox";
+    router.reconfigure(cfg);
+    CHECK(router.backend_for(account(acc_id)) == "camoufox");
 }

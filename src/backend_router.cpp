@@ -66,10 +66,12 @@ std::string_view default_firefox_backend() {
     return default_firefox_backend(runtime_platform());
 }
 // Always one of the literals, never a view of the arguments.
-std::string_view effective_backend(std::string_view stored, std::string_view,
+std::string_view effective_backend(std::string_view stored, std::string_view default_backend,
                                    std::string_view platform) {
     if (stored == "spidermonkey") return spidermonkey_available() ? "spidermonkey" : "camoufox";
     if (stored == "camoufox") return "camoufox";
+    if (default_backend == "spidermonkey") return spidermonkey_available() ? "spidermonkey" : "camoufox";
+    if (default_backend == "camoufox") return "camoufox";
     return default_firefox_backend(platform);
 }
 std::string_view effective_backend(std::string_view stored, std::string_view default_backend) {
@@ -94,7 +96,7 @@ json::array backend_deprecations(std::string_view, const std::vector<std::string
     return {};
 }
 void adopt_backends(Store &store, const Config &config) {
-    store.adopt_backends(adopted_backend(config.browser_backend));
+    store.adopt_backends(adopted_backend(config.default_account_backend));
 }
 
 namespace {
@@ -175,7 +177,7 @@ json::object BackendRouter::diagnostics() {
     std::string backend, fallback;
     {
         std::lock_guard lock(mutex_);
-        fallback = effective_backend({}, config_.browser_backend, platform_);
+        fallback = effective_backend({}, config_.default_account_backend, platform_);
         backend = current_.empty() ? fallback : current_;
         target = &gateway(backend);
     }
@@ -186,22 +188,21 @@ json::object BackendRouter::diagnostics() {
 }
 std::string_view BackendRouter::backend_for(const Account &account) {
     const auto stored = account.id.empty() ? std::nullopt : store_.account_backend(account.id);
+    Config cfg;
+    {
+        std::lock_guard lock(mutex_);
+        cfg = config_;
+    }
     if (stored && *stored == "auto") {
         if (const auto switched = store_.backend_switch(account.id)) {
-            Config cfg;
-            {
-                std::lock_guard lock(mutex_);
-                cfg = config_;
-            }
             if (switched->backend == "spidermonkey" && spidermonkey_available() && readiness_("spidermonkey", cfg))
                 return "spidermonkey";
             if (switched->backend == "camoufox" && readiness_("camoufox", cfg))
                 return "camoufox";
         }
-        return default_firefox_backend(platform_);
+        return effective_backend({}, cfg.default_account_backend, platform_);
     }
-    std::lock_guard lock(mutex_);
-    return effective_backend(stored.value_or(std::string{}), config_.browser_backend, platform_);
+    return effective_backend(stored.value_or(std::string{}), cfg.default_account_backend, platform_);
 }
 std::optional<std::string_view> BackendRouter::alternate_firefox_backend(const Account &account) {
     if (account.id.empty()) return std::nullopt;

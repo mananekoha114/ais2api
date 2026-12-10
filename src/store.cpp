@@ -545,6 +545,7 @@ struct Store::Impl : Database {
     std::size_t migrated_cloakbrowser = 0;
     bool tool_touch_initialized = false;
     std::int64_t tool_touch_seq = 0;
+    std::atomic<std::size_t> tool_registry_limit{4096};
     std::map<std::pair<std::string, std::string>, std::int64_t> pending_tool_touches;
     std::int64_t next_tool_touch() {
         if (!tool_touch_initialized) {
@@ -739,7 +740,7 @@ json::array Store::import_vault_accounts(const std::vector<VaultAccountRecord> &
         }
     }
 
-    const std::string fallback_backend(adopted_backend(config.browser_backend));
+    const std::string fallback_backend(adopted_backend(config.default_account_backend));
     return impl_->run([&] {
         json::array summaries;
         exec(impl_->db, "BEGIN IMMEDIATE");
@@ -818,7 +819,7 @@ json::array Store::import_vault_accounts(const std::vector<VaultAccountRecord> &
                     {"disabled", rec.account.disabled},
                     {"benefit_tier", std::move(tier)},
                     {"backend", final_backend},
-                    {"effective_backend", effective_backend(final_backend, config.browser_backend)}});
+                    {"effective_backend", effective_backend(final_backend, config.default_account_backend)}});
             }
             exec(impl_->db, "COMMIT");
         } catch (...) {
@@ -1391,10 +1392,14 @@ unsigned Store::failure(std::string_view id, std::string_view model, std::string
                         next_count = std::min(count, 1000000) + 1;
                     }
                 } else if (is_terms) {
-                    // Only the account's owner can accept the terms; retrying
-                    // sooner just reopens the dialog.
-                    base_delay = 3600;
-                    next_count = std::min(count, 1000000) + 1;
+                    if (policy.terms_seconds == 0) {
+                        skip_cooldown = true;
+                    } else {
+                        // Only the account's owner can accept the terms; retrying
+                        // sooner just reopens the dialog.
+                        base_delay = policy.terms_seconds;
+                        next_count = std::min(count, 1000000) + 1;
+                    }
                 } else {
                     base_delay = std::min<unsigned>(600, 60u << std::clamp(count, 0, 4));
                     next_count = std::min(count, 1000000) + 1;
@@ -2482,13 +2487,16 @@ json::array Store::account_status(const std::optional<Config> &config) {
                         o["effective_backend"] = found->second.backend;
                         o["backend_switched_until"] = found->second.until;
                     } else {
-                        o["effective_backend"] = std::string(default_firefox_backend());
+                        o["effective_backend"] =
+                            std::string(effective_backend({}, effective_cfg.default_account_backend));
                     }
                 } else if (!stored.empty()) {
-                    o["effective_backend"] = std::string(effective_backend(stored, effective_cfg.browser_backend));
+                    o["effective_backend"] =
+                        std::string(effective_backend(stored, effective_cfg.default_account_backend));
                 } else {
                     o["effective_backend"] =
-                        config ? std::string(effective_backend("", config->browser_backend)) : std::string{};
+                        config ? std::string(effective_backend("", config->default_account_backend))
+                               : std::string{};
                 }
             }
             rows.push_back(o);
@@ -2598,11 +2606,20 @@ std::optional<std::string> Store::authenticate_managed(std::string_view secret) 
         return {};
     });
 }
+void Store::set_tool_registry_size(std::size_t limit) {
+    impl_->tool_registry_limit.store(std::clamp<std::size_t>(limit, 64u, 65536u),
+                                     std::memory_order_relaxed);
+}
+std::size_t Store::tool_registry_size() const {
+    return impl_->tool_registry_limit.load(std::memory_order_relaxed);
+}
 void Store::put_tool(std::string_view principal, std::string_view call,
                      const json::object &metadata) {
     impl_->run([&] {
         if (principal.empty() || call.empty())
             throw Error(400, "invalid_tool", "Principal and call ID required");
+        const auto limit = static_cast<std::int64_t>(
+            impl_->tool_registry_limit.load(std::memory_order_relaxed));
         exec(impl_->db, "BEGIN IMMEDIATE");
         try {
             Statement clean(impl_->db, "DELETE FROM tools WHERE created<=?");
@@ -2619,8 +2636,12 @@ void Store::put_tool(std::string_view principal, std::string_view call,
             s.integer(4, unix_seconds());
             s.integer(5, impl_->next_tool_touch());
             s.row();
-            exec(impl_->db, "DELETE FROM tools WHERE rowid IN(SELECT rowid FROM tools ORDER BY "
-                            "touched DESC,rowid DESC LIMIT -1 OFFSET 4096);COMMIT;");
+            Statement prune(impl_->db,
+                            "DELETE FROM tools WHERE rowid IN(SELECT rowid FROM tools ORDER BY "
+                            "touched DESC,rowid DESC LIMIT -1 OFFSET ?)");
+            prune.integer(1, limit);
+            prune.row();
+            exec(impl_->db, "COMMIT;");
         } catch (...) {
             exec(impl_->db, "ROLLBACK");
             throw;
@@ -2639,7 +2660,8 @@ std::optional<json::object> Store::get_tool(std::string_view principal, std::str
         auto result = json::parse(s.str(0)).as_object();
         // Record read-path LRU refresh in memory without writing to SQLite;
         // flushed inside the next put_tool() transaction before eviction.
-        if (impl_->pending_tool_touches.size() < 4096) {
+        const auto limit = impl_->tool_registry_limit.load(std::memory_order_relaxed);
+        if (impl_->pending_tool_touches.size() < limit) {
             impl_->pending_tool_touches[{std::string(principal), std::string(call)}] =
                 impl_->next_tool_touch();
         }

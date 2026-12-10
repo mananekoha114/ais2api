@@ -72,8 +72,8 @@ void redact(json::value& value) {
 // timezone/locale follow this computer's region settings.
 json::object fingerprint_view(Store& store, const Config& config, std::string_view id, const BrowserFingerprint& fingerprint) {
     const auto timezone = host_timezone(), locale = host_locale();
-    const std::string backend = fingerprint.backend.empty() ? std::string(adopted_backend(config.browser_backend)) : fingerprint.backend;
-    std::string effective(effective_backend(backend, config.browser_backend));
+    const std::string backend = fingerprint.backend.empty() ? std::string(adopted_backend(config.default_account_backend)) : fingerprint.backend;
+    std::string effective(effective_backend(backend, config.default_account_backend));
     std::optional<std::int64_t> switched_until;
     if (backend == "auto") {
         if (const auto switched = store.backend_switch(id)) {
@@ -187,7 +187,7 @@ json::object manage(Store& store, Config& config, const json::object& command) {
             const auto id = string_or(summary, "id");
             if (auto backend = store.account_backend(id)) {
                 summary["backend"] = *backend;
-                summary["effective_backend"] = effective_backend(*backend, config.browser_backend);
+                summary["effective_backend"] = effective_backend(*backend, config.default_account_backend);
             }
             accounts.push_back(std::move(summary));
         }

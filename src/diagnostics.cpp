@@ -141,7 +141,8 @@ json::object service_part(const json::object &status) {
 }
 json::object runtime_part(const json::object &doctor) {
     json::object out;
-    copy(out, doctor, {"config_version", "browser_backend", "browser_configured", "browser_exists", "manifest_available"});
+    copy(out, doctor, {"config_version", "browser_backend", "default_account_backend",
+                       "browser_configured", "browser_exists", "manifest_available"});
     if (auto needed = doctor.if_contains("backends_needed"); needed && needed->is_array()) {
         json::array backends;
         for (const auto &backend : needed->as_array())
@@ -213,10 +214,13 @@ json::object browser_part(const json::object &diagnostics) {
 json::object config_part(const Config &config) {
     const auto source = config.to_json();
     json::object out;
-    copy(out, source, {"browser_backend", "headless", "browser_proxy_relay",
+    out["browser_backend"] = std::string(effective_backend({}, config.default_account_backend));
+    copy(out, source, {"default_account_backend", "headless", "browser_proxy_relay",
                        "browser_idle_seconds", "continuation_retry_enabled", "ignore_unsupported_parameters",
                        "nonstream_keepalive_seconds",
-                       "search_model_drop_functions", "request_retention_days", "cookie_import_max_accounts",
+                       "search_model_drop_functions", "expose_search_variants",
+                       "default_safety_threshold", "backend_failover_seconds",
+                       "request_retention_days", "cookie_import_max_accounts",
                        "cookie_import_timeout_seconds"});
     out["proxy"] = proxy_scheme(config.proxy);
     if (auto limits = object_at(source, "limits")) {

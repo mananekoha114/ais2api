@@ -174,7 +174,7 @@ struct FailoverServer {
         available.close();
         config.data_dir = directory.path / "data";
         config.config_file = directory.path / "config.json";
-        config.browser_backend = "camoufox";
+        config.default_account_backend = "auto";
         const auto fake_camoufox = directory.path / "camoufox.exe";
         atomic_write(fake_camoufox, "stub");
         config.browser_executable = fake_camoufox;
@@ -282,26 +282,26 @@ TEST_CASE("Termux and desktop Firefox routing select the native default and need
           "[router][setup][failover]") {
     for (const auto *desktop : {"windows-x64", "linux-x64", "linux-arm64"}) {
         CHECK(default_firefox_backend(desktop) == "camoufox");
-        CHECK(effective_backend("auto", "camoufox", desktop) == "camoufox");
-        CHECK(effective_backend("", "camoufox", desktop) == "camoufox");
-        CHECK(backends_needed("camoufox", {"auto"}, desktop) == std::vector<std::string>{"camoufox"});
+        CHECK(effective_backend("auto", "auto", desktop) == "camoufox");
+        CHECK(effective_backend("", "auto", desktop) == "camoufox");
+        CHECK(backends_needed("auto", {"auto"}, desktop) == std::vector<std::string>{"camoufox"});
     }
 
     const std::string expected_termux = spidermonkey_available() ? "spidermonkey" : "camoufox";
     CHECK(default_firefox_backend("termux-arm64") == expected_termux);
-    CHECK(effective_backend("auto", "camoufox", "termux-arm64") == expected_termux);
-    CHECK(effective_backend("", "camoufox", "termux-arm64") == expected_termux);
-    CHECK(backends_needed("camoufox", {"auto"}, "termux-arm64") == std::vector<std::string>{expected_termux});
+    CHECK(effective_backend("auto", "auto", "termux-arm64") == expected_termux);
+    CHECK(effective_backend("", "auto", "termux-arm64") == expected_termux);
+    CHECK(backends_needed("auto", {"auto"}, "termux-arm64") == std::vector<std::string>{expected_termux});
 
     if (spidermonkey_available()) {
-        CHECK(backends_needed("camoufox", {"auto", "camoufox"}, "termux-arm64") ==
+        CHECK(backends_needed("auto", {"auto", "camoufox"}, "termux-arm64") ==
               std::vector<std::string>{"spidermonkey", "camoufox"});
-        CHECK(backends_needed("camoufox", {"spidermonkey"}, "windows-x64") ==
+        CHECK(backends_needed("auto", {"spidermonkey"}, "windows-x64") ==
               std::vector<std::string>{"camoufox", "spidermonkey"});
     } else {
-        CHECK(backends_needed("camoufox", {"auto", "camoufox"}, "termux-arm64") ==
+        CHECK(backends_needed("auto", {"auto", "camoufox"}, "termux-arm64") ==
               std::vector<std::string>{"camoufox"});
-        CHECK(backends_needed("camoufox", {"spidermonkey"}, "windows-x64") ==
+        CHECK(backends_needed("auto", {"spidermonkey"}, "windows-x64") ==
               std::vector<std::string>{"camoufox"});
     }
 }
@@ -312,7 +312,7 @@ TEST_CASE("doctor, setup and safe diagnostics report SpiderMonkey and fpgen read
     Config config;
     config.data_dir = dir.path / "data";
     config.config_file = dir.path / "config.json";
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "auto";
 
     const auto termux_doc = doctor(config, dir.path, std::vector<std::string>{"auto"}, "termux-arm64");
     CHECK(termux_doc.contains("fpgen_model"));
@@ -409,7 +409,7 @@ TEST_CASE("Store persists 6-hour auto backend switches and clears them on manual
     Config config;
     config.data_dir = dir.path / "data";
     config.config_file = dir.path / "config.json";
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "auto";
     const auto fake_camoufox = dir.path / "camoufox.exe";
     atomic_write(fake_camoufox, "stub");
     config.browser_executable = fake_camoufox;
@@ -512,7 +512,7 @@ TEST_CASE("BackendRouter routes auto accounts to ready switch targets and never 
     Store store(dir.path);
     Config config;
     config.data_dir = dir.path;
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "auto";
 
     const auto auto_id = import_account(store, "auto");
     const auto cam_id = import_account(store, "cam");
@@ -587,6 +587,23 @@ TEST_CASE("Service generate fails over auto Firefox accounts for 6 hours after r
         CHECK(server.state->attempts[1].backend == "camoufox");
         CHECK(server.state->attempts[0].account_id == server.first_id);
         CHECK(server.state->attempts[1].account_id == server.first_id);
+    }
+
+    SECTION("backend_failover_seconds = 0 disables automatic backend switching") {
+        FailoverServer server(2, [](std::string_view, const Config &) { return true; }, "windows-x64");
+        const auto patch_res = server.call("/api/admin/v1/config",
+                                           R"({"backend_failover_seconds":0})", http::verb::patch);
+        REQUIRE(patch_res.result_int() == 200);
+        server.state->behavior = [](std::string_view backend, const Account &, const Request &, unsigned) {
+            if (backend == "camoufox")
+                throw Error(403, "permission_denied", "Repeated BotGuard rejection on Camoufox");
+        };
+        const auto response = server.generate_chat();
+        CHECK(response.result_int() == 403);
+        CHECK_FALSE(server.router_store->backend_switch(server.first_id).has_value());
+        std::lock_guard lock(server.state->mutex);
+        for (const auto &attempt : server.state->attempts)
+            CHECK(attempt.backend == "camoufox");
     }
 
 #ifdef AIS2API_HAS_SPIDERMONKEY

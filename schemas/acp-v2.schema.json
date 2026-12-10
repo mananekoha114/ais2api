@@ -322,17 +322,25 @@
         "admin_key": { "type": "string" },
         "admin_http_enabled": { "type": "boolean", "default": true },
         "admin_origins": { "type": "array", "items": { "type": "string" } },
+        "api_origins": { "type": "array", "default": [], "items": { "type": "string" } },
         "cookie_import_key": { "type": "string" },
         "cookie_import_max_accounts": { "type": "integer", "minimum": 1, "maximum": 32 },
         "cookie_import_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 240 },
         "data_dir": { "type": "string" },
         "browser_executable": { "type": "string" },
-        "browser_backend": { "type": "string", "enum": ["camoufox"], "default": "camoufox" },
+        "default_account_backend": { "type": "string", "enum": ["auto", "camoufox", "spidermonkey"], "default": "auto" },
         "proxy": { "type": "string" },
         "browser_proxy_relay": { "type": "boolean", "default": false },
         "headless": { "type": "boolean" },
         "ignore_unsupported_parameters": { "type": "boolean" },
         "search_model_drop_functions": { "type": "boolean" },
+        "expose_search_variants": { "type": "boolean", "default": true },
+        "default_safety_threshold": {
+          "type": "string",
+          "enum": ["OFF", "BLOCK_NONE", "BLOCK_ONLY_HIGH", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_LOW_AND_ABOVE", "UNSET"],
+          "default": "OFF"
+        },
+        "backend_failover_seconds": { "type": "integer", "minimum": 0, "maximum": 604800, "default": 21600 },
         "continuation_retry_enabled": { "type": "boolean" },
         "browser_idle_seconds": {
           "type": "integer",
@@ -357,7 +365,11 @@
             "generation_seconds": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
             "stream_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
             "max_attempts": { "type": "integer", "minimum": 1, "maximum": 16 },
-            "max_continuation_retries": { "type": "integer", "minimum": 1, "maximum": 16 }
+            "max_continuation_retries": { "type": "integer", "minimum": 0, "maximum": 16 },
+            "max_connections": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 32 },
+            "http_read_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 30 },
+            "admission_memory_bytes": { "type": "integer", "minimum": 1048576, "maximum": 4294967295, "default": 268435456 },
+            "tool_registry_size": { "type": "integer", "minimum": 64, "maximum": 65536, "default": 4096 }
           }
         },
         "cooldown": {
@@ -370,9 +382,29 @@
             "daily_reset_cooldown_enabled": { "type": "boolean" },
             "permission_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
             "auth_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "terms_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
             "respect_retry_after": { "type": "boolean" },
             "probe_interval_seconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
             "congestion_window_seconds": { "type": "integer", "minimum": 0, "maximum": 300 }
+          }
+        },
+        "downloads": {
+          "type": "object",
+          "properties": {
+            "github_mirror": { "type": "string", "default": "" }
+          }
+        },
+        "catalogs": {
+          "type": "object",
+          "properties": {
+            "pricing_url": {
+              "type": "string",
+              "default": "https://raw.githubusercontent.com/mananekoha114/ais2api/pricing-data/gemini.json"
+            },
+            "quota_url": {
+              "type": "string",
+              "default": "https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json"
+            }
           }
         }
       }

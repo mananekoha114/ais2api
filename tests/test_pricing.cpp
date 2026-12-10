@@ -3,10 +3,15 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#include "ais2api/price_service.hpp"
 #include "ais2api/pricing.hpp"
 #include "ais2api/protocol.hpp"
 #include "ais2api/usage.hpp"
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <mutex>
+#include <thread>
 using namespace ais2api;
 namespace {
 json::value catalog_data() {
@@ -196,4 +201,67 @@ TEST_CASE("Cost overflow and missing prices return unpriced with empty lines ins
     CHECK(record.at("cost").at("reason") == "cost_overflow");
     CHECK(record.at("cost").at("amount_nano").is_null());
     CHECK(record.at("cost").at("known_amount_nano").is_null());
+}
+
+TEST_CASE("PriceService offline mode skips network fetches and mirror rewrites GitHub URLs",
+          "[pricing][offline][mirror]") {
+    using namespace std::chrono_literals;
+    struct TempDir {
+        fs::path path = fs::temp_directory_path() / ("ais2api-price-offline-" + random_hex(8));
+        TempDir() { fs::create_directories(path); }
+        ~TempDir() { std::error_code ec; fs::remove_all(path, ec); }
+    } d;
+    Store store(d.path);
+    Config cfg;
+    cfg.data_dir = d.path;
+    cfg.catalogs.pricing_url = "";
+    std::atomic<int> fetches{0};
+    PriceService offline_service(
+        store, [&] { return cfg; }, true,
+        [&](std::string_view, const std::string &, std::stop_token) -> std::string {
+            fetches.fetch_add(1);
+            return "{}";
+        });
+    offline_service.refresh();
+    for (auto deadline = Clock::now() + 2s;
+         bool_or(offline_service.status(), "refreshing") && Clock::now() < deadline;)
+        std::this_thread::sleep_for(10ms);
+    const auto status = offline_service.status();
+    CHECK(fetches.load() == 0);
+    CHECK(bool_or(status, "offline"));
+    CHECK(string_or(status, "error").empty());
+    const auto &sources = status.at("sources").as_array();
+    REQUIRE(sources.size() == 1);
+    const auto &src = sources[0].as_object();
+    CHECK(bool_or(src, "offline"));
+    CHECK(string_or(src, "url").empty());
+    CHECK(bool_or(src, "embedded"));
+    offline_service.stop();
+
+    std::mutex url_mutex;
+    std::string seen_url;
+    cfg.catalogs.pricing_url = std::string(default_pricing_catalog_url);
+    cfg.downloads.github_mirror = "https://mirror.example.com/raw/{url}";
+    PriceService mirrored_service(
+        store, [&] { return cfg; }, false,
+        [&](std::string_view url, const std::string &, std::stop_token) -> std::string {
+            {
+                std::lock_guard lock(url_mutex);
+                seen_url = std::string(url);
+            }
+            return json::serialize(catalog_data());
+        });
+    mirrored_service.refresh();
+    for (auto deadline = Clock::now() + 3s;
+         bool_or(mirrored_service.status(), "refreshing") && Clock::now() < deadline;)
+        std::this_thread::sleep_for(10ms);
+    {
+        std::lock_guard lock(url_mutex);
+        CHECK(seen_url == "https://mirror.example.com/raw/" + std::string(default_pricing_catalog_url));
+    }
+    const auto mstatus = mirrored_service.status();
+    CHECK_FALSE(bool_or(mstatus, "offline"));
+    CHECK(string_or(mstatus.at("sources").as_array()[0].as_object(), "url") ==
+          "https://mirror.example.com/raw/" + std::string(default_pricing_catalog_url));
+    mirrored_service.stop();
 }

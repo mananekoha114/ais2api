@@ -63,7 +63,8 @@ std::string fetch_small_https(std::string_view url, const std::string &proxy, st
     data.limit = limit;
     curl_easy_setopt(curl.get(), CURLOPT_URL, address.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "ais2api/0.1");
-    curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR,
+                     is_local_http_url(url) ? "http,https" : "https");
     curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 10L);
@@ -112,7 +113,7 @@ std::string fetch_small_https(std::string_view url, const std::string &proxy, st
 
 namespace {
 using Curl = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
-Curl curl_handle(const download_detail::Options &options) {
+Curl curl_handle(const download_detail::Options &options, bool allow_local_http = false) {
     ensure_curl_initialized();
     Curl c(curl_easy_init(), curl_easy_cleanup);
     if (!c)
@@ -121,7 +122,7 @@ Curl curl_handle(const download_detail::Options &options) {
     curl_easy_setopt(c.get(), CURLOPT_CONNECTTIMEOUT, 20L);
     curl_easy_setopt(c.get(), CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(c.get(), CURLOPT_LOW_SPEED_TIME, 60L);
-    curl_easy_setopt(c.get(), CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(c.get(), CURLOPT_PROTOCOLS_STR, allow_local_http ? "http,https" : "https");
     curl_easy_setopt(c.get(), CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(c.get(), CURLOPT_USERAGENT, "ais2api/0.1");
     if (!options.ca_file.empty()) {
@@ -246,9 +247,10 @@ Segments segmented(std::string_view url, const fs::path &part, std::string_view 
         curl_easy_setopt(c, CURLOPT_HEADERDATA, &t);
         curl_easy_setopt(c, CURLOPT_WRITEDATA, &t);
     };
+    const bool allow_http = is_local_http_url(address);
     RangeTransfer probe;
     probe.range = "0-0";
-    auto handle = curl_handle(options); configure(handle.get(), probe);
+    auto handle = curl_handle(options, allow_http); configure(handle.get(), probe);
     curl_easy_setopt(handle.get(), CURLOPT_WRITEFUNCTION,
         +[](char *,size_t s,size_t n,void *p)->size_t {
             auto &t=*static_cast<RangeTransfer *>(p);
@@ -269,7 +271,7 @@ Segments segmented(std::string_view url, const fs::path &part, std::string_view 
         probe.response_etag.size()<2 || probe.response_etag.front()!='"' || probe.response_etag.back()!='"') return Segments::unsupported;
     auto boundary=[&](unsigned i){return (total/4)*i+(total%4)*i/4;};
     std::array<RangeTransfer,4> transfers;
-    std::array<Curl,4> handles{curl_handle(options),curl_handle(options),curl_handle(options),curl_handle(options)};
+    std::array<Curl,4> handles{curl_handle(options, allow_http),curl_handle(options, allow_http),curl_handle(options, allow_http),curl_handle(options, allow_http)};
     std::array<fs::path,4> paths;
     auto marker=part; marker += ".ranges.json";
     const auto identity=json::serialize(json::object{{"sha256",std::string(digest)}, {"etag",probe.response_etag}, {"size",total}, {"url",address}});
@@ -434,7 +436,7 @@ void download_detail::download_with_options(std::string_view url, const fs::path
             cleanup_ranges(part);
             return;
         }
-        auto c = curl_handle(options);
+        auto c = curl_handle(options, is_local_http_url(url));
         std::string address(url), proxy_value(proxy);
         curl_easy_setopt(c.get(), CURLOPT_URL, address.c_str());
         curl_easy_setopt(c.get(), CURLOPT_FOLLOWLOCATION, 1L);

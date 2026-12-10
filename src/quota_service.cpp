@@ -93,8 +93,13 @@ void QuotaService::seed() {
     load_catalog();
 }
 json::object QuotaService::status() {
-    json::object source{{"url", quota_catalog_url}, {"fetched_at", 0}, {"attempted_at", 0}, {"error", ""},
-                        {"published_at", ""}, {"models", 0}, {"embedded", false}};
+    const auto cfg = config_();
+    const bool offline = cfg.catalogs.quota_url.empty();
+    const std::string effective_url =
+        offline ? std::string{} : rewrite_github_url(cfg.catalogs.quota_url, cfg.downloads.github_mirror);
+    json::object source{{"url", effective_url}, {"offline", offline}, {"fetched_at", 0},
+                        {"attempted_at", 0}, {"error", ""}, {"published_at", ""},
+                        {"models", 0}, {"embedded", false}};
     if (auto row = stored(store_)) {
         for (auto key : {"fetched_at", "attempted_at", "error"})
             source[key] = row->at(key);
@@ -105,9 +110,10 @@ json::object QuotaService::status() {
         // Never downloaded: the table comes from the build's snapshot.
         source["embedded"] = !catalog.empty() && row->at("fetched_at").as_int64() == 0;
     }
-    auto effective = policy(config_())->effective();
+    auto effective = policy(cfg)->effective();
     std::lock_guard lock(mutex_);
     return {{"refreshing", refreshing_ || requested_},
+            {"offline", offline},
             {"error", error_},
             {"source", std::move(source)},
             {"models", std::move(effective)}};
@@ -136,17 +142,20 @@ void QuotaService::run(std::stop_token token) {
         }
         try {
             auto cfg = config_();
+            const bool offline = cfg.catalogs.quota_url.empty();
             auto row = stored(store_);
             const auto now = unix_seconds();
             const bool due = !row || (now - row->at("fetched_at").as_int64() >= quota_refresh_seconds &&
                                       now - row->at("attempted_at").as_int64() >= quota_retry_seconds);
-            if (manual || (automatic_ && due)) {
+            if (!offline && (manual || (automatic_ && due))) {
                 {
                     std::lock_guard lock(mutex_);
                     refreshing_ = true;
                 }
                 try {
-                    auto text = fetch_(quota_catalog_url, cfg.proxy, token);
+                    const auto url = rewrite_github_url(cfg.catalogs.quota_url,
+                                                        cfg.downloads.github_mirror);
+                    auto text = fetch_(url, cfg.proxy, token);
                     boost::system::error_code ec;
                     auto data = json::parse(text, ec);
                     if (ec)

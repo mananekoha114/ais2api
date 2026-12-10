@@ -237,6 +237,85 @@ void validate_model_target(std::string_view target) {
     checked_model(split_thinking_suffix(target).first);
 }
 
+void validate_model_defaults(const json::object &model_defaults) {
+    auto fail = [](std::string_view key, std::string_view reason) {
+        throw Error(400, "invalid_config",
+                    "model_defaults[\"" + std::string(key) + "\"]: " + std::string(reason));
+    };
+    for (const auto &entry : model_defaults) {
+        const auto key = entry.key();
+        if (key != "*") {
+            if (key.empty() || key.size() > 256 ||
+                key.find_first_of("/?#\\ \t\r\n()") != std::string_view::npos ||
+                std::any_of(key.begin(), key.end(),
+                            [](unsigned char ch) { return ch < 33 || ch > 126; }))
+                throw Error(400, "invalid_config",
+                            "model_defaults keys must be \"*\" or valid model IDs");
+        }
+        if (!entry.value().is_object())
+            fail(key, "value must be a JSON object");
+        auto defaults = entry.value().as_object();
+        try {
+            canonical_gemini(defaults);
+        } catch (const Error &error) {
+            fail(key, error.what());
+        }
+        for (const auto &field : defaults) {
+            const auto fk = field.key();
+            const auto &fv = field.value();
+            if (fk == "generationConfig") {
+                if (!fv.is_object()) fail(key, "generationConfig must be an object");
+                const auto &g = fv.as_object();
+                for (auto name : {"thinkingConfig", "imageConfig", "responseSchema",
+                                  "speechConfig", "routingConfig", "modelSelectionConfig"})
+                    if (auto p = g.if_contains(name); p && !p->is_object())
+                        fail(key, std::string("generationConfig.") + name + " must be an object");
+                for (auto name : {"temperature", "topP", "presencePenalty", "frequencyPenalty"})
+                    if (auto p = g.if_contains(name); p && !p->is_number())
+                        fail(key, std::string("generationConfig.") + name + " must be a number");
+                for (auto name : {"topK", "maxOutputTokens", "candidateCount", "seed"})
+                    if (auto p = g.if_contains(name); p && !p->is_int64() && !p->is_uint64())
+                        fail(key, std::string("generationConfig.") + name + " must be an integer");
+                for (auto name : {"responseMimeType", "mediaResolution"})
+                    if (auto p = g.if_contains(name); p && !p->is_string())
+                        fail(key, std::string("generationConfig.") + name + " must be a string");
+                for (auto name : {"responseLogprobs", "audioTimestamp"})
+                    if (auto p = g.if_contains(name); p && !p->is_bool())
+                        fail(key, std::string("generationConfig.") + name + " must be a boolean");
+                for (auto name : {"stopSequences", "responseModalities"})
+                    if (auto p = g.if_contains(name)) {
+                        if (!p->is_array())
+                            fail(key, std::string("generationConfig.") + name + " must be an array");
+                        for (const auto &item : p->as_array())
+                            if (!item.is_string())
+                                fail(key, std::string("generationConfig.") + name + " items must be strings");
+                    }
+            } else if (fk == "safetySettings") {
+                if (!fv.is_array()) fail(key, "safetySettings must be an array");
+                for (const auto &item : fv.as_array()) {
+                    if (!item.is_object()) fail(key, "safetySettings items must be objects");
+                    const auto &o = item.as_object();
+                    auto cat = o.if_contains("category");
+                    auto thr = o.if_contains("threshold");
+                    if (!cat || !cat->is_string() || cat->as_string().empty() ||
+                        !thr || !thr->is_string() || thr->as_string().empty())
+                        fail(key, "safetySettings items must have nonempty string category and threshold");
+                }
+            } else if (fk == "systemInstruction") {
+                if (!fv.is_object()) fail(key, "systemInstruction must be an object");
+            } else if (fk == "toolConfig") {
+                if (!fv.is_object()) fail(key, "toolConfig must be an object");
+            } else if (fk == "tools") {
+                if (!fv.is_array()) fail(key, "tools must be an array");
+                for (const auto &item : fv.as_array())
+                    if (!item.is_object()) fail(key, "tools items must be objects");
+            } else {
+                fail(key, "unsupported default field: " + std::string(fk));
+            }
+        }
+    }
+}
+
 namespace {
 json::value value_wire(const json::value &v);
 json::array struct_wire(const json::object &o) {
@@ -1318,6 +1397,11 @@ Request normalize_native(ModelSelection selection, const json::object &input, bo
         canonical_gemini(defaults);
         merge_request_defaults(r.gemini, defaults);
     }
+    if (auto d = config.model_defaults.if_contains("*")) {
+        auto defaults = object(*d, "model defaults");
+        canonical_gemini(defaults);
+        merge_request_defaults(r.gemini, defaults);
+    }
     const bool image = image_model(r.model);
     discard_search_options(r.gemini, r.ignored_parameters);
     if (search_model)
@@ -1339,11 +1423,13 @@ Request normalize_native(ModelSelection selection, const json::object &input, bo
     if (gemini4)
         family_generation["maxOutputTokens"] = studio_round_tokens;
     json::object family_defaults{{"generationConfig", family_generation}};
-    if (!image && (family.starts_with("gemini-") || family.starts_with("gemma-"))) {
+    if (!image && (family.starts_with("gemini-") || family.starts_with("gemma-")) &&
+        config.default_safety_threshold != "UNSET") {
         json::array safety;
         for (auto category : {"HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
                               "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"})
-            safety.push_back(json::object{{"category", category}, {"threshold", "OFF"}});
+            safety.push_back(json::object{{"category", category},
+                                          {"threshold", config.default_safety_threshold}});
         family_defaults["safetySettings"] = safety;
     }
     merge_request_defaults(r.gemini, family_defaults);
@@ -2132,7 +2218,8 @@ json::object openai_message(const json::object &content, Store *store, std::stri
                     if (auto found = indices_ptr->if_contains(registry_key))
                         index = static_cast<std::size_t>(number(*found));
                     else {
-                        if (indices_ptr->size() >= 4096)
+                        const std::size_t registry_limit = store ? store->tool_registry_size() : 4096u;
+                        if (indices_ptr->size() >= registry_limit)
                             throw Error(413, "tool_registry_limit",
                                         "Response contains too many distinct tool calls");
                         index = indices_ptr->size();
