@@ -1,8 +1,8 @@
 # 路线图与实施状态
 
-状态截至 2026-11-23。阶段按原计划的进入条件验收，不能只根据代码是否存在判断完成。各项的证据见 [验证记录](validation.md)。
+状态截至 2026-12-10。阶段按原计划的进入条件验收，不能只根据代码是否存在判断完成。各项的证据见 [验证记录](validation.md)。
 
-浏览器后端已从 CloakBrowser 迁移为 Camoufox 与 SpiderMonkey 两种 Firefox 后端（见 [Firefox 后端迁移计划](firefox-backends.md)），并随 [v0.2.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.2.0) 预发布。真实账号目前只在 Windows 上验证过。
+浏览器后端已从 CloakBrowser 迁移为 Camoufox 与 SpiderMonkey 两种 Firefox 后端（见 [Firefox 后端迁移计划](firefox-backends.md)），并已发布 [v0.2.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.2.0) 独立网关与 [v0.3.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.3.0) 跨平台 Avalonia 客户端（Windows / Linux / Android APK / macOS）。近期 `main` 已合入 Android 15+ 安全区修复（PR #43）、流式内容拦截终态修复（PR #44）、三层冷却优化与自定义冷却（PR #45）、日志系统 P1–P3（PR #46）、稳定性/安全修复批次 A（PR #47）与热路径/续航性能批次 B（PR #48）。真实账号目前只在 Windows 上验证过。
 
 ## 阶段状态
 
@@ -14,7 +14,7 @@
 | M3 完整生成能力 | 四种 API（含 Anthropic Messages）、签名、函数值、工具、搜索、生图与内联多模态的映射和往返测试；本地 token 计数；真实账号搜索通过；Claude Code 对合成后端的离线端到端通过 | 对应权限账号的完整能力矩阵（函数调用、签名往返、生图），Anthropic 接口与 Claude Code 的真实账号验证 |
 | M4 账号运行管理 | CLI/IPC、管理 API、WebUI、凭据更新与 Cookie 写回、冷却与自动恢复、账号调度、永久指纹、按账号选择后端与 `auto` 自动切换、密钥、统计、SQLite | 真实账号切换、浏览器崩溃、长期凭据与重启恢复验证 |
 | M5 三端环境 | Windows 原生准备、Debian 13 / WSL 2 自动准备；Termux 原生 NDK 构建默认使用 SpiderMonkey，无需 `proot` 容器；三端构建与准备入口、升级目录切换与回退；一键启动脚本 | Ubuntu 与真实 Android Termux 的干净安装、升级失败与真实调用 |
-| M6 稳定与发布 | Windows / Linux / Termux CI 运行包、校验与验包工具、固定负载回放；v0.2.0 预发布 | 两小时资格测试、Windows 以外的资源测量、原项目同机对照、三端完整发布门槛 |
+| M6 稳定与发布 | Windows / Linux / Termux CI 运行包、v0.3.0 四端 10 种 Avalonia 客户端安装包、校验与验包工具、固定负载回放；v0.2.0 / v0.3.0 预发布 | 两小时资格测试、Windows 以外的资源测量、原项目同机对照、三端完整发布门槛 |
 
 目前交付的是可构建、可在 Windows 上用真实账号进行基础生成的开发版本，不能称为完整重写验收通过。
 
@@ -41,14 +41,6 @@
 - **资源屏蔽**：若需进一步缩小 Camoufox 页面带宽占用，仍需评估对 BotGuard 的影响。
 - **JS 内存上限**（`--max-old-space-size`）：分块上传已消除请求体的多份副本，但 AI Studio 前端本身的堆大小需要在真实账号上测量后才能确定上限，或做成配置项。
 
-## 已知的小优化
-
-- `decode64` 对每个字符线性查找字母表。
-- `rpc_text_error` 在前 16 KiB 填满后，每块仍重新解析同样的内容。
-- 账号数据库 `state.sqlite3` 在 WAL 模式下仍使用默认的 `synchronous=FULL`；`usage.sqlite3` 使用 `NORMAL`。
-- 请求记录已改为后台排队写入，但鉴权、模型清单和管理接口读取等其他存储调用仍在 HTTP 线程上同步等待。
-- 每个请求多次复制整个配置。
-
 ## 已知的功能缺口
 
 - 搜索来源与引用元数据未解码，Responses 不输出 `web_search_call`。
@@ -62,7 +54,7 @@
 
 ### 日志功能后续演进（P4 & P5）
 
-结构化日志级别、默认降噪、生成链路与网络细分诊断（P1）、尾部读取/服务端筛选/事件推送唤醒（P2）以及 WebUI 与跨平台客户端日志体验升级（P3）已规划并推进；以下两项留待后续独立排期：
+结构化日志级别、默认降噪、生成链路与网络细分诊断（P1）、尾部读取/服务端筛选/事件推送唤醒（P2）以及 WebUI 与跨平台客户端日志体验升级（P3）已随 PR #46 合入 `main`；以下两项留待后续独立排期：
 
 - **P4（CLI `ais2api logs` 子命令与 `AIS2API_LOG_LEVEL`）**：新增离线/在线直读本地日志的 `ais2api logs` 子命令，支持 `--tail`、`-f/--follow`、`--level`、`--event`、`--request`、`--account`、`--grep`、`--source`、`--json/--text` 及轮转跟踪，并引入 `AIS2API_LOG_LEVEL` 环境变量控制控制台输出级别。
 - **P5（`logging` 配置节与限时诊断模式）**：在 `config.json` 中新增可热更新的 `logging` 配置节（`level`、`http_audit`、`rotate_mb`、`keep_files`、`mirror_to_service_log`），以及仅内存生效、5/10/30 分钟后自动回落的 `diagnostics.debug_logging` 限时调试窗口。

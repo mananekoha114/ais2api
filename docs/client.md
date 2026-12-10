@@ -120,7 +120,7 @@ Android 版不依赖 Termux、Root 或 `proot`，直接将 16 KB 页对齐的原
 
 ## 6. 跨设备配置同步（`.ais2vault`）
 
-客户端与服务端均支持加密配置包 `.ais2vault`（v1 格式，基于 `Argon2id` 密钥派生 + `AES-256-GCM` 认证加密）：
+客户端与服务端均支持加密配置包 `.ais2vault`（v1 格式，基于 `PBKDF2-HMAC-SHA256`（默认 600,000 次迭代）密钥派生 + `AES-256-GCM` 认证加密）：
 
 1. 在电脑端「账号」页点击 **备份与同步**（或先多选账号后在批量操作栏点击 **导出 `.ais2vault`**）并设置强口令。
 2. 将 `.ais2vault` 文件传输到手机或另一台电脑（也可在同一客户端内通过批量操作栏或「备份与同步」页直接向其他已连接网关内存同步）。
@@ -174,5 +174,7 @@ python3 scripts/check-client-package.py build/client-pkg/packages/ais2api-client
 ```
 
 本地快速联调桌面端时可附加 `--without-camoufox` 跳过内置 Camoufox（正式发布请勿使用该参数）。
+
+打包正式发布的 Android APK 时，可附加 `--require-release-signing`（CI 标签构建默认开启）：若未提供正式签名密钥环境变量（`ANDROID_KEYSTORE_BASE64` 或 `ANDROID_KEYSTORE_PATH`），脚本会直接报错退出，拒绝回退到临时签名密钥。
 
 排查界面卡顿或掉帧时，先设置环境变量 `AIS2API_CLIENT_RENDER_OVERLAY=1`，再启动桌面客户端。窗口角落会显示实际帧率，以及布局和渲染耗时图。

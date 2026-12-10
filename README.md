@@ -2,7 +2,7 @@
 
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-blue.svg)](LICENSE)
 
-ais2api 是一个 C++20 编写的 AI Studio 网页会话网关：它驱动本地浏览器登录 Google AI Studio，把网页会话转换为 **Gemini 原生 API**、**OpenAI Chat Completions**、**OpenAI Responses** 与 **Anthropic Messages** 接口，供 Cherry Studio、SillyTavern、RikkaHub、Claude Code 等客户端使用。支持 Windows、Linux 与 Android（Termux）。
+ais2api 是一个 C++20 编写的 AI Studio 网页会话网关，并附带基于 Avalonia 的原生跨平台客户端（Windows、Linux、Android APK 与 macOS）：它通过本地浏览器或内置引擎连接 Google AI Studio，把网页会话转换为 **Gemini 原生 API**、**OpenAI Chat Completions**、**OpenAI Responses** 与 **Anthropic Messages** 接口，供 Cherry Studio、SillyTavern、RikkaHub、Claude Code 等客户端使用。独立网关支持 Windows、Linux、Docker 与 Android（Termux）。
 
 > **开发版本**：Windows 上已用真实账号验证基础文本生成、流式、多轮和搜索，但工具调用、生图以及 Linux / Termux 的真实账号场景尚未完成验收。详见 [验证记录](docs/validation.md)。
 
@@ -12,7 +12,7 @@ ais2api 是一个 C++20 编写的 AI Studio 网页会话网关：它驱动本地
 - **真 role 与思考签名**：保留完整历史中的消息边界和原生部件，思考签名可在多轮对话中往返。
 - **搜索模型**：每个模型自动提供 `<模型>-search` 变体，无需客户端配置即可开启 Google 搜索。
 - **多账号管理**：账号轮换、按模型冷却与自动恢复、每个账号固定的浏览器指纹、Cookie 自动写回。
-- **三种管理方式**：命令行、独立鉴权的管理 API，以及嵌入程序的 Web 控制台（运行时无需 Node.js）。
+- **多种管理方式**：原生跨平台客户端（Windows / Linux 内置双引擎开箱即用，Android APK 无需 Termux 即可本机运行，macOS 远程管理）、命令行、独立鉴权的管理 API，以及嵌入程序的 Web 控制台（运行时无需 Node.js）。
 - **便捷导入**：Tampermonkey 脚本一键推送 Cookie，兼容原项目脚本。
 - **便携部署**：配置与数据都在程序目录旁，整个目录可以直接移动；附带一键启动脚本。
 - **资源可控**：请求、响应、队列都有上限；流式输出逐块确认、不整体缓存；可选空闲时关闭浏览器。
@@ -51,7 +51,7 @@ curl http://127.0.0.1:18451/v1/chat/completions \
 | [客户端接入](docs/clients.md) | [真 role 与思考签名](docs/true-role.md) | [路线图](docs/roadmap.md) |
 | [配置参考](docs/configuration.md) | [管理 API](docs/management-api.md) | [贡献指南](CONTRIBUTING.md) |
 | [命令行](docs/cli.md) | [浏览器网关](docs/browser.md) | [专项报告](docs/reports/README.md) |
-| [Web 管理界面](docs/webui.md) | | |
+| [Web 管理界面](docs/webui.md) | [订阅等级与每日额度](docs/quotas.md) | |
 | [Cookie 导入](docs/userscript.md) | | |
 | [故障排查](docs/troubleshooting.md) | | |
 

@@ -132,7 +132,7 @@ python3 scripts/check-package.py build/linux/packages/*.tar.gz
 不安装系统包、也不访问 Google 的前提下，可以用已准备好的浏览器显式运行隐藏的集成测试：
 
 ```sh
-AIS2API_TEST_BROWSER=/absolute/path/to/camoufox \
+AIS2API_TEST_CAMOUFOX=/absolute/path/to/camoufox \
   build/linux/ais2api_tests '[.camoufox-runtime]'
 ```
 
@@ -276,7 +276,7 @@ Camoufox 位于运行包的 `bin/camoufox-runtime/<版本>-<平台>/`。`doctor`
 
 | 任务 | 内容 |
 |---|---|
-| bridge | 脚本语法检查、启动器与打包校验器的单元测试、页面桥接与 userscript 的 Node 测试 |
+| bridge | 脚本语法检查、WebUI 类型检查（`vue-tsc`）与 Vitest 测试、全量 Python 单元测试（含启动器、打包校验器、容器入口与仓库一致性）、页面桥接与 userscript 的 Node 测试 |
 | Ubuntu 24.04 / gcc | Release 构建（含 WebUI）、CTest、CLI 与便携目录冒烟、一键脚本冒烟、运行包校验与上传 |
 | Ubuntu 24.04 / clang + sanitizer | ASan/UBSan 构建与测试、短时线路解析器模糊测试 |
 | Debian 13 / GCC | 容器内构建（含 WebUI）、测试、冒烟与运行包上传 |
@@ -303,6 +303,6 @@ Camoufox 位于运行包的 `bin/camoufox-runtime/<版本>-<平台>/`。`doctor`
 
 全程只打开本地页面，不使用账号，也不访问 Google。
 
-非 sanitizer 任务上传的运行包为 `ubuntu24-gcc-runtime`、`debian13-gcc-runtime` 与 `windows-msvc-x64-runtime`，保留 28 天。vcpkg 二进制缓存按运行器镜像（或 Debian 工具链包）划分，因为 vcpkg 的 ABI 哈希包含编译器；有新构建的包时才保存缓存。工作流没有路径过滤，脚本或文档的改动也会触发完整检查。
+非 sanitizer 任务上传的运行包为 `ubuntu24-gcc-runtime`、`ubuntu24-arm64-gcc-runtime`、`debian13-gcc-runtime` 与 `windows-msvc-x64-runtime`，保留 28 天。vcpkg 二进制缓存按运行器镜像（或 Debian 工具链包）划分，因为 vcpkg 的 ABI 哈希包含编译器；有新构建的包时才保存缓存。工作流没有路径过滤，脚本或文档的改动也会触发完整检查。
 
 工作流定义本身不等于远端运行成功。真实的 Google 登录、私有 RPC 兼容性、浏览器下载和 Android 进程生命周期仍需单独验收。Debian 容器任务不是 WSL 安装测试，本机 WSL 的结果另见 [验证记录](validation.md)。
