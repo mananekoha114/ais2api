@@ -19,23 +19,39 @@
 extern char **environ;
 #endif
 namespace ais2api {
-namespace {
 std::map<std::string, std::string> child_overrides(const Config &effective) {
     auto base = Config::load(effective.config_file).to_json();
     auto actual = effective.to_json();
     std::map<std::string, std::string> result;
     for (auto pair : {std::pair{"bind", "AIS2API_BIND"},
                       {"port", "AIS2API_PORT"},
+                      {"api_key", "AIS2API_API_KEY"},
+                      {"admin_key", "AIS2API_ADMIN_KEY"},
+                      {"admin_http_enabled", "AIS2API_ADMIN_HTTP_ENABLED"},
+                      {"admin_origins", "AIS2API_ADMIN_ORIGINS"},
+                      {"api_origins", "AIS2API_API_ORIGINS"},
+                      {"cookie_import_key", "AIS2API_COOKIE_IMPORT_KEY"},
+                      {"cookie_import_max_accounts", "AIS2API_COOKIE_IMPORT_MAX_ACCOUNTS"},
+                      {"cookie_import_timeout_seconds", "AIS2API_COOKIE_IMPORT_TIMEOUT_SECONDS"},
                       {"data_dir", "AIS2API_DATA_DIR"},
                       {"browser_executable", "AIS2API_BROWSER_EXECUTABLE"},
-                      {"browser_backend", "AIS2API_BROWSER_BACKEND"},
+                      {"default_account_backend", "AIS2API_DEFAULT_ACCOUNT_BACKEND"},
                       {"proxy", "AIS2API_PROXY"},
                       {"browser_proxy_relay", "AIS2API_BROWSER_PROXY_RELAY"},
-                      {"admin_http_enabled", "AIS2API_ADMIN_HTTP_ENABLED"},
                       {"headless", "AIS2API_HEADLESS"},
+                      {"ignore_unsupported_parameters", "AIS2API_IGNORE_UNSUPPORTED_PARAMETERS"},
+                      {"search_model_drop_functions", "AIS2API_SEARCH_MODEL_DROP_FUNCTIONS"},
+                      {"expose_search_variants", "AIS2API_EXPOSE_SEARCH_VARIANTS"},
+                      {"default_safety_threshold", "AIS2API_DEFAULT_SAFETY_THRESHOLD"},
+                      {"backend_failover_seconds", "AIS2API_BACKEND_FAILOVER_SECONDS"},
                       {"continuation_retry_enabled", "AIS2API_CONTINUATION_RETRY_ENABLED"},
                       {"browser_idle_seconds", "AIS2API_BROWSER_IDLE_SECONDS"},
+                      {"nonstream_keepalive_seconds", "AIS2API_NONSTREAM_KEEPALIVE_SECONDS"},
+                      {"request_retention_days", "AIS2API_REQUEST_RETENTION_DAYS"},
                       {"limits", "AIS2API_LIMITS"},
+                      {"cooldown", "AIS2API_COOLDOWN"},
+                      {"downloads", "AIS2API_DOWNLOADS"},
+                      {"catalogs", "AIS2API_CATALOGS"},
                       {"model_aliases", "AIS2API_MODEL_ALIASES"},
                       {"configured_models", "AIS2API_CONFIGURED_MODELS"},
                       {"model_defaults", "AIS2API_MODEL_DEFAULTS"},
@@ -56,12 +72,44 @@ std::map<std::string, std::string> child_overrides(const Config &effective) {
                       {"generation_seconds", "AIS2API_GENERATION_SECONDS"},
                       {"stream_idle_seconds", "AIS2API_STREAM_IDLE_SECONDS"},
                       {"max_attempts", "AIS2API_MAX_ATTEMPTS"},
-                      {"max_continuation_retries", "AIS2API_MAX_CONTINUATION_RETRIES"}}) {
+                      {"max_continuation_retries", "AIS2API_MAX_CONTINUATION_RETRIES"},
+                      {"max_connections", "AIS2API_MAX_CONNECTIONS"},
+                      {"http_read_seconds", "AIS2API_HTTP_READ_SECONDS"},
+                      {"admission_memory_bytes", "AIS2API_ADMISSION_MEMORY_BYTES"},
+                      {"tool_registry_size", "AIS2API_TOOL_REGISTRY_SIZE"}}) {
         if (limits.at(pair.first) != base_limits.at(pair.first))
             result[pair.second] = json::serialize(limits.at(pair.first));
     }
+    const auto &cooldown = actual.at("cooldown").as_object();
+    const auto &base_cooldown = base.at("cooldown").as_object();
+    for (auto pair : {std::pair{"enabled", "AIS2API_COOLDOWN_ENABLED"},
+                      {"rate_limit_minute_seconds", "AIS2API_COOLDOWN_MINUTE_SECONDS"},
+                      {"rate_limit_model_seconds", "AIS2API_COOLDOWN_MODEL_SECONDS"},
+                      {"rate_limit_day_seconds", "AIS2API_COOLDOWN_DAY_SECONDS"},
+                      {"daily_reset_cooldown_enabled", "AIS2API_COOLDOWN_DAILY_RESET_ENABLED"},
+                      {"permission_seconds", "AIS2API_COOLDOWN_PERMISSION_SECONDS"},
+                      {"auth_seconds", "AIS2API_COOLDOWN_AUTH_SECONDS"},
+                      {"terms_seconds", "AIS2API_COOLDOWN_TERMS_SECONDS"},
+                      {"respect_retry_after", "AIS2API_COOLDOWN_RESPECT_RETRY_AFTER"},
+                      {"probe_interval_seconds", "AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS"},
+                      {"congestion_window_seconds", "AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS"}}) {
+        if (cooldown.at(pair.first) != base_cooldown.at(pair.first))
+            result[pair.second] = json::serialize(cooldown.at(pair.first));
+    }
+    const auto &downloads = actual.at("downloads").as_object();
+    const auto &base_downloads = base.at("downloads").as_object();
+    if (downloads.at("github_mirror") != base_downloads.at("github_mirror"))
+        result["AIS2API_GITHUB_MIRROR"] = std::string(downloads.at("github_mirror").as_string());
+    const auto &catalogs = actual.at("catalogs").as_object();
+    const auto &base_catalogs = base.at("catalogs").as_object();
+    for (auto pair : {std::pair{"pricing_url", "AIS2API_PRICING_URL"},
+                      {"quota_url", "AIS2API_QUOTA_URL"}}) {
+        if (catalogs.at(pair.first) != base_catalogs.at(pair.first))
+            result[pair.second] = std::string(catalogs.at(pair.first).as_string());
+    }
     return result;
 }
+namespace {
 #ifdef _WIN32
 std::wstring wide(std::string_view input) {
     if (input.empty())

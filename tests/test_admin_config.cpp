@@ -72,34 +72,56 @@ TEST_CASE("removed Chromium DevTools origins and site isolation keys are migrate
             CHECK_THROWS_AS(cfg.patched({{key, removed}}), Error);
     atomic_write(cfg.config_file, R"({"version":1,"browser_remote_allow_origins":true,"browser_site_isolation":false})");
     auto migrated = Config::load(cfg.config_file);
-    CHECK(migrated.browser_backend == "camoufox");
+    CHECK(migrated.default_account_backend == "auto");
     auto persisted = json::parse(read_file(cfg.config_file)).as_object();
     CHECK_FALSE(persisted.contains("browser_remote_allow_origins"));
     CHECK_FALSE(persisted.contains("browser_site_isolation"));
+    CHECK_FALSE(persisted.contains("browser_backend"));
+    CHECK(persisted.at("default_account_backend") == "auto");
 }
-TEST_CASE("a legacy or empty browser backend migrates to Camoufox and accepts no CloakBrowser overrides", "[config][admin][browser]") {
+TEST_CASE("legacy browser_backend migrates to default_account_backend auto and rejects legacy overrides", "[config][admin][browser]") {
     AdminDirectory dir;
     atomic_write(dir.path / "config.json", R"({"version":1,"browser_backend":"cloakbrowser"})");
     auto cfg = Config::load(dir.path / "config.json");
-    CHECK(Config{}.browser_backend == "camoufox");
-    CHECK(cfg.browser_backend == "camoufox");
-    CHECK(cfg.to_json().at("browser_backend") == "camoufox");
-    CHECK(json::parse(read_file(cfg.config_file)).as_object().at("browser_backend") == "camoufox");
-    auto camoufox = cfg.patched({{"browser_backend", "camoufox"}});
+    CHECK(Config{}.default_account_backend == "auto");
+    CHECK(cfg.default_account_backend == "auto");
+    CHECK(cfg.to_json().at("default_account_backend") == "auto");
+    CHECK_FALSE(cfg.to_json().contains("browser_backend"));
+    const auto persisted_cloak = json::parse(read_file(cfg.config_file)).as_object();
+    CHECK(persisted_cloak.at("default_account_backend") == "auto");
+    CHECK_FALSE(persisted_cloak.contains("browser_backend"));
+
+    atomic_write(dir.path / "config.json", R"({"version":1,"browser_backend":"camoufox"})");
+    auto migrated_cam = Config::load(dir.path / "config.json");
+    CHECK(migrated_cam.default_account_backend == "auto");
+    CHECK_FALSE(json::parse(read_file(cfg.config_file)).as_object().contains("browser_backend"));
+
+    auto camoufox = cfg.patched({{"default_account_backend", "camoufox"}});
+    CHECK(camoufox.default_account_backend == "camoufox");
     CHECK_FALSE(restart_required(cfg, camoufox));
+    auto sm = cfg.patched({{"default_account_backend", "spidermonkey"}});
+    CHECK(sm.default_account_backend == "spidermonkey");
+    CHECK_FALSE(restart_required(cfg, sm));
     for (const auto& invalid : json::array{"", "cloakbrowser", "firefox", "Camoufox", 1, nullptr, json::array{}})
-        CHECK_THROWS_AS(cfg.patched({{"browser_backend", invalid}}), Error);
+        CHECK_THROWS_AS(cfg.patched({{"default_account_backend", invalid}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"browser_backend", "camoufox"}}), Error);
     CHECK_THROWS_AS(Config::load(cfg.config_file, {{"browser_backend", "cloakbrowser"}}), Error);
 }
-TEST_CASE("a CloakBrowser backend left in the environment migrates to Camoufox", "[config][admin][browser]") {
-    CompatibilityEnvironment environment("AIS2API_BROWSER_BACKEND");
+TEST_CASE("AIS2API_DEFAULT_ACCOUNT_BACKEND takes precedence over legacy AIS2API_BROWSER_BACKEND", "[config][admin][browser]") {
+    CompatibilityEnvironment legacy_env("AIS2API_BROWSER_BACKEND");
+    CompatibilityEnvironment primary_env("AIS2API_DEFAULT_ACCOUNT_BACKEND");
     AdminDirectory dir;
     Config::load(dir.path / "config.json").save();
-    environment.set("cloakbrowser");
+    legacy_env.set("cloakbrowser");
     const auto cfg = Config::load(dir.path / "config.json");
-    CHECK(cfg.browser_backend == "camoufox");
-    CHECK(json::parse(read_file(cfg.config_file)).as_object().at("browser_backend") == "camoufox");
-    environment.set("chromium");
+    CHECK(cfg.default_account_backend == "auto");
+    CHECK(json::parse(read_file(cfg.config_file)).as_object().at("default_account_backend") == "auto");
+    legacy_env.set("spidermonkey");
+    CHECK(Config::load(dir.path / "config.json").default_account_backend == "spidermonkey");
+    primary_env.set("camoufox");
+    CHECK(Config::load(dir.path / "config.json").default_account_backend == "camoufox");
+    primary_env.set("");
+    legacy_env.set("chromium");
     CHECK_THROWS_AS(Config::load(dir.path / "config.json"), Error);
 }
 TEST_CASE("search model function policy defaults to dropping functions and updates without restart", "[config][admin][search-model]") {
@@ -136,15 +158,15 @@ TEST_CASE("continuation retry settings persist, validate and reload without rest
     CHECK(loaded.patched({{"continuation_retry_enabled", true}}).limits.max_continuation_retries == 3);
     for (const auto& invalid : json::array{0, 1, "true", nullptr, json::array{}, json::object{}})
         CHECK_THROWS_AS(cfg.patched({{"continuation_retry_enabled", invalid}}), Error);
-    for (const auto& invalid : json::array{0, 17, -1, 4294967296LL, true, "3", nullptr, 1.5})
+    for (const auto& invalid : json::array{17, -1, 4294967296LL, true, "3", nullptr, 1.5})
         CHECK_THROWS_AS(disabled.patched({{"limits", json::object{{"max_continuation_retries", invalid}}}}), Error);
-    for (unsigned count : {1u, 16u}) {
+    for (unsigned count : {0u, 1u, 16u}) {
         auto valid = cfg.patched({{"limits", json::object{{"max_continuation_retries", count}}}});
         CHECK(valid.limits.max_continuation_retries == count);
     }
     Config direct = disabled;
     direct.limits.max_continuation_retries = 0;
-    CHECK_THROWS_AS(direct.validate(), Error);
+    CHECK_NOTHROW(direct.validate());
     direct.limits.max_continuation_retries = 17;
     CHECK_THROWS_AS(direct.validate(), Error);
     enabled_env.set("true");
@@ -207,7 +229,7 @@ TEST_CASE("management config patches validate without file changes", "[config][a
     AdminDirectory dir;
     auto cfg = Config::load(dir.path / "config.json");
     cfg.model_aliases = {{"old", "model"}};
-    cfg.model_defaults = {{"old", 1}};
+    cfg.model_defaults = {{"old", json::object{{"generationConfig", json::object{{"temperature", 0.5}}}}}};
     auto patched = cfg.patched({{"limits", json::object{{"queue_size", 12}}},
         {"model_aliases", json::object{{"new", "replacement"}}}, {"model_defaults", json::object{}}});
     CHECK(patched.limits.queue_size == 12);
@@ -267,7 +289,7 @@ TEST_CASE("new configurations start with the default management password", "[con
     CHECK_THROWS_AS(reloaded.patched({{"admin_key", "admin"}}), Error);
     CHECK(reloaded.patched({{"admin_key", "replacement-admin"}}).admin_key == "replacement-admin");
 }
-TEST_CASE("new configurations start on Camoufox in every build", "[config]") {
+TEST_CASE("new configurations default to auto account backend in every build", "[config]") {
 #ifdef AIS2API_DEV_BUNDLE
     CHECK(build_mode() == "dev");
 #else
@@ -275,11 +297,11 @@ TEST_CASE("new configurations start on Camoufox in every build", "[config]") {
 #endif
     AdminDirectory dir;
     auto fresh = Config::load(dir.path / "config.json");
-    CHECK(fresh.browser_backend == "camoufox");
+    CHECK(fresh.default_account_backend == "auto");
     fresh.save();
-    CHECK(Config::load(fresh.config_file).browser_backend == "camoufox");
+    CHECK(Config::load(fresh.config_file).default_account_backend == "auto");
     atomic_write(fresh.config_file, R"({"version":1})");
-    CHECK(Config::load(fresh.config_file).browser_backend == "camoufox");
+    CHECK(Config::load(fresh.config_file).default_account_backend == "auto");
 }
 TEST_CASE("management password replacement policy", "[config][admin]") {
     CHECK_NOTHROW(validate_admin_password("strong-password-1", "admin"));
@@ -520,6 +542,167 @@ TEST_CASE("Config::patched and Config::validate reject redacted proxy credential
                                    "socks5://user:pass@127.0.0.1:1080"}) {
         CHECK_NOTHROW(cfg.patched({{"proxy", good_proxy}}));
     }
+}
+
+TEST_CASE("restart_required flags only the 7 startup fields and hot-reloads upgraded limits and Batch D knobs",
+          "[config][admin][hot-reload]") {
+    AdminDirectory dir;
+    auto cfg = Config::load(dir.path / "config.json");
+    cfg.save();
+
+    // Hot-reloadable: upgraded 4 limits + all new Batch D1/D2 knobs.
+    const auto hot = cfg.patched({
+        {"default_account_backend", "camoufox"},
+        {"api_origins", json::array{"https://client.example.com", "*"}},
+        {"expose_search_variants", false},
+        {"default_safety_threshold", "BLOCK_ONLY_HIGH"},
+        {"backend_failover_seconds", 0},
+        {"downloads", json::object{{"github_mirror", "https://mirror.example.com/gh"}}},
+        {"catalogs", json::object{{"pricing_url", ""}, {"quota_url", "http://127.0.0.1:8080/q.json"}}},
+        {"limits", json::object{
+            {"generation_seconds", 600},
+            {"stream_idle_seconds", 120},
+            {"object_bytes", 128 * 1024 * 1024},
+            {"relay_bytes", 2 * 1024 * 1024},
+            {"max_connections", 64},
+            {"http_read_seconds", 45},
+            {"admission_memory_bytes", 128 * 1024 * 1024},
+            {"tool_registry_size", 512},
+            {"max_continuation_retries", 0},
+        }},
+        {"cooldown", json::object{{"terms_seconds", 0}}},
+    });
+    CHECK_FALSE(restart_required(cfg, hot));
+
+    // Exactly 7 startup-only fields trigger restart_required.
+    CHECK(restart_required(cfg, cfg.patched({{"bind", "0.0.0.0"}})));
+    CHECK(restart_required(cfg, cfg.patched({{"port", 18452}})));
+    CHECK(restart_required(cfg, cfg.patched({{"data_dir", (dir.path / "other-data").string()}})));
+    CHECK(restart_required(cfg, cfg.patched({{"browser_executable", (dir.path / "fx").string()}})));
+    CHECK(restart_required(cfg, cfg.patched({{"proxy", "http://127.0.0.1:7890"}})));
+    CHECK(restart_required(cfg, cfg.patched({{"browser_proxy_relay", true}})));
+    CHECK(restart_required(cfg, cfg.patched({{"headless", false}})));
+}
+
+TEST_CASE("Batch D config knobs validate bounds, URLs, model_defaults, and env overrides",
+          "[config][admin][batch-d]") {
+    AdminDirectory dir;
+    auto cfg = Config::load(dir.path / "config.json");
+    cfg.save();
+
+    // api_origins accepts "*" and exact HTTP(S) origins, rejects paths/credentials/wildcards.
+    CHECK_NOTHROW(cfg.patched({{"api_origins", json::array{"*", "https://app.example.com", "http://127.0.0.1:3000"}}}));
+    for (const auto &bad : json::array{"https://app.example.com/", "https://*.example.com", "ftp://a.com", 42})
+        CHECK_THROWS_AS(cfg.patched({{"api_origins", json::array{bad}}}), Error);
+
+    // default_safety_threshold enum.
+    for (const auto *ok : {"OFF", "BLOCK_NONE", "BLOCK_ONLY_HIGH", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_LOW_AND_ABOVE", "UNSET"})
+        CHECK_NOTHROW(cfg.patched({{"default_safety_threshold", ok}}));
+    CHECK_THROWS_AS(cfg.patched({{"default_safety_threshold", "INVALID"}}), Error);
+
+    // backend_failover_seconds bounds 0..604800.
+    CHECK_NOTHROW(cfg.patched({{"backend_failover_seconds", 0}}));
+    CHECK_NOTHROW(cfg.patched({{"backend_failover_seconds", 604800}}));
+    CHECK_THROWS_AS(cfg.patched({{"backend_failover_seconds", 604801}}), Error);
+
+    // downloads.github_mirror & catalogs.* URL validation + recursive merge.
+    auto mirrored = cfg.patched({{"downloads", json::object{{"github_mirror", "http://127.0.0.1:8080/gh/{url}"}}}});
+    CHECK(mirrored.downloads.github_mirror == "http://127.0.0.1:8080/gh/{url}");
+    CHECK(rewrite_github_url("https://github.com/org/repo/releases/a.zip", "https://mirror.example.com") ==
+          "https://mirror.example.com/https://github.com/org/repo/releases/a.zip");
+    CHECK(rewrite_github_url("https://raw.githubusercontent.com/a/b/c.json", "http://127.0.0.1:8080/fetch/{url}") ==
+          "http://127.0.0.1:8080/fetch/https://raw.githubusercontent.com/a/b/c.json");
+    CHECK(rewrite_github_url("https://example.com/other.json", "https://mirror.example.com") ==
+          "https://example.com/other.json");
+    CHECK(is_local_http_url("http://127.0.0.1:8080/a"));
+    CHECK(is_local_http_url("http://localhost:9000/a"));
+    CHECK(is_local_http_url("http://192.168.1.10/a"));
+    CHECK_FALSE(is_local_http_url("http://example.com/a"));
+    CHECK_FALSE(is_local_http_url("https://127.0.0.1:8080/a"));
+    for (const auto *bad_mirror : {"http://example.com/mirror", "https://user:pass@mirror.example.com",
+                                   "https://mirror.example.com?x=1", "https://mirror.example.com#frag",
+                                   "ftp://mirror.example.com"})
+        CHECK_THROWS_AS(cfg.patched({{"downloads", json::object{{"github_mirror", bad_mirror}}}}), Error);
+
+    // catalogs recursive partial patch + offline empty URL.
+    auto offline_pricing = cfg.patched({{"catalogs", json::object{{"pricing_url", ""}}}});
+    CHECK(offline_pricing.catalogs.pricing_url.empty());
+    CHECK(offline_pricing.catalogs.quota_url == std::string(default_quota_catalog_url));
+    CHECK_THROWS_AS(cfg.patched({{"catalogs", json::object{{"pricing_url", "http://example.com/p.json"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"catalogs", json::object{{"quota_url", "https://u:p@example.com/q.json"}}}}), Error);
+
+    // limits & cooldown new bounds (including admission_memory_bytes >= request_bytes).
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"max_connections", 0}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"max_connections", 1025}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"http_read_seconds", 0}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"http_read_seconds", 3601}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"admission_memory_bytes", 1048575}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"request_bytes", 16 * 1024 * 1024},
+                                                         {"admission_memory_bytes", 8 * 1024 * 1024}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"tool_registry_size", 63}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"limits", json::object{{"tool_registry_size", 65537}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"cooldown", json::object{{"terms_seconds", 86401}}}}), Error);
+
+    // model_defaults validation: accepts "*", valid model ids, snake_case; rejects unknown top-level keys/types.
+    CHECK_NOTHROW(cfg.patched({{"model_defaults", json::object{
+        {"*", json::object{{"generation_config", json::object{{"temperature", 0.5}}}}},
+        {"gemini-2.5-flash", json::object{{"safetySettings", json::array{}}}},
+    }}}));
+    CHECK_THROWS_AS(cfg.patched({{"model_defaults", json::object{{"", json::object{}}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"model_defaults", json::object{{"*", 123}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"model_defaults", json::object{{"gemini-2.5-flash", json::object{{"unknownKey", 1}}}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"model_defaults", json::object{{"gemini-2.5-flash", json::object{{"generationConfig", "bad"}}}}}}), Error);
+
+    // Missing env vars newly wired in Config::load().
+    CompatibilityEnvironment env_api("AIS2API_API_KEY");
+    CompatibilityEnvironment env_ck("AIS2API_COOKIE_IMPORT_KEY");
+    CompatibilityEnvironment env_cma("AIS2API_COOKIE_IMPORT_MAX_ACCOUNTS");
+    CompatibilityEnvironment env_ct("AIS2API_COOKIE_IMPORT_TIMEOUT_SECONDS");
+    CompatibilityEnvironment env_ao("AIS2API_API_ORIGINS");
+    CompatibilityEnvironment env_esv("AIS2API_EXPOSE_SEARCH_VARIANTS");
+    CompatibilityEnvironment env_dst("AIS2API_DEFAULT_SAFETY_THRESHOLD");
+    CompatibilityEnvironment env_bf("AIS2API_BACKEND_FAILOVER_SECONDS");
+    CompatibilityEnvironment env_gm("AIS2API_GITHUB_MIRROR");
+    CompatibilityEnvironment env_pu("AIS2API_PRICING_URL");
+    CompatibilityEnvironment env_qu("AIS2API_QUOTA_URL");
+    CompatibilityEnvironment env_mc("AIS2API_MAX_CONNECTIONS");
+    CompatibilityEnvironment env_hr("AIS2API_HTTP_READ_SECONDS");
+    CompatibilityEnvironment env_am("AIS2API_ADMISSION_MEMORY_BYTES");
+    CompatibilityEnvironment env_tr("AIS2API_TOOL_REGISTRY_SIZE");
+    CompatibilityEnvironment env_ts("AIS2API_COOLDOWN_TERMS_SECONDS");
+    env_api.set("env-api-key");
+    env_ck.set("env-import-key");
+    env_cma.set("12");
+    env_ct.set("90");
+    env_ao.set(R"(["https://web.example.com"])");
+    env_esv.set("false");
+    env_dst.set("UNSET");
+    env_bf.set("1200");
+    env_gm.set("https://mirror.example.com");
+    env_pu.set("https://mirror.example.com/pricing.json");
+    env_qu.set("http://127.0.0.1:9000/quota.json");
+    env_mc.set("48");
+    env_hr.set("15");
+    env_am.set("134217728");
+    env_tr.set("256");
+    env_ts.set("900");
+    const auto loaded = Config::load(cfg.config_file);
+    CHECK(loaded.api_key == "env-api-key");
+    CHECK(loaded.cookie_import_key == "env-import-key");
+    CHECK(loaded.cookie_import_max_accounts == 12);
+    CHECK(loaded.cookie_import_timeout_seconds == 90);
+    CHECK(loaded.api_origins == json::array{"https://web.example.com"});
+    CHECK_FALSE(loaded.expose_search_variants);
+    CHECK(loaded.default_safety_threshold == "UNSET");
+    CHECK(loaded.backend_failover_seconds == 1200);
+    CHECK(loaded.downloads.github_mirror == "https://mirror.example.com");
+    CHECK(loaded.catalogs.pricing_url == "https://mirror.example.com/pricing.json");
+    CHECK(loaded.catalogs.quota_url == "http://127.0.0.1:9000/quota.json");
+    CHECK(loaded.limits.max_connections == 48);
+    CHECK(loaded.limits.http_read_seconds == 15);
+    CHECK(loaded.limits.admission_memory_bytes == 134217728);
+    CHECK(loaded.limits.tool_registry_size == 256);
+    CHECK(loaded.cooldown.terms_seconds == 900);
 }
 
 #ifdef _WIN32

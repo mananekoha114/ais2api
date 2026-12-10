@@ -189,8 +189,43 @@ json::object dispatch(Config &config, const json::object &command, bool online_o
         if (error.code != "not_running")
             throw;
         if (online_only) {
-            if (string_or(command, "command") == "models.list" && !config.configured_models.empty())
-                return {{"models", config.configured_models}, {"source", "configured"}};
+            if (string_or(command, "command") == "models.list") {
+                if (fs::is_directory(config.data_dir)) {
+                    try {
+                        InstanceLock lock(config.data_dir);
+                        Store store(config.data_dir);
+                        auto saved = store.model_catalog();
+                        if (!saved.models.empty()) {
+                            return {{"models", std::move(saved.models)},
+                                    {"source", "saved"},
+                                    {"account_id", saved.account_id.empty() ? json::value(nullptr)
+                                                                            : json::value(saved.account_id)},
+                                    {"saved_at", saved.saved_at ? json::value(saved.saved_at)
+                                                                : json::value(nullptr)}};
+                        }
+                    } catch (const Error &e) {
+                        if (e.code == "already_running")
+                            throw;
+                    }
+                }
+                if (!config.configured_models.empty()) {
+                    json::array out;
+                    for (const auto &item : config.configured_models) {
+                        if (item.is_string())
+                            out.push_back(json::object{{"name", "models/" + std::string(item.as_string())},
+                                                       {"source", "configured"}});
+                        else if (item.is_object()) {
+                            auto o = item.as_object();
+                            o["source"] = "configured";
+                            out.push_back(std::move(o));
+                        }
+                    }
+                    return {{"models", std::move(out)},
+                            {"source", "configured"},
+                            {"account_id", nullptr},
+                            {"saved_at", nullptr}};
+                }
+            }
             throw Error(503, "not_running",
                         "Start the service with start or serve before this command");
         }

@@ -298,3 +298,60 @@ TEST_CASE("The offline account list shows the same quota view as the service", "
     CHECK(row->at("exhausted") == true);
     CHECK(account.at("daily_usage").as_array().size() > 1);
 }
+
+TEST_CASE("QuotaService offline mode skips network fetches and mirror rewrites GitHub URLs",
+          "[quota][offline][mirror]") {
+    Directory d;
+    Store store(d.path);
+    Config cfg;
+    cfg.data_dir = d.path;
+    cfg.catalogs.quota_url = "";
+    std::atomic<int> fetches{0};
+    QuotaService offline_service(
+        store, [&] { return cfg; }, true,
+        [&](std::string_view, const std::string &, std::stop_token) -> std::string {
+            fetches.fetch_add(1);
+            return "{}";
+        });
+    offline_service.refresh();
+    for (auto deadline = Clock::now() + 2s;
+         bool_or(offline_service.status(), "refreshing") && Clock::now() < deadline;)
+        std::this_thread::sleep_for(10ms);
+    const auto status = offline_service.status();
+    CHECK(fetches.load() == 0);
+    CHECK(bool_or(status, "offline"));
+    CHECK(string_or(status, "error").empty());
+    const auto &src = status.at("source").as_object();
+    CHECK(bool_or(src, "offline"));
+    CHECK(string_or(src, "url").empty());
+    CHECK(bool_or(src, "embedded"));
+    offline_service.stop();
+
+    // Mirror rewriting for GitHub catalog URL.
+    std::mutex url_mutex;
+    std::string seen_url;
+    cfg.catalogs.quota_url = std::string(default_quota_catalog_url);
+    cfg.downloads.github_mirror = "https://mirror.example.com/gh";
+    QuotaService mirrored_service(
+        store, [&] { return cfg; }, false,
+        [&](std::string_view url, const std::string &, std::stop_token) -> std::string {
+            {
+                std::lock_guard lock(url_mutex);
+                seen_url = std::string(url);
+            }
+            return json::serialize(catalog_data());
+        });
+    mirrored_service.refresh();
+    for (auto deadline = Clock::now() + 3s;
+         bool_or(mirrored_service.status(), "refreshing") && Clock::now() < deadline;)
+        std::this_thread::sleep_for(10ms);
+    {
+        std::lock_guard lock(url_mutex);
+        CHECK(seen_url == "https://mirror.example.com/gh/" + std::string(default_quota_catalog_url));
+    }
+    const auto mirrored_status = mirrored_service.status();
+    CHECK_FALSE(bool_or(mirrored_status, "offline"));
+    CHECK(string_or(mirrored_status.at("source").as_object(), "url") ==
+          "https://mirror.example.com/gh/" + std::string(default_quota_catalog_url));
+    mirrored_service.stop();
+}

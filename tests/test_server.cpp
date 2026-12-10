@@ -881,3 +881,69 @@ TEST_CASE("Batch B: /ready cache invalidates immediately, prepare_media fast-pat
     if (thread.joinable()) thread.join();
     REQUIRE_FALSE(failure);
 }
+
+TEST_CASE("Inference CORS preflight, origin matching, and expose_search_variants hot-reload cleanly",
+          "[http][cors][models]") {
+    LiveServer server(true, json::array{"gemini-2.5-flash"});
+    server.config.admin_key = "admin-cors-" + random_hex(16);
+    server.config.api_origins = json::array{"https://app.example.com"};
+    atomic_write(server.config.config_file, json::serialize(server.config.to_json()), true);
+    local_call(server.config, {{"command", "config.reload"}});
+
+    // 1. OPTIONS preflight succeeds with 204 before auth and returns required CORS headers.
+    auto preflight = server.call(http::verb::options, "/v1/chat/completions", {}, {},
+                                 {{"Origin", "https://app.example.com"}});
+    CHECK(preflight.result_int() == 204);
+    CHECK(preflight[http::field::access_control_allow_origin] == "https://app.example.com");
+    CHECK(preflight[http::field::vary] == "Origin");
+    CHECK(preflight[http::field::access_control_allow_methods] == "GET, POST, OPTIONS");
+    CHECK(preflight[http::field::access_control_allow_headers].find("anthropic-version") !=
+          std::string_view::npos);
+    CHECK(preflight[http::field::access_control_allow_headers].find("x-goog-api-key") !=
+          std::string_view::npos);
+    CHECK(preflight[http::field::access_control_max_age] == "600");
+
+    // 2. Disallowed origin gets no Access-Control-Allow-Origin header on inference routes.
+    auto blocked_opt = server.call(http::verb::options, "/v1/models", {}, {},
+                                   {{"Origin", "https://evil.example.com"}});
+    CHECK(blocked_opt.result_int() == 204);
+    CHECK(blocked_opt.find(http::field::access_control_allow_origin) == blocked_opt.end());
+
+    // 3. Allowed origin appears on inference 401 errors AND 200 JSON responses.
+    auto unauth = server.call(http::verb::get, "/v1/models", {}, {},
+                              {{"Origin", "https://app.example.com"}});
+    CHECK(unauth.result_int() == 401);
+    CHECK(unauth[http::field::access_control_allow_origin] == "https://app.example.com");
+    CHECK(unauth[http::field::vary] == "Origin");
+
+    auto models_on = server.call(http::verb::get, "/v1/models", {}, server.key,
+                                 {{"Origin", "https://app.example.com"}});
+    REQUIRE(models_on.result_int() == 200);
+    CHECK(models_on[http::field::access_control_allow_origin] == "https://app.example.com");
+    auto has_search_variant = [](const std::string &body) {
+        const auto data = json::parse(body).as_object().at("data").as_array();
+        for (const auto &item : data)
+            if (item.as_object().at("id") == "gemini-2.5-flash-search")
+                return true;
+        return false;
+    };
+    CHECK(has_search_variant(models_on.body()));
+
+    // 4. api_origins "*" NEVER grants access to /api/admin/v1/* routes.
+    server.config.api_origins = json::array{"*"};
+    server.config.expose_search_variants = false;
+    atomic_write(server.config.config_file, json::serialize(server.config.to_json()), true);
+    local_call(server.config, {{"command", "config.reload"}});
+
+    auto wildcard_resp = server.call(http::verb::get, "/v1/models", {}, server.key,
+                                     {{"Origin", "https://any.example.com"}});
+    REQUIRE(wildcard_resp.result_int() == 200);
+    CHECK(wildcard_resp[http::field::access_control_allow_origin] == "*");
+    // expose_search_variants == false hides synthetic -search variants from /v1/models.
+    CHECK_FALSE(has_search_variant(wildcard_resp.body()));
+
+    auto admin_cross = server.call(http::verb::get, "/api/admin/v1/status", {}, server.config.admin_key,
+                                   {{"Origin", "https://any.example.com"}});
+    CHECK(admin_cross.result_int() == 403);
+    REQUIRE_FALSE(server.failure);
+}

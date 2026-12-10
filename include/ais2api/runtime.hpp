@@ -16,6 +16,9 @@ class Model;
 fs::path executable_path();
 int run_process(const std::vector<std::string> &args);
 void spawn_service(const Config &config);
+// Environment variable overrides needed to pass `effective`'s differences from
+// the on-disk config file into a detached child service.
+std::map<std::string, std::string> child_overrides(const Config &effective);
 class InstanceLock {
   public:
     explicit InstanceLock(const fs::path &directory);

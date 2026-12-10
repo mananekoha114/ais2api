@@ -2,7 +2,7 @@
 
 状态截至 2026-12-10。阶段按原计划的进入条件验收，不能只根据代码是否存在判断完成。各项的证据见 [验证记录](validation.md)。
 
-浏览器后端已从 CloakBrowser 迁移为 Camoufox 与 SpiderMonkey 两种 Firefox 后端（见 [Firefox 后端迁移计划](firefox-backends.md)），并已发布 [v0.2.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.2.0) 独立网关与 [v0.3.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.3.0) 跨平台 Avalonia 客户端（Windows / Linux / Android APK / macOS）。近期 `main` 已合入 Android 15+ 安全区修复（PR #43）、流式内容拦截终态修复（PR #44）、三层冷却优化与自定义冷却（PR #45）、日志系统 P1–P3（PR #46）、稳定性/安全修复批次 A（PR #47）与热路径/续航性能批次 B（PR #48）。真实账号目前只在 Windows 上验证过。
+浏览器后端已从 CloakBrowser 迁移为 Camoufox 与 SpiderMonkey 两种 Firefox 后端（见 [Firefox 后端迁移计划](firefox-backends.md)），并已发布 [v0.2.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.2.0) 独立网关与 [v0.3.0](https://github.com/mananekoha114/ais2api/releases/tag/v0.3.0) 跨平台 Avalonia 客户端（Windows / Linux / Android APK / macOS）。近期 `main` 已合入 Android 15+ 安全区修复（PR #43）、流式内容拦截终态修复（PR #44）、三层冷却优化与自定义冷却（PR #45）、日志系统 P1–P3（PR #46）、稳定性/安全修复批次 A（PR #47）、热路径/续航性能批次 B（PR #48）与工程化/Docker/Schema/文档同步批次 C（PR #49）；批次 D1（网关配置热更新与推理 CORS/镜像/离线目录扩展、WebUI 与客户端 ACP DTO/校验同步、Cookie userscript v1.2.0）正在推进落地。真实账号目前只在 Windows 上验证过。
 
 ## 阶段状态
 

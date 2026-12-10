@@ -102,7 +102,9 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     // 2. Enforce strict bidirectional key-set equality across Config::to_json() and all 3 schemas
     const json::object runtime_config = Config{}.to_json();
     const std::set<std::string> runtime_top_keys = object_keys(runtime_config);
-    CHECK(runtime_top_keys.size() == 28);
+    CHECK(runtime_top_keys.size() == 34);
+    CHECK_FALSE(runtime_top_keys.contains("browser_backend"));
+    CHECK(runtime_top_keys.contains("default_account_backend"));
     CHECK(object_keys(config_schema_props) == runtime_top_keys);
     CHECK(object_keys(openapi_config_props) == runtime_top_keys);
     CHECK(object_keys(acp_config_props) == runtime_top_keys);
@@ -112,10 +114,13 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     const auto &openapi_limits = openapi_config_props.at("limits").at("properties").as_object();
     const auto &acp_limits = acp_config_props.at("limits").at("properties").as_object();
     const std::set<std::string> runtime_limit_keys = object_keys(runtime_limits);
-    CHECK(runtime_limit_keys.size() == 10);
+    CHECK(runtime_limit_keys.size() == 14);
     CHECK(object_keys(config_limits) == runtime_limit_keys);
     CHECK(object_keys(openapi_limits) == runtime_limit_keys);
     CHECK(object_keys(acp_limits) == runtime_limit_keys);
+    CHECK(config_limits.at("max_continuation_retries").as_object().at("minimum").as_int64() == 0);
+    CHECK(openapi_limits.at("max_continuation_retries").as_object().at("minimum").as_int64() == 0);
+    CHECK(acp_limits.at("max_continuation_retries").as_object().at("minimum").as_int64() == 0);
 
     // 2a. Verify limits.request_bytes upper bound matches Config::validate() (64 MiB)
     constexpr std::int64_t kMaxRequestBytes = 67108864;
@@ -140,13 +145,13 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     }
     CHECK(rejected_over_limit);
 
-    // 2b. Verify cooldown sub-properties stay in sync across Config::to_json() and all 3 schemas
+    // 2b. Verify cooldown, downloads, and catalogs sub-properties stay in sync across Config::to_json() and all 3 schemas
     const auto &runtime_cooldown = runtime_config.at("cooldown").as_object();
     const auto &config_cooldown = config_schema_props.at("cooldown").at("properties").as_object();
     const auto &openapi_cooldown = openapi_config_props.at("cooldown").at("properties").as_object();
     const auto &acp_cooldown = acp_config_props.at("cooldown").at("properties").as_object();
     const std::set<std::string> runtime_cooldown_keys = object_keys(runtime_cooldown);
-    CHECK(runtime_cooldown_keys.size() == 10);
+    CHECK(runtime_cooldown_keys.size() == 11);
     CHECK(object_keys(config_cooldown) == runtime_cooldown_keys);
     CHECK(object_keys(openapi_cooldown) == runtime_cooldown_keys);
     CHECK(object_keys(acp_cooldown) == runtime_cooldown_keys);
@@ -158,6 +163,44 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
         CHECK(openapi_cooldown.at(key).at("type") == entry.value().at("type"));
         CHECK(acp_cooldown.at(key).at("type") == entry.value().at("type"));
         CHECK(openapi_cooldown.at(key).at("default") == entry.value().at("default"));
+    }
+
+    const auto &runtime_downloads = runtime_config.at("downloads").as_object();
+    const auto &config_downloads = config_schema_props.at("downloads").at("properties").as_object();
+    const auto &openapi_downloads = openapi_config_props.at("downloads").at("properties").as_object();
+    const auto &acp_downloads = acp_config_props.at("downloads").at("properties").as_object();
+    const std::set<std::string> runtime_downloads_keys = object_keys(runtime_downloads);
+    CHECK(runtime_downloads_keys.size() == 1);
+    CHECK(object_keys(config_downloads) == runtime_downloads_keys);
+    CHECK(object_keys(openapi_downloads) == runtime_downloads_keys);
+    CHECK(object_keys(acp_downloads) == runtime_downloads_keys);
+    for (const auto &entry : config_downloads) {
+        const std::string key(entry.key());
+        CAPTURE(key);
+        REQUIRE(openapi_downloads.contains(key));
+        REQUIRE(acp_downloads.contains(key));
+        CHECK(openapi_downloads.at(key).at("type") == entry.value().at("type"));
+        CHECK(acp_downloads.at(key).at("type") == entry.value().at("type"));
+        CHECK(openapi_downloads.at(key).at("default") == entry.value().at("default"));
+    }
+
+    const auto &runtime_catalogs = runtime_config.at("catalogs").as_object();
+    const auto &config_catalogs = config_schema_props.at("catalogs").at("properties").as_object();
+    const auto &openapi_catalogs = openapi_config_props.at("catalogs").at("properties").as_object();
+    const auto &acp_catalogs = acp_config_props.at("catalogs").at("properties").as_object();
+    const std::set<std::string> runtime_catalogs_keys = object_keys(runtime_catalogs);
+    CHECK(runtime_catalogs_keys.size() == 2);
+    CHECK(object_keys(config_catalogs) == runtime_catalogs_keys);
+    CHECK(object_keys(openapi_catalogs) == runtime_catalogs_keys);
+    CHECK(object_keys(acp_catalogs) == runtime_catalogs_keys);
+    for (const auto &entry : config_catalogs) {
+        const std::string key(entry.key());
+        CAPTURE(key);
+        REQUIRE(openapi_catalogs.contains(key));
+        REQUIRE(acp_catalogs.contains(key));
+        CHECK(openapi_catalogs.at(key).at("type") == entry.value().at("type"));
+        CHECK(acp_catalogs.at(key).at("type") == entry.value().at("type"));
+        CHECK(openapi_catalogs.at(key).at("default") == entry.value().at("default"));
     }
 
     // 2c. Verify /logs, /logs/stream, and ACP LogsReadParams / LogPage / RawLogPage stay in sync

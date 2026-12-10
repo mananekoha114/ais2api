@@ -1299,7 +1299,7 @@ class ClientDesktopSmoke:
                 "bind": "127.0.0.1",
                 "port": port,
                 "data_dir": str(gw.data_dir),
-                "browser_backend": "camoufox",
+                "default_account_backend": "camoufox",
                 "browser_executable": str(gw.directory / "browser-must-not-run"),
                 "proxy": "http://127.0.0.1:9",
             }

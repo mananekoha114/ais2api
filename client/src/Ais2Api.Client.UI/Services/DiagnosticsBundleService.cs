@@ -550,7 +550,7 @@ public sealed class DiagnosticsBundleService
         }
 
         if (report.TryGetProperty("runtime", out JsonElement runtime) && runtime.ValueKind == JsonValueKind.Object &&
-            Str(runtime, "browser_backend") is { } backend)
+            (Str(runtime, "default_account_backend") ?? Str(runtime, "browser_backend")) is { } backend)
         {
             parts.Add(Tr.SummaryBackend(backend));
         }

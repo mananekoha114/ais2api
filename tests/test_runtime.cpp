@@ -167,3 +167,128 @@ TEST_CASE("deep portable data paths retain owned Unix control sockets", "[contro
   CHECK_THROWS_AS(local_call(config, {}), Error);
 }
 #endif
+
+TEST_CASE("child_overrides round-trips every non-version key of Config::to_json without drift",
+          "[runtime][config]") {
+  RuntimeDirectory directory;
+  auto base = Config::load(directory.path / "config.json");
+  base.data_dir = directory.path / "base-data";
+  base.save();
+  base = Config::load(base.config_file);
+  CHECK(child_overrides(base).empty());
+
+  auto modified = base;
+  modified.bind = "0.0.0.0";
+  modified.port = 18499;
+  modified.api_key = "child-api-key";
+  modified.admin_key = "child-admin-key-123";
+  modified.admin_http_enabled = false;
+  modified.admin_origins = json::array{"https://admin.example.com"};
+  modified.api_origins = json::array{"https://api.example.com", "*"};
+  modified.cookie_import_key = "child-import-key";
+  modified.cookie_import_max_accounts = 12;
+  modified.cookie_import_timeout_seconds = 95;
+  modified.data_dir = directory.path / "override-data";
+  modified.browser_executable = directory.path / "fake-camoufox";
+  modified.default_account_backend = "spidermonkey";
+  modified.proxy = "http://127.0.0.1:7890";
+  modified.browser_proxy_relay = true;
+  modified.headless = false;
+  modified.ignore_unsupported_parameters = true;
+  modified.search_model_drop_functions = false;
+  modified.expose_search_variants = false;
+  modified.default_safety_threshold = "BLOCK_ONLY_HIGH";
+  modified.backend_failover_seconds = 3600;
+  modified.continuation_retry_enabled = false;
+  modified.browser_idle_seconds = 120;
+  modified.nonstream_keepalive_seconds = 15;
+  modified.request_retention_days = 30;
+  modified.limits.request_bytes = 16 * 1024 * 1024;
+  modified.limits.object_bytes = 32 * 1024 * 1024;
+  modified.limits.relay_bytes = 512 * 1024;
+  modified.limits.queue_size = 16;
+  modified.limits.queue_seconds = 45;
+  modified.limits.response_header_seconds = 60;
+  modified.limits.generation_seconds = 300;
+  modified.limits.stream_idle_seconds = 180;
+  modified.limits.max_attempts = 5;
+  modified.limits.max_continuation_retries = 0;
+  modified.limits.max_connections = 64;
+  modified.limits.http_read_seconds = 45;
+  modified.limits.admission_memory_bytes = 128 * 1024 * 1024;
+  modified.limits.tool_registry_size = 512;
+  modified.cooldown.enabled = false;
+  modified.cooldown.rate_limit_minute_seconds = 15;
+  modified.cooldown.rate_limit_model_seconds = 10;
+  modified.cooldown.rate_limit_day_seconds = 120;
+  modified.cooldown.daily_reset_cooldown_enabled = false;
+  modified.cooldown.permission_seconds = 400;
+  modified.cooldown.auth_seconds = 500;
+  modified.cooldown.terms_seconds = 900;
+  modified.cooldown.respect_retry_after = false;
+  modified.cooldown.probe_interval_seconds = 40;
+  modified.cooldown.congestion_window_seconds = 45;
+  modified.downloads.github_mirror = "https://mirror.example.com/gh";
+  modified.catalogs.pricing_url = "";
+  modified.catalogs.quota_url = "http://127.0.0.1:9001/quota.json";
+  modified.model_aliases = json::object{{"fast", "gemini-2.5-flash"}};
+  modified.configured_models = json::array{"gemini-2.5-flash"};
+  modified.model_defaults =
+      json::object{{"*", json::object{{"generationConfig", json::object{{"temperature", 0.2}}}}}};
+  modified.tier_quotas = json::object{
+      {"gemini-2.5-flash",
+       json::object{{"free", json::object{{"requests", 10}, {"tokens", 10000}}}}}};
+  modified.validate();
+
+  // Prove the fixture mutated every single non-version top-level and nested key.
+  const auto base_json = base.to_json();
+  const auto modified_json = modified.to_json();
+  for (const auto &entry : modified_json) {
+    if (entry.key() == "version")
+      continue;
+    CAPTURE(entry.key());
+    REQUIRE(entry.value() != base_json.at(entry.key()));
+    if (entry.key() == "limits" || entry.key() == "cooldown" ||
+        entry.key() == "downloads" || entry.key() == "catalogs") {
+      const auto &sub_base = base_json.at(entry.key()).as_object();
+      for (const auto &sub : entry.value().as_object()) {
+        CAPTURE(sub.key());
+        REQUIRE(sub.value() != sub_base.at(sub.key()));
+      }
+    }
+  }
+
+  const auto env_overrides = child_overrides(modified);
+  REQUIRE_FALSE(env_overrides.empty());
+
+  struct EnvGuard {
+    std::map<std::string, std::optional<std::string>> previous;
+    void apply(const std::map<std::string, std::string> &values) {
+      for (const auto &[k, v] : values) {
+        if (!previous.contains(k)) {
+          const char *existing = std::getenv(k.c_str());
+          previous[k] = existing ? std::optional<std::string>(existing) : std::nullopt;
+        }
+#ifdef _WIN32
+        _putenv_s(k.c_str(), v.c_str());
+#else
+        setenv(k.c_str(), v.c_str(), 1);
+#endif
+      }
+    }
+    ~EnvGuard() {
+      for (const auto &[k, prev] : previous) {
+#ifdef _WIN32
+        _putenv_s(k.c_str(), prev ? prev->c_str() : "");
+#else
+        if (prev) setenv(k.c_str(), prev->c_str(), 1);
+        else unsetenv(k.c_str());
+#endif
+      }
+    }
+  } guard;
+  guard.apply(env_overrides);
+
+  const auto reloaded = Config::load(base.config_file);
+  CHECK(reloaded.to_json() == modified.to_json());
+}

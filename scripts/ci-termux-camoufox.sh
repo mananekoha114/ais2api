@@ -32,7 +32,7 @@ CC=clang CXX=clang++ CXXFLAGS=-fexperimental-library sh scripts/build.sh termux 
 
 data="$HOME/camoufox-data"
 config="$HOME/camoufox-config.json"
-run() { AIS2API_DATA_DIR="$data" AIS2API_BROWSER_BACKEND=camoufox build/termux/ais2api "$@" --config "$config"; }
+run() { AIS2API_DATA_DIR="$data" build/termux/ais2api "$@" --config "$config"; }
 keep_logs() {
   mkdir -p /out/logs
   cp -R "$data/logs/." /out/logs/ 2>/dev/null || true

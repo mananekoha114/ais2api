@@ -898,10 +898,12 @@ json::object setup_fpgen_model(const Config &config) {
     secure_directory(config.data_dir);
     secure_directory(root);
     const auto directory = fpgen_model_directory(config.data_dir, model);
+    const std::string resolved_backend(effective_backend({}, config.default_account_backend));
     const auto stage = [&](std::string name) {
         console::emit_record({{"event", "setup_stage"},
                               {"stage", std::move(name)},
-                              {"browser_backend", config.browser_backend},
+                              {"browser_backend", resolved_backend},
+                              {"default_account_backend", config.default_account_backend},
                               {"fpgen_model", model.tag}});
     };
     json::object model_record{{"tag", model.tag}, {"source", "embedded"}};
@@ -913,7 +915,8 @@ json::object setup_fpgen_model(const Config &config) {
         if (state != "installed") {
             stage("model-download");
             const auto archive = root / "downloads" / "fpgen-model.zip";
-            download_verified(model.url, archive, model.sha256, config.proxy, model.size);
+            download_verified(rewrite_github_url(model.url, config.downloads.github_mirror),
+                              archive, model.sha256, config.proxy, model.size);
             stage("model-install");
             install_fpgen_model(archive, directory, model);
         }
@@ -954,12 +957,15 @@ json::object setup_spidermonkey(const Config &config) {
     if (!spidermonkey_available())
         throw Error(400, "backend_unavailable", "This build does not include the SpiderMonkey backend");
     auto model_record = setup_fpgen_model(config);
+    const std::string resolved_backend(effective_backend({}, config.default_account_backend));
     console::emit_record({{"event", "setup_stage"},
                           {"stage", "complete"},
-                          {"browser_backend", config.browser_backend},
+                          {"browser_backend", resolved_backend},
+                          {"default_account_backend", config.default_account_backend},
                           {"browser", "spidermonkey"}});
     return {{"status", "prepared"},
-            {"browser_backend", config.browser_backend},
+            {"browser_backend", resolved_backend},
+            {"default_account_backend", config.default_account_backend},
             {"fpgen_model", std::move(model_record)},
             {"spidermonkey", json::object{{"available", true}, {"state", "ready"}}},
             {"note", "Run accounts probe and an actual generation to verify Google access"}};
@@ -972,8 +978,12 @@ json::object setup_camoufox(const Config &config, bool approved) {
     auto model_record = setup_fpgen_model(config);
     const auto camoufox = camoufox_pin();
     const auto root = config.data_dir / "runtime";
+    const std::string resolved_backend(effective_backend({}, config.default_account_backend));
     const auto stage = [&](std::string name) {
-        json::object record{{"event", "setup_stage"}, {"stage", std::move(name)}, {"browser_backend", config.browser_backend}};
+        json::object record{{"event", "setup_stage"},
+                            {"stage", std::move(name)},
+                            {"browser_backend", resolved_backend},
+                            {"default_account_backend", config.default_account_backend}};
         if (camoufox) {
             record["browser"] = "camoufox";
             record["browser_version"] = camoufox->version;
@@ -982,7 +992,8 @@ json::object setup_camoufox(const Config &config, bool approved) {
         console::emit_record(record);
     };
     json::object result{{"status", "prepared"},
-                        {"browser_backend", config.browser_backend},
+                        {"browser_backend", resolved_backend},
+                        {"default_account_backend", config.default_account_backend},
                         {"fpgen_model", std::move(model_record)},
                         {"note", "Run accounts probe and an actual generation to verify Google access"}};
     if (auto system = prepare_camoufox_system(root, approved); !system.empty())
@@ -1019,7 +1030,8 @@ json::object setup_camoufox(const Config &config, bool approved) {
                         "Installing Camoufox needs about " + std::to_string(((downloaded ? 0 : 2 * camoufox->size) >> 20) + 512) +
                             " MiB of free space in the data directory");
         stage("download");
-        download_verified(camoufox->url, archive, camoufox->sha256, config.proxy, camoufox->size);
+        download_verified(rewrite_github_url(camoufox->url, config.downloads.github_mirror),
+                          archive, camoufox->sha256, config.proxy, camoufox->size);
         stage("extract");
         install_camoufox(archive, install, *camoufox);
         fs::remove(archive, error);
@@ -1079,7 +1091,7 @@ json::object setup_runtime(Config &config, bool approved, std::string_view backe
     if (!backend.empty() && backend != "camoufox" && backend != "spidermonkey")
         throw Error(400, "invalid_backend", "backend must be camoufox or spidermonkey");
     const auto accounts = stored_backends(config.data_dir);
-    const auto backends = backend.empty() ? backends_needed(config.browser_backend, accounts)
+    const auto backends = backend.empty() ? backends_needed(config.default_account_backend, accounts)
                                           : std::vector<std::string>{std::string(backend)};
     // The first backend's result is the answer; the others nest under their names.
     json::object result;
@@ -1092,7 +1104,7 @@ json::object setup_runtime(Config &config, bool approved, std::string_view backe
         prepared.emplace_back(name);
     }
     result["backends"] = std::move(prepared);
-    result["deprecations"] = backend_deprecations(config.browser_backend, accounts);
+    result["deprecations"] = backend_deprecations(config.default_account_backend, accounts);
     return result;
 }
 namespace {
@@ -1112,7 +1124,8 @@ json::object rollback_camoufox(const Config &config, const fs::path &program_dir
     auto verification = verify_camoufox(config, executable);
     hold_previous_camoufox(config.data_dir);
     json::object result{{"status", "rolled_back"},
-                        {"browser_backend", config.browser_backend},
+                        {"browser_backend", std::string(effective_backend({}, config.default_account_backend))},
+                        {"default_account_backend", config.default_account_backend},
                         {"browser_version", string_or(owner, "browser_version")},
                         {"browser_executable", path_utf8(executable)},
                         {"browser_verification", std::move(verification)},
@@ -1125,7 +1138,7 @@ json::object rollback_camoufox(const Config &config, const fs::path &program_dir
 json::object rollback_runtime(Config &config, const fs::path &program_directory, std::string_view backend) {
     if (!backend.empty() && backend != "camoufox" && backend != "spidermonkey")
         throw Error(400, "invalid_backend", "backend must be camoufox or spidermonkey");
-    const auto target = backend.empty() ? effective_backend({}, config.browser_backend) : backend;
+    const auto target = backend.empty() ? effective_backend({}, config.default_account_backend) : backend;
     if (target == "spidermonkey")
         throw Error(409, "rollback_missing",
                     "SpiderMonkey is built into ais2api and has no separate runtime to roll back");
@@ -1138,13 +1151,14 @@ json::object doctor(const Config &config, const fs::path &program_directory,
 json::object doctor(const Config &config, const fs::path &program_directory,
                     std::optional<std::vector<std::string>> stored, std::string_view platform) {
     const auto accounts = stored ? *stored : stored_backends(config.data_dir);
-    const auto backends = backends_needed(config.browser_backend, accounts, platform);
+    const auto backends = backends_needed(config.default_account_backend, accounts, platform);
     const auto needs = [&](std::string_view backend) {
         return std::find(backends.begin(), backends.end(), backend) != backends.end();
     };
     json::array needed;
     for (const auto &backend : backends) needed.emplace_back(backend);
     const auto m = manifest();
+    const std::string resolved_backend(effective_backend({}, config.default_account_backend, platform));
     json::object result{{"config_version", config.version},
             {"build_mode", build_mode()},
             {"program_directory", path_utf8(program_directory)},
@@ -1153,9 +1167,10 @@ json::object doctor(const Config &config, const fs::path &program_directory,
             {"service_log", path_utf8(config.data_dir / "service.log")},
             {"data_directory", path_utf8(config.data_dir)},
             {"manifest_available", !m.empty()},
-            {"browser_backend", config.browser_backend},
+            {"browser_backend", resolved_backend},
+            {"default_account_backend", config.default_account_backend},
             {"backends_needed", std::move(needed)},
-            {"deprecations", backend_deprecations(config.browser_backend, accounts)},
+            {"deprecations", backend_deprecations(config.default_account_backend, accounts)},
             {"google_access", "not_checked"}};
     // Ready only when every backend the accounts need is.
     bool configured = true, exists = true;

@@ -14,7 +14,7 @@ GitHub CI 的 Windows、Ubuntu、Debian 与 Termux 运行包均启用 WebUI。
 
 - 默认密码只接受来自本机或局域网（回环、私有地址、链路本地、IPv6 ULA）的连接。如果服务只能从公网访问，请先在 `config.json` 中设置足够强的 `admin_key`，再重启服务或执行 `ais2api config reload`。
 - 管理密码与生成接口的 `api_key` 相互独立。
-- 之后可以在“设置 → 管理密码”中再次修改。新密码需为 8–4096 个可见 ASCII 字符且不能是 `admin`，立即生效，即使存在待重启的配置也是如此。
+- 之后可以在“服务配置”中修改 `admin_key`（“设置”页也会引导前往“服务配置”），或通过 `/change-password` 修改默认密码。新密码需为 8–4096 个可见 ASCII 字符且不能是 `admin`，立即生效（修改默认密码时即使存在待重启配置也会立即生效）。
 - 管理密钥默认只保存在当前标签页的 sessionStorage；勾选“在此设备上记住”才会写入 localStorage。
 - 如需撤销访问，清空 `admin_key` 并重新加载配置或重启服务（这会关闭 HTTP 管理）。
 
@@ -23,14 +23,14 @@ GitHub CI 的 Windows、Ubuntu、Debian 与 Termux 运行包均启用 WebUI。
 | 路径 | 页面 | 主要功能 |
 |---|---|---|
 | `/` | 概览 | 运行状态、账号调度与健康、用量概况、快捷操作 |
-| `/accounts` | 账号 | 导入、改名、启停、设为首选、探测、清除冷却、查看与编辑指纹和浏览器后端（`auto` 临时切换时显示倒计时提示）；订阅等级徽章、今日额度明细，以及每日额度的重置时间和额度表来源（可手动检查更新） |
+| `/accounts` | 账号 | 导入（批量探测提示按当前 `cookie_import_max_accounts` 动态显示 `0–(N-1)` 索引范围）、改名、启停、设为首选、探测、清除冷却、查看与编辑指纹和浏览器后端（`auto` 临时切换时显示倒计时提示）；订阅等级徽章、今日额度明细，以及每日额度的重置时间和额度表来源（可手动检查更新） |
 | `/models` | 模型 | 已保存的发现结果、保存时间与手动刷新 |
 | `/keys` | API 密钥 | 设置/轮换/清空配置密钥，创建与撤销托管密钥，查看接入地址 |
 | `/stats` | 用量统计 | 统计概览、时间趋势图、逐次请求记录与 USD 估算费用 |
 | `/logs` | 日志 | 全部日志来源的历史与实时流，支持级别与分类筛选、请求/账号链路聚焦，以及脱敏或原始导出 |
-| `/config` | 服务配置 | 网络、浏览器与存储、API 兼容性、限额等 |
+| `/config` | 服务配置 | 写入服务端 `config.json` 的全部网关配置：网络与推理 CORS（`api_origins`）、默认账号后端（`default_account_backend`）与自动切换时长（`backend_failover_seconds`）、搜索变体与默认安全阈值（`expose_search_variants`、`default_safety_threshold`）、下载镜像与离线目录（`downloads.github_mirror`、`catalogs.pricing_url`/`quota_url`）、请求明细保留天数（`request_retention_days`）、全套 `limits.*` / `cooldown.*`（含 `terms_seconds`）与 `model_defaults["*"]` 通配默认等 |
 | `/diagnostics` | 诊断 | 构建模式（正式版或开发版）、浏览器适配阶段、当前指纹、模型发现、Cookie 写回状态、按后端统计（403、跳转登录页、各类冷却、需要同意条款、会话重建与浏览器重启），导出只含安全字段的诊断报告 |
-| `/settings` | 设置 | 外观与连接偏好（仅保存在当前浏览器）、修改管理密码 |
+| `/settings` | 设置 | **当前浏览器本地会话偏好**（外观主题、后端连接地址、记住会话密钥），并引导前往“服务配置”（`/config`）管理服务端 `admin_key` 与全局配置 |
 
 控制台通过同源的 `/api/admin/v1` 调用管理 API，无需配置跨域来源。
 
@@ -38,7 +38,9 @@ GitHub CI 的 Windows、Ubuntu、Debian 与 Termux 运行包均启用 WebUI。
 
 清单按账号保存，读取所有现存账号中最近保存的发现清单（已删除账号的记录会被忽略）；仅当没有任何现存账号拥有已保存清单时，才回退到显式配置的 `configured_models` 备用模型或空列表。
 
-修改需要重启的配置（如端口）后，页面会显示“已保存，重启后生效”。此时轮换或清空配置密钥也只会写入待重启配置，页面会明确说明旧密钥在重启前仍然有效。
+修改需要重启的配置（仅 7 项：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`）后，页面会显示“已保存，重启后生效”；其余字段（含 `limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及全部新增配置）均支持热更新。保存前前端会同步校验 `relay_bytes <= object_bytes`、`admission_memory_bytes >= request_bytes`、`api_origins`、下载镜像与目录 URL 合法性（`catalogs.*` 留空即表示离线模式），且关闭 `continuation_retry_enabled` 时会自动禁用 `limits.max_continuation_retries`（支持 `0–16`）。存在待重启配置时，轮换或清空配置密钥也只会写入待重启配置，页面会明确说明旧密钥在重启前仍然有效。
+
+“设置”（`/settings`）与“服务配置”（`/config`）职责清晰分离：“设置”仅保存当前浏览器的本地外观与连接偏好，并引导用户前往“服务配置”；网关服务本身的 `admin_key` 与各项运行配置统一在“服务配置”中管理。
 
 ### 用量统计
 

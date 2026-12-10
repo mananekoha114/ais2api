@@ -22,7 +22,7 @@ const appVersion = __APP_VERSION__
 
 <template>
   <div>
-    <PageHeader title="设置" subtitle="控制台的外观与连接偏好，仅保存在当前浏览器中。" />
+    <PageHeader title="设置" subtitle="当前浏览器的外观与登录会话偏好，仅保存在本机浏览器，不修改服务端配置。" />
 
     <div class="stack" style="--gap: 4px">
       <section class="settings-group">
@@ -85,7 +85,7 @@ const appVersion = __APP_VERSION__
       </section>
 
       <section class="settings-group">
-        <h3>连接</h3>
+        <h3>浏览器会话与连接</h3>
         <div class="setting">
           <FIcon name="server" :size="20" />
           <div class="setting-text">
@@ -99,21 +99,25 @@ const appVersion = __APP_VERSION__
         <div class="setting">
           <FIcon name="lock_closed" :size="20" />
           <div class="setting-text">
-            <div>管理密钥存储</div>
-            <div class="desc">{{ session.remember ? '保存在本设备（localStorage），关闭浏览器后仍保持登录。' : '仅保存在当前标签页（sessionStorage）。' }}</div>
+            <div>本机登录会话</div>
+            <div class="desc">{{ session.remember ? '保存在本设备（localStorage），关闭浏览器后仍保持登录。退出仅清除当前浏览器凭证，不修改服务端配置。' : '仅保存在当前标签页（sessionStorage）。退出仅清除当前浏览器凭证，不修改服务端配置。' }}</div>
           </div>
           <div class="setting-control">
             <button class="btn" @click="logout"><FIcon name="sign_out" />退出登录</button>
           </div>
         </div>
+      </section>
+
+      <section class="settings-group">
+        <h3>网关配置（服务端）</h3>
         <div class="setting">
           <FIcon name="key_reset" :size="20" />
           <div class="setting-text">
-            <div>管理密码</div>
-            <div class="desc">修改登录管理面板使用的密码（config.json 中的 admin_key），立即生效。</div>
+            <div>网关管理密码 admin_key</div>
+            <div class="desc">管理密码属于服务端 config.json 配置，修改后会立即生效并使其他设备的旧会话失效，请在「服务配置」页面修改。</div>
           </div>
           <div class="setting-control">
-            <RouterLink class="btn" to="/change-password">修改密码</RouterLink>
+            <RouterLink class="btn" to="/config">前往服务配置</RouterLink>
           </div>
         </div>
       </section>

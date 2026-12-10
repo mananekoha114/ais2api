@@ -531,22 +531,57 @@ void Journal::append(std::vector<json::object> records) {
                 atomic_write(staged, rotation, true);
                 writer.reset();
                 std::error_code error;
-                fs::rename(file_, previous(file_), error);
+                bool rotated = false;
+#ifndef _WIN32
+                // Publish previous() via a temporary hard link first so file_
+                // is replaced atomically by rename(staged, file_) with zero ENOENT window.
+                fs::path prev_link = file_;
+                prev_link += ".prev-" + random_hex(8);
+                RemoveStaged prev_cleanup{prev_link};
+                std::error_code link_error;
+                fs::create_hard_link(file_, prev_link, link_error);
+                if (!link_error) {
+                    std::error_code prev_error;
+                    fs::rename(prev_link, previous(file_), prev_error);
+                    if (!prev_error) {
+                        prev_cleanup.path.clear();
+                        std::error_code stage_error;
+                        fs::rename(staged, file_, stage_error);
+                        if (!stage_error) {
+                            staged_cleanup.path.clear();
+                            rotate_retry_ = 0;
+                            writer.emplace(file_);
+                            rotated = true;
+                        } else {
+                            std::error_code unlink_prev;
+                            fs::remove(previous(file_), unlink_prev);
+                            error = stage_error;
+                        }
+                    } else {
+                        error = prev_error;
+                    }
+                }
+#endif
+                if (!rotated && !error) {
+                    fs::rename(file_, previous(file_), error);
+                    if (!error) {
+                        rotate_retry_ = 0;
+                        std::error_code stage_error;
+                        fs::rename(staged, file_, stage_error);
+                        if (!stage_error) {
+                            staged_cleanup.path.clear();
+                            writer.emplace(file_);
+                        } else {
+                            writer.emplace(file_);
+                            writer->write(rotation);
+                        }
+                        rotated = true;
+                    }
+                }
                 // Retry later, e.g. after a Windows reader that held the file closes it.
-                if (error) {
+                if (!rotated) {
                     rotate_retry_ = size + rotate_bytes_ / 8;
                     writer.emplace(file_);
-                } else {
-                    rotate_retry_ = 0;
-                    std::error_code stage_error;
-                    fs::rename(staged, file_, stage_error);
-                    if (!stage_error) {
-                        staged_cleanup.path.clear();
-                        writer.emplace(file_);
-                    } else {
-                        writer.emplace(file_);
-                        writer->write(rotation);
-                    }
                 }
             }
             writer->write(data);
@@ -612,7 +647,8 @@ json::object Journal::read(std::string_view cursor, std::size_t limit,
     // Do not wait on a writer doing fsync or a backpressured stderr write.
     std::ifstream in;
     std::uint64_t size = 0;
-    for (int attempt = 0; attempt < 10; ++attempt) {
+    constexpr int max_open_attempts = 50;
+    for (int attempt = 0; attempt < max_open_attempts; ++attempt) {
         inspect(file_);
         in = std::ifstream(file_, std::ios::binary);
         if (in) {
@@ -620,7 +656,7 @@ json::object Journal::read(std::string_view cursor, std::size_t limit,
             std::error_code prev_ec;
             if (size > 0 || (offset == 0 && !fs::exists(previous(file_), prev_ec))) break;
         }
-        if (attempt + 1 < 10)
+        if (attempt + 1 < max_open_attempts)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (!in) throw Error(500, "log_read", "Cannot read journal");
@@ -662,7 +698,8 @@ json::object Journal::read_tail(std::size_t limit, const LogFilter &filter) cons
     validate_filter(filter);
     std::ifstream in;
     std::uint64_t size = 0;
-    for (int attempt = 0; attempt < 10; ++attempt) {
+    constexpr int max_open_attempts = 50;
+    for (int attempt = 0; attempt < max_open_attempts; ++attempt) {
         inspect(file_);
         in = std::ifstream(file_, std::ios::binary);
         if (in) {
@@ -670,7 +707,7 @@ json::object Journal::read_tail(std::size_t limit, const LogFilter &filter) cons
             std::error_code prev_ec;
             if (size > 0 || !fs::exists(previous(file_), prev_ec)) break;
         }
-        if (attempt + 1 < 10)
+        if (attempt + 1 < max_open_attempts)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (!in) throw Error(500, "log_read", "Cannot read journal");

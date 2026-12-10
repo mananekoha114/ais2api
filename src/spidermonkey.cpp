@@ -1173,8 +1173,13 @@ void SpiderMonkeyGateway::reconfigure(const Config &config) {
     std::lock_guard lock(impl_->mutex);
     impl_->config.model_aliases = config.model_aliases;
     impl_->config.model_defaults = config.model_defaults;
+    impl_->config.default_safety_threshold = config.default_safety_threshold;
     impl_->config.continuation_retry_enabled = config.continuation_retry_enabled;
+    impl_->config.limits.object_bytes = config.limits.object_bytes;
+    impl_->config.limits.relay_bytes = config.limits.relay_bytes;
     impl_->config.limits.response_header_seconds = config.limits.response_header_seconds;
+    impl_->config.limits.generation_seconds = config.limits.generation_seconds;
+    impl_->config.limits.stream_idle_seconds = config.limits.stream_idle_seconds;
     impl_->config.limits.max_continuation_retries = config.limits.max_continuation_retries;
 }
 

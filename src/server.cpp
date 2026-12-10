@@ -201,6 +201,7 @@ class Service {
                            : std::make_unique<BackendRouter>(config_snapshot_->cfg, store_)),
           worker_([this](std::stop_token token) { work_loop(token); }) {
         gateway_->set_log_sink([this](json::object record) { log(std::move(record)); });
+        store_.set_tool_registry_size(config_snapshot_->cfg.limits.tool_registry_size);
         store_.recover_requests();
         // Unsettled accounts settle onto "auto".
         adopt_backends(store_, config_snapshot_->cfg);
@@ -632,12 +633,14 @@ class Service {
                     throw Error(
                         409, "restart_required",
                         "Browser, listener, storage and transport-limit changes require a restart");
+                const auto tool_limit = next.limits.tool_registry_size;
                 auto next_snap = std::make_shared<const ConfigSnapshot>(std::move(next));
                 {
                     std::lock_guard lock(config_mutex_);
                     config_snapshot_ = std::move(next_snap);
                     pending_config_.reset();
                 }
+                store_.set_tool_registry_size(tool_limit);
                 config_epoch_.fetch_add(1, std::memory_order_release);
             }
             emit_event("config.changed", {{"action", "reload"}, {"restart_required", false}});
@@ -671,6 +674,7 @@ class Service {
                         config_snapshot_ = std::move(next_snap);
                         pending_config_.reset();
                     }
+                    store_.set_tool_registry_size(next.limits.tool_registry_size);
                     config_epoch_.fetch_add(1, std::memory_order_release);
                 } else {
                     pending_config_ = next;
@@ -981,6 +985,8 @@ class Service {
                 {"queued", queue_.size()},
                 {"connections", live_connections.load()},
                 {"ready", ready},
+                {"browser_backend", runtime.at("browser_backend")},
+                {"default_account_backend", cfg.default_account_backend},
                 {"deprecations", runtime.at("deprecations")},
                 {"verification", "not_a_generation_check"}};
     }
@@ -1895,13 +1901,14 @@ class Service {
                         continue;
                     }
                     case FailureAction::cool_and_switch: {
-                        if (was_recovered && !switched_backend &&
+                        if (cfg.backend_failover_seconds > 0 && was_recovered && !switched_backend &&
                             (decision.cooldown == "permission_temporary" || decision.cooldown == "permission")) {
                             if (auto *router = dynamic_cast<BackendRouter *>(gateway_.get())) {
                                 if (const auto next_backend = router->alternate_firefox_backend(*account)) {
                                     emit_attempt_failed("backend_switch");
                                     switched_backend = true;
-                                    store_.switch_backend(account->id, *next_backend, backend_switch_seconds);
+                                    store_.switch_backend(account->id, *next_backend,
+                                                          cfg.backend_failover_seconds);
                                     count_event(backend, "backend_switch");
                                     emit_event("account.state",
                                                {{"action", "backend_switch"},
@@ -2317,12 +2324,16 @@ net::awaitable<std::optional<json::object>> next_event(const std::shared_ptr<Wor
 }
 // Commits a non-streaming response whose JSON body follows in chunks, so a
 // keepalive newline can precede it.
-net::awaitable<void> write_json_header(beast::tcp_stream &stream) {
+net::awaitable<void> write_json_header(beast::tcp_stream &stream, std::string_view origin = {}) {
     http::response<http::empty_body> response(http::status::ok, 11);
     response.set(http::field::server, "ais2api");
     response.set(http::field::content_type, "application/json; charset=utf-8");
     response.set(http::field::cache_control, "no-store");
     response.set("X-Accel-Buffering", "no");
+    if (!origin.empty()) {
+        response.set(http::field::access_control_allow_origin, origin);
+        response.set(http::field::vary, "Origin");
+    }
     response.keep_alive(false);
     response.chunked(true);
     http::response_serializer<http::empty_body> header(response);
@@ -2564,27 +2575,57 @@ void admin_origin(const Config& config, const http::request_header<>& request,
     }
     if (!same_origin) throw Error(403, "admin_origin", "Management origin is not allowed");
 }
+bool is_inference_path(std::string_view path) {
+    return path == "/v1/models" || path.starts_with("/v1/models/") ||
+           path == "/v1/chat/completions" || path == "/v1/responses" ||
+           path == "/v1/messages" || path == "/v1/messages/count_tokens" ||
+           path == "/v1beta/models" || path.starts_with("/v1beta/models/");
+}
+void api_origin(const Config &config, const http::request_header<> &request,
+                ConnectionState &state) {
+    const auto raw = request[http::field::origin];
+    if (raw.empty())
+        return;
+    const std::string_view origin(raw.data(), raw.size());
+    bool wildcard = false;
+    for (const auto &value : config.api_origins) {
+        if (!value.is_string())
+            continue;
+        const std::string_view entry(value.as_string().data(), value.as_string().size());
+        if (entry == "*")
+            wildcard = true;
+        else if (entry == origin) {
+            state.origin = std::string(origin);
+            return;
+        }
+    }
+    if (wildcard)
+        state.origin = "*";
+}
 // Admission limits total live request bytes before reading bodies. Browser/JSON
 // objects have separate bounds, and the scheduler admits one generation at once.
 std::atomic<std::size_t> admitted_bytes{0};
-constexpr std::size_t max_admitted_bytes = 256ull * 1024 * 1024 + 65536;
 struct Admission {
     std::size_t bytes = 0;
     Admission() = default;
     Admission(const Admission &) = delete;
     Admission &operator=(const Admission &) = delete;
     ~Admission() { release(); }
-    bool reserve(std::size_t n) {
+    bool reserve(std::size_t n, std::size_t budget) {
         if (n <= bytes) {
             shrink(n);
             return true;
         }
         const std::size_t delta = n - bytes;
-        auto current = admitted_bytes.load();
+        const std::size_t ceiling = budget <= std::numeric_limits<std::size_t>::max() - 65536
+                                        ? budget + 65536
+                                        : std::numeric_limits<std::size_t>::max();
+        auto current = admitted_bytes.load(std::memory_order_relaxed);
         do {
-            if (delta > max_admitted_bytes - current)
+            if (current >= ceiling || delta > ceiling - current)
                 return false;
-        } while (!admitted_bytes.compare_exchange_weak(current, current + delta));
+        } while (!admitted_bytes.compare_exchange_weak(
+            current, current + delta, std::memory_order_acq_rel, std::memory_order_relaxed));
         bytes += delta;
         return true;
     }
@@ -3118,6 +3159,8 @@ void preflight_large_request(const beast::tcp_stream &stream, Service &service, 
         }
         return;
     }
+    if (is_inference_path(path))
+        api_origin(cfg, head, state);
     const bool generation =
         method == http::verb::post &&
         (path == "/v1/chat/completions" || path == "/v1/responses" || path == "/v1/messages" ||
@@ -3145,7 +3188,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
     parser.body_limit(cfg.limits.request_bytes);
     stream.expires_after(header_timeout);
     co_await http::async_read_header(stream, input, parser, net::use_awaitable);
-    stream.expires_after(30s);
+    stream.expires_after(std::chrono::seconds(cfg.limits.http_read_seconds));
     state.method = std::string(parser.get().method_string());
     {
         std::string_view raw_target(parser.get().target());
@@ -3164,7 +3207,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
         preflight_large_request(stream, service, cfg, state, parser.get(),
                                 claimed ? std::optional<std::uint64_t>(*claimed) : std::nullopt);
     Admission admission;
-    if (!admission.reserve(reservation * 4 + 65536))
+    if (!admission.reserve(reservation * 4 + 65536, cfg.limits.admission_memory_bytes))
         throw Error(429, "memory_budget", "Request admission memory budget is exhausted");
     co_await http::async_read(stream, input, parser, net::use_awaitable);
     stream.expires_never();
@@ -3175,7 +3218,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
         admission.release();
     } else {
         const std::size_t actual_budget = request.body().size() * 4 + 65536;
-        if (!admission.reserve(actual_budget))
+        if (!admission.reserve(actual_budget, cfg.limits.admission_memory_bytes))
             throw Error(429, "memory_budget", "Request admission memory budget is exhausted");
     }
     std::string target(request.target());
@@ -3351,6 +3394,26 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
             {{"ready", ready}, {"scope", "local_prerequisites"}, {"google_verified", false}});
         co_return;
     }
+    if (request.method() == http::verb::options && is_inference_path(path)) {
+        api_origin(cfg, request, state);
+        state.response_status = 204;
+        state.audit = false;
+        http::response<http::empty_body> response(http::status::no_content, 11);
+        if (!state.origin.empty())
+            response.set(http::field::access_control_allow_origin, state.origin);
+        response.set(http::field::vary, "Origin");
+        response.set(http::field::access_control_allow_methods, "GET, POST, OPTIONS");
+        response.set(
+            http::field::access_control_allow_headers,
+            "Authorization, Content-Type, X-API-Key, x-api-key, x-goog-api-key, "
+            "anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access");
+        response.set(http::field::access_control_max_age, "600");
+        response.set(http::field::cache_control, "no-store");
+        response.keep_alive(false);
+        stream.expires_after(15s);
+        co_await http::async_write(stream, response, net::use_awaitable);
+        co_return;
+    }
     bool models = request.method() == http::verb::get &&
                   (path == "/v1/models" || path.starts_with("/v1/models/") ||
                    path == "/v1beta/models" || path.starts_with("/v1beta/models/"));
@@ -3362,6 +3425,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
                   (path.ends_with(":generateContent") || path.ends_with(":streamGenerateContent"));
     if (!models && !openai && !responses && !anthropic && !count_tokens && !gemini)
         throw Error(404, "route_not_found", "Route is not implemented");
+    api_origin(cfg, request, state);
     auto principal = service.authenticate_generation(token_from(request));
     if (!principal)
         throw Error(401, "authentication", "A valid API key is required");
@@ -3379,7 +3443,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
         json::array expanded;
         for (auto &value : available) {
             expanded.push_back(value);
-            if (!value.is_object())
+            if (!cfg.expose_search_variants || !value.is_object())
                 continue;
             auto object = value.as_object();
             auto id = string_or(object, "id", string_or(object, "name"));
@@ -3476,7 +3540,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
                 auto &object = item.as_object();
                 auto name = string_or(object, state.flavor != ApiFlavor::gemini ? "id" : "name");
                 if (name == id || name == "models/" + id) {
-                    co_await send_json(stream, 200, object);
+                    co_await send_json(stream, 200, object, state.origin);
                     co_return;
                 }
             }
@@ -3489,12 +3553,13 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
                 page["first_id"] = list.front().as_object().at("id");
                 page["last_id"] = list.back().as_object().at("id");
             }
-            co_await send_json(stream, 200, page);
+            co_await send_json(stream, 200, page, state.origin);
         } else
             co_await send_json(stream, 200,
                                state.flavor == ApiFlavor::openai
                                    ? json::object{{"object", "list"}, {"data", std::move(list)}}
-                                   : json::object{{"models", std::move(list)}});
+                                   : json::object{{"models", std::move(list)}},
+                               state.origin);
         co_return;
     }
     if (!count_tokens) {
@@ -3531,7 +3596,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
                     anthropic_to_gemini(*body, cfg.ignore_unsupported_parameters, true, cfg).gemini);
             },
             net::use_awaitable);
-        co_await send_json(stream, 200, {{"input_tokens", tokens}});
+        co_await send_json(stream, 200, {{"input_tokens", tokens}}, state.origin);
         co_return;
     }
     auto work = std::make_shared<Work>();
@@ -3605,7 +3670,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
                 auto next = co_await next_event_until(work, cfg.limits.queue_seconds, wake_at);
                 if (next.due) {
                     if (!state.keepalive_committed) {
-                        co_await write_json_header(stream);
+                        co_await write_json_header(stream, state.origin);
                         state.keepalive_committed = true;
                     }
                     co_await write_chunk(stream, "\n");
@@ -3648,7 +3713,7 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
         if (state.keepalive_committed)
             co_await write_json_body(stream, output);
         else
-            co_await send_json(stream, 200, output);
+            co_await send_json(stream, 200, output, state.origin);
         co_return;
     }
     stream.expires_never();
@@ -3665,6 +3730,10 @@ net::awaitable<void> handle(beast::tcp_stream &stream, beast::flat_buffer &input
     response.set(http::field::content_type, "text/event-stream");
     response.set(http::field::cache_control, "no-cache");
     response.set("X-Accel-Buffering", "no");
+    if (!state.origin.empty()) {
+        response.set(http::field::access_control_allow_origin, state.origin);
+        response.set(http::field::vary, "Origin");
+    }
     response.keep_alive(false);
     response.chunked(true);
     http::response_serializer<http::empty_body> header(response);
@@ -3753,7 +3822,9 @@ net::awaitable<void> connection(tcp::socket socket, Service &service, acp::AcpSe
         bool delivered = true;
         bool idle_closed = false;
         const bool can_keep_alive = (req_idx + 1) < max_keepalive_requests;
-        const auto header_timeout = req_idx == 0 ? 30s : 10s;
+        const auto read_timeout =
+            std::chrono::seconds(service.config_snapshot()->cfg.limits.http_read_seconds);
+        const auto header_timeout = req_idx == 0 ? read_timeout : std::min(read_timeout, 10s);
         try {
             co_await handle(stream, input, service, state, acp_server, slot, header_timeout, can_keep_alive);
         } catch (const Error &e) {
@@ -3855,7 +3926,8 @@ net::awaitable<void> accept_loop(tcp::acceptor &acceptor, Service &service,
         // Streamed events are small writes; do not let Nagle hold them back
         // waiting for the client's delayed ACK.
         socket.set_option(tcp::no_delay(true), ec);
-        if (live_connections.fetch_add(1) >= 32 || service.log_backlogged()) {
+        const auto max_conn = service.config_snapshot()->cfg.limits.max_connections;
+        if (live_connections.fetch_add(1) >= max_conn || service.log_backlogged()) {
             live_connections.fetch_sub(1);
             socket.close(ec);
             continue;
@@ -3895,7 +3967,8 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     check_listener("set_option", listener_error);
     acceptor.bind(endpoint, listener_error);
     check_listener("bind", listener_error);
-    acceptor.listen(32, listener_error);
+    acceptor.listen(std::max<int>(32, static_cast<int>(config.limits.max_connections)),
+                    listener_error);
     check_listener("listen", listener_error);
     std::optional<ControlServer> control;
     control.emplace(config,

@@ -113,14 +113,28 @@ public sealed class AcpSerializationAndAuthTests
         Assert.Contains("\"cookieRefresh\":\"saved\"", browserJson);
         Assert.Contains("\"relayError\":\"timeout\"", browserJson);
 
-        // Config includes admin_http_enabled, response_header_seconds, and cooldown policy.
+        // Config includes admin_http_enabled, response_header_seconds, cooldown, downloads, catalogs, and new limits.
         var cfg = new GatewayConfigDto
         {
             Bind = "127.0.0.1",
             Port = 18451,
             AdminHttpEnabled = false,
+            DefaultAccountBackend = "spidermonkey",
+            ApiOrigins = ["*", "https://chat.example.com:8443"],
+            ExposeSearchVariants = false,
+            DefaultSafetyThreshold = "BLOCK_ONLY_HIGH",
+            BackendFailoverSeconds = 3600,
             NonstreamKeepaliveSeconds = 15,
-            Limits = new LimitsDto { RequestBytes = 67108864, ResponseHeaderSeconds = 30 },
+            Limits = new LimitsDto
+            {
+                RequestBytes = 67108864,
+                ResponseHeaderSeconds = 30,
+                MaxConnections = 64,
+                HttpReadSeconds = 45,
+                AdmissionMemoryBytes = 268435456,
+                ToolRegistrySize = 8192,
+                MaxContinuationRetries = 0,
+            },
             Cooldown = new CooldownConfigDto
             {
                 Enabled = false,
@@ -130,14 +144,31 @@ public sealed class AcpSerializationAndAuthTests
                 DailyResetCooldownEnabled = false,
                 PermissionSeconds = 180,
                 AuthSeconds = 240,
+                TermsSeconds = 7200,
                 RespectRetryAfter = false,
                 ProbeIntervalSeconds = 10,
                 CongestionWindowSeconds = 25,
             },
+            Downloads = new DownloadsConfigDto { GithubMirror = "https://mirror.example.com/{url}" },
+            Catalogs = new CatalogsConfigDto
+            {
+                PricingUrl = "",
+                QuotaUrl = "http://127.0.0.1:8080/quota.json",
+            },
         };
         string cfgJson = JsonSerializer.Serialize(cfg, AcpJsonContext.Default.GatewayConfigDto);
         Assert.Contains("\"admin_http_enabled\":false", cfgJson);
+        Assert.Contains("\"default_account_backend\":\"spidermonkey\"", cfgJson);
+        Assert.Contains("\"api_origins\":[\"*\",\"https://chat.example.com:8443\"]", cfgJson);
+        Assert.Contains("\"expose_search_variants\":false", cfgJson);
+        Assert.Contains("\"default_safety_threshold\":\"BLOCK_ONLY_HIGH\"", cfgJson);
+        Assert.Contains("\"backend_failover_seconds\":3600", cfgJson);
         Assert.Contains("\"response_header_seconds\":30", cfgJson);
+        Assert.Contains("\"max_connections\":64", cfgJson);
+        Assert.Contains("\"http_read_seconds\":45", cfgJson);
+        Assert.Contains("\"admission_memory_bytes\":268435456", cfgJson);
+        Assert.Contains("\"tool_registry_size\":8192", cfgJson);
+        Assert.Contains("\"max_continuation_retries\":0", cfgJson);
         Assert.Contains("\"cooldown\":{", cfgJson);
         Assert.Contains("\"enabled\":false", cfgJson);
         Assert.Contains("\"rate_limit_minute_seconds\":45", cfgJson);
@@ -146,12 +177,25 @@ public sealed class AcpSerializationAndAuthTests
         Assert.Contains("\"daily_reset_cooldown_enabled\":false", cfgJson);
         Assert.Contains("\"permission_seconds\":180", cfgJson);
         Assert.Contains("\"auth_seconds\":240", cfgJson);
+        Assert.Contains("\"terms_seconds\":7200", cfgJson);
         Assert.Contains("\"respect_retry_after\":false", cfgJson);
         Assert.Contains("\"probe_interval_seconds\":10", cfgJson);
         Assert.Contains("\"congestion_window_seconds\":25", cfgJson);
+        Assert.Contains("\"downloads\":{\"github_mirror\":\"https://mirror.example.com/{url}\"}", cfgJson);
+        Assert.Contains("\"catalogs\":{\"pricing_url\":\"\",\"quota_url\":\"http://127.0.0.1:8080/quota.json\"}", cfgJson);
         GatewayConfigDto? decodedCfg = JsonSerializer.Deserialize(cfgJson, AcpJsonContext.Default.GatewayConfigDto);
         Assert.False(decodedCfg!.AdminHttpEnabled);
+        Assert.Equal("spidermonkey", decodedCfg.DefaultAccountBackend);
+        Assert.Equal(["*", "https://chat.example.com:8443"], decodedCfg.ApiOrigins);
+        Assert.False(decodedCfg.ExposeSearchVariants);
+        Assert.Equal("BLOCK_ONLY_HIGH", decodedCfg.DefaultSafetyThreshold);
+        Assert.Equal(3600, decodedCfg.BackendFailoverSeconds);
         Assert.Equal(30, decodedCfg.Limits!.ResponseHeaderSeconds);
+        Assert.Equal(64, decodedCfg.Limits.MaxConnections);
+        Assert.Equal(45, decodedCfg.Limits.HttpReadSeconds);
+        Assert.Equal(268435456UL, decodedCfg.Limits.AdmissionMemoryBytes);
+        Assert.Equal(8192, decodedCfg.Limits.ToolRegistrySize);
+        Assert.Equal(0, decodedCfg.Limits.MaxContinuationRetries);
         Assert.NotNull(decodedCfg.Cooldown);
         Assert.False(decodedCfg.Cooldown!.Enabled);
         Assert.Equal(45, decodedCfg.Cooldown.RateLimitMinuteSeconds);
@@ -160,9 +204,36 @@ public sealed class AcpSerializationAndAuthTests
         Assert.False(decodedCfg.Cooldown.DailyResetCooldownEnabled);
         Assert.Equal(180, decodedCfg.Cooldown.PermissionSeconds);
         Assert.Equal(240, decodedCfg.Cooldown.AuthSeconds);
+        Assert.Equal(7200, decodedCfg.Cooldown.TermsSeconds);
         Assert.False(decodedCfg.Cooldown.RespectRetryAfter);
         Assert.Equal(10, decodedCfg.Cooldown.ProbeIntervalSeconds);
         Assert.Equal(25, decodedCfg.Cooldown.CongestionWindowSeconds);
+        Assert.Equal("https://mirror.example.com/{url}", decodedCfg.Downloads!.GithubMirror);
+        Assert.Equal("", decodedCfg.Catalogs!.PricingUrl);
+        Assert.Equal("http://127.0.0.1:8080/quota.json", decodedCfg.Catalogs.QuotaUrl);
+
+        // PriceStatusDto and QuotaStatusDto roundtrip top-level and source-level offline flags.
+        var priceStatus = new PriceStatusDto
+        {
+            Offline = true,
+            Sources = [new PriceSourceDto { Source = "gemini", Embedded = true, Offline = true }],
+        };
+        string priceJson = JsonSerializer.Serialize(priceStatus, AcpJsonContext.Default.PriceStatusDto);
+        Assert.Contains("\"offline\":true", priceJson);
+        PriceStatusDto? decodedPrice = JsonSerializer.Deserialize(priceJson, AcpJsonContext.Default.PriceStatusDto);
+        Assert.True(decodedPrice!.Offline);
+        Assert.True(decodedPrice.Sources[0].Offline);
+
+        var quotaStatus = new QuotaStatusDto
+        {
+            Offline = true,
+            Source = new QuotaSourceDto { Embedded = true, Offline = true },
+        };
+        string quotaJson = JsonSerializer.Serialize(quotaStatus, AcpJsonContext.Default.QuotaStatusDto);
+        Assert.Contains("\"offline\":true", quotaJson);
+        QuotaStatusDto? decodedQuota = JsonSerializer.Deserialize(quotaJson, AcpJsonContext.Default.QuotaStatusDto);
+        Assert.True(decodedQuota!.Offline);
+        Assert.True(decodedQuota.Source.Offline);
 
         // Queue snapshot & Vault document roundtrip.
         var queue = new QueueSnapshotDto

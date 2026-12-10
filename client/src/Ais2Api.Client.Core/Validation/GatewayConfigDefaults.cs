@@ -20,10 +20,14 @@ public static class GatewayConfigDefaults
     public const int CookieImportTimeoutSeconds = 180;
     public const bool BrowserProxyRelay = false;
     public const bool Headless = true;
+    public const string DefaultAccountBackend = "auto";
     public const bool IgnoreUnsupportedParameters = false;
     public const bool SearchModelDropFunctions = true;
+    public const bool ExposeSearchVariants = true;
+    public const string DefaultSafetyThreshold = "OFF";
     public const bool ContinuationRetryEnabled = true;
     public const int BrowserIdleSeconds = 0;
+    public const int BackendFailoverSeconds = 21600;
     public const int NonstreamKeepaliveSeconds = 0;
     public const int RequestRetentionDays = 90;
 
@@ -38,6 +42,10 @@ public static class GatewayConfigDefaults
     public const int StreamIdleSeconds = 240;
     public const int MaxAttempts = 3;
     public const int MaxContinuationRetries = 1;
+    public const int MaxConnections = 32;
+    public const int HttpReadSeconds = 30;
+    public const ulong AdmissionMemoryBytes = 256UL * 1024 * 1024;
+    public const int ToolRegistrySize = 4096;
 
     // cooldown
     public const bool CooldownEnabled = true;
@@ -47,7 +55,15 @@ public static class GatewayConfigDefaults
     public const bool CooldownDailyResetEnabled = true;
     public const int CooldownPermissionSeconds = 300;
     public const int CooldownAuthSeconds = 300;
+    public const int CooldownTermsSeconds = 3600;
     public const bool CooldownRespectRetryAfter = true;
     public const int CooldownProbeIntervalSeconds = 20;
     public const int CooldownCongestionWindowSeconds = 30;
+
+    // downloads
+    public const string GithubMirror = "";
+
+    // catalogs
+    public const string PricingUrl = "https://raw.githubusercontent.com/mananekoha114/ais2api/pricing-data/gemini.json";
+    public const string QuotaUrl = "https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json";
 }

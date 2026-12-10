@@ -162,7 +162,7 @@ TEST_CASE("AIS2API_EMBED_FPGEN controls embedding of the pinned fpgen model", "[
     Directory d;
     Config config;
     config.data_dir = d.root;
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "camoufox";
     const auto pin = fpgen_model_pin();
     const auto model = doctor(config).at("fpgen_model").as_object();
 #ifdef AIS2API_EMBED_FPGEN
@@ -535,7 +535,7 @@ TEST_CASE("doctor tells the launcher when Camoufox needs setup", "[setup]") {
     Directory d;
     Config config;
     config.data_dir = d.root;
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "camoufox";
     auto result = doctor(config, Config::default_directory(), std::vector<std::string>{"camoufox"});
     CHECK(string_or(result, "build_mode") == build_mode());
     CHECK_FALSE(bool_or(result, "browser_configured"));
@@ -563,7 +563,7 @@ TEST_CASE("the Camoufox bundled beside the program comes before setup's", "[setu
     const auto program = d.root / "bin";
     Config config;
     config.data_dir = program / "data";
-    config.browser_backend = "camoufox";
+    config.default_account_backend = "camoufox";
     const auto bundle = camoufox_bundle_directory(program, *pin);
     CHECK(bundle == program / "camoufox-runtime" / (pin->version + "-" + pin->platform));
     fake_camoufox(config.data_dir, "1.0");

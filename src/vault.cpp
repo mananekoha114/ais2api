@@ -242,7 +242,7 @@ ExportResult export_store(Store &store, const Config &config, std::string_view p
         const auto firefox = store.firefox_identity(account.id);
         const auto tier = store.benefit_tier(account.id);
         const std::string backend =
-            fp.backend.empty() ? std::string(adopted_backend(config.browser_backend)) : fp.backend;
+            fp.backend.empty() ? std::string(adopted_backend(config.default_account_backend)) : fp.backend;
 
         exported_accounts.push_back(json::object{
             {"id", account.id},

@@ -3,14 +3,16 @@
 //  · 直接导入   POST /accounts/import        — stores credentials as given
 //  · 验证后导入 POST /accounts/probe-import  — opens a browser, confirms the
 //    Google identity, then merges (same flow as the userscript)
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import FDialog from './FDialog.vue'
 import FIcon from './FIcon.vue'
 import FInfoBar from './FInfoBar.vue'
 import ProgressRing from './ProgressRing.vue'
 import { api, describeError } from '../api/client'
+import type { ConfigView } from '../api/types'
 import { notify } from '../stores/ui'
 
+const props = defineProps<{ maxAccounts?: number }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ imported: [] }>()
 
@@ -22,16 +24,52 @@ const email = ref('')
 const busy = ref(false)
 const error = ref('')
 const fileInput = ref<HTMLInputElement>()
+const fetchedMaxAccounts = ref<number | null>(null)
 let controller: AbortController | null = null
+let configController: AbortController | null = null
 
-watch(open, (value) => {
-  if (value) {
-    text.value = ''
-    name.value = ''
-    authUser.value = ''
-    email.value = ''
-    error.value = ''
-  } else controller?.abort()
+const maxAccounts = computed(() => {
+  const n = props.maxAccounts ?? fetchedMaxAccounts.value
+  return typeof n === 'number' && Number.isInteger(n) && n >= 1 ? n : 8
+})
+
+async function loadMaxAccounts() {
+  configController?.abort()
+  const active = new AbortController()
+  configController = active
+  try {
+    const view = await api.get<ConfigView>('/config', { signal: active.signal })
+    if (active.signal.aborted) return
+    const value = view?.config?.cookie_import_max_accounts
+    fetchedMaxAccounts.value = typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : null
+  } catch {
+    // Keep fallback default (8) if /config cannot be fetched.
+  } finally {
+    if (configController === active) configController = null
+  }
+}
+
+watch(
+  open,
+  (value) => {
+    if (value) {
+      text.value = ''
+      name.value = ''
+      authUser.value = ''
+      email.value = ''
+      error.value = ''
+      if (props.maxAccounts === undefined) void loadMaxAccounts()
+    } else {
+      controller?.abort()
+      configController?.abort()
+    }
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  controller?.abort()
+  configController?.abort()
 })
 
 function parsed(): unknown {
@@ -122,7 +160,7 @@ async function submit() {
         支持 Cookie 请求头、Netscape Cookie 文本、Cookie JSON、storage state 和凭据包。凭据保存在后端数据库，不会出现在列表中。
       </template>
       <template v-else>
-        后端会启动浏览器确认 Google 账号身份后再保存；重复导入会更新同一账号。未指定账号索引时依次探测 0–7，单个索引未登录会继续，连续三次失败后停止，最长可能需要数分钟。storage state 中的 localStorage 会被丢弃，仅保留 Cookie。
+        后端会启动浏览器确认 Google 账号身份后再保存；重复导入会更新同一账号。未指定账号索引时依次探测 0–{{ maxAccounts - 1 }}，单个索引未登录会继续，连续三次失败后停止，最长可能需要数分钟。storage state 中的 localStorage 会被丢弃，仅保留 Cookie。
       </template>
     </p>
 
