@@ -16,11 +16,13 @@ on:
       - 'src/vault*'
       - 'src/download.cpp'
       - 'src/setup.cpp'
+      - 'schemas/acp-v2.schema.json'
       - 'scripts/build-client.py'
       - 'scripts/check-client-package.py'
       - 'scripts/camoufox-bundle.cmake'
       - 'scripts/triplets/arm64-android-static-release.cmake'
       - 'tests/test_check_client_package.py'
+      - 'tests/test_client_desktop_smoke.py'
       - 'tests/client_desktop_smoke.py'
       - 'licenses/client/**'
       - 'SOURCE_OFFER.md'
@@ -47,16 +49,23 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Install NativeAOT linker and Python tools
         run: |
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev p7zip-full python3
       - name: Install .NET 10 SDK
-        run: |
-          curl -fsSL --proto '=https' --tlsv1.2 https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
-          bash /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
-          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ runner.arch }}-
       - name: Check Linux installer scripts and package validator unit tests
         run: |
           sh -n client/installer/linux/ais2api-client-launch.sh
@@ -83,18 +92,27 @@ jobs:
       VCPKG_TRIPLET: x64-windows-static-release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
-      - name: Install .NET 10 SDK and WiX 5.0.2
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.USERPROFILE }}\.nuget\packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install WiX 5.0.2
         shell: pwsh
-        run: |
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          Invoke-WebRequest -Uri https://dot.net/v1/dotnet-install.ps1 -OutFile "$env:RUNNER_TEMP\dotnet-install.ps1"
-          & "$env:RUNNER_TEMP\dotnet-install.ps1" -Channel 10.0 -InstallDir "$env:USERPROFILE\.dotnet"
-          "$env:USERPROFILE\.dotnet" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "DOTNET_ROOT=$env:USERPROFILE\.dotnet" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          & "$env:USERPROFILE\.dotnet\dotnet.exe" tool install --tool-path .tools/wix wix --version 5.0.2
+        run: dotnet tool install --tool-path .tools/wix wix --version 5.0.2
       - name: Compute dependency cache key
         id: deps
         shell: bash
@@ -187,39 +205,53 @@ jobs:
             rid: linux-x64
             triplet: x64-linux
             appimage_arch: x86_64
+            appimage_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             rid: linux-arm64
             triplet: arm64-linux
             appimage_arch: aarch64
+            appimage_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
     env:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/build/vcpkg-cache
       VCPKG_ROOT: ${{ github.workspace }}/build/deps/vcpkg
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       - name: Install build, NativeAOT, and packaging tools
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang cmake ninja-build git curl zip unzip tar xz-utils \
             pkg-config autoconf automake libtool python3 zlib1g-dev squashfs-tools libgtk-3-0t64 xvfb xauth
-      - name: Install .NET 10 SDK and appimagetool
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install pinned appimagetool 1.9.1
         run: |
-          curl -fsSL --proto '=https' --tlsv1.2 https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
-          bash /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
-          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
           mkdir -p "$HOME/.local/bin"
           curl -fsSL --proto '=https' --tlsv1.2 \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage_arch }}.AppImage" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.appimage_arch }}.AppImage" \
             -o "$HOME/.local/bin/appimagetool"
+          echo "${{ matrix.appimage_sha256 }}  $HOME/.local/bin/appimagetool" | sha256sum -c -
           chmod +x "$HOME/.local/bin/appimagetool"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Compute dependency cache key
         id: deps
-        run: echo "scope=ubuntu24-gcc-${{ matrix.platform }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+        run: echo "scope=ubuntu24-gcc-${{ matrix.triplet }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       - name: Restore dependency cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -298,12 +330,19 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Install .NET 10 SDK
-        run: |
-          curl -fsSL --proto '=https' --tlsv1.2 https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
-          bash /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
-          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ runner.arch }}-
       - name: Publish osx-arm64 NativeAOT and run headless smoke
         run: |
           dotnet publish client/src/Ais2Api.Client.Desktop/Ais2Api.Client.Desktop.csproj -c Release -r osx-arm64 --self-contained true
@@ -330,9 +369,13 @@ jobs:
       VCPKG_ROOT: ${{ github.workspace }}/build/deps/vcpkg
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       - name: Install native build tools and Android NDK r27c
         run: |
           sudo apt-get update
@@ -347,13 +390,19 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
-      - name: Install .NET 10 SDK and android workload
-        run: |
-          curl -fsSL --proto '=https' --tlsv1.2 https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
-          bash /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
-          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
-          "$HOME/.dotnet/dotnet" workload install android
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install .NET android workload
+        run: dotnet workload install android
       - name: Compute dependency cache key
         id: deps
         run: echo "scope=android-ndk27c-arm64-static-release-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
@@ -379,13 +428,18 @@ jobs:
           git -C "$VCPKG_ROOT" checkout "$baseline"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
       - name: Cross-compile libais2api_exec.so and package signed APK
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          python3 scripts/build-client.py --platform android-arm64
+          extra=()
+          if [[ "${{ startsWith(github.ref, 'refs/tags/v') }}" == "true" ]]; then
+            extra+=(--require-release-signing)
+          fi
+          python3 scripts/build-client.py --platform android-arm64 "${extra[@]}"
           python3 scripts/check-client-package.py build/client-pkg/packages/*.apk
       - name: Check for newly built dependencies
         id: built

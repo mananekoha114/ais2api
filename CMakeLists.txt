@@ -5,6 +5,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 cmake_minimum_required(VERSION 3.25)
+if(POLICY CMP0154)
+  cmake_policy(SET CMP0154 NEW)
+endif()
 # Prebuilt static SpiderMonkey 158.0.1 and static curl-impersonate are provided
 # for windows-x64, linux-x64, linux-arm64 and android-arm64; detect before
 # project() so vcpkg manifest features match the chosen options.
@@ -122,7 +125,13 @@ endif()
 add_library(ais2api_bidi INTERFACE)
 target_link_libraries(ais2api_bidi INTERFACE ais2api_common)
 add_subdirectory(waa)
-add_library(ais2api_core src/config.cpp src/store.cpp src/pricing.cpp src/cookie_import.cpp src/schema.cpp src/protocol.cpp src/responses.cpp src/browser.cpp src/browser_process.cpp src/camoufox.cpp src/backend_router.cpp src/fpgen.cpp src/firefox_identity.cpp src/runtime.cpp src/setup.cpp src/download.cpp src/server.cpp src/control.cpp src/management.cpp src/diagnostics.cpp src/logs.cpp src/console.cpp src/log_sources.cpp src/webui.cpp src/region.cpp src/vault.cpp src/acp_server.cpp)
+# Isolate the generated WebUI bundle so ais2api_core compiles in parallel with WebUI builds.
+add_library(ais2api_webui_assets STATIC src/webui.cpp)
+target_link_libraries(ais2api_webui_assets PRIVATE ais2api_common)
+if(NOT MSVC)
+  target_compile_options(ais2api_webui_assets PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_library(ais2api_core src/config.cpp src/store.cpp src/pricing.cpp src/cookie_import.cpp src/schema.cpp src/protocol.cpp src/responses.cpp src/browser.cpp src/browser_process.cpp src/camoufox.cpp src/backend_router.cpp src/fpgen.cpp src/firefox_identity.cpp src/runtime.cpp src/setup.cpp src/download.cpp src/server.cpp src/control.cpp src/management.cpp src/diagnostics.cpp src/logs.cpp src/console.cpp src/log_sources.cpp src/region.cpp src/vault.cpp src/acp_server.cpp)
 set(browser_bridge_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/browser_bridge.inc")
 target_sources(ais2api_core PRIVATE src/price_service.cpp src/usage.cpp src/continuation.cpp src/browser_generation.cpp src/firefox_http.cpp src/spidermonkey_page.cpp
   src/tokenizer.cpp src/anthropic.cpp src/tier_quota.cpp src/quota_service.cpp)
@@ -201,6 +210,7 @@ if(AIS2API_DEV_BUNDLE)
   target_compile_definitions(ais2api_core PUBLIC AIS2API_DEV_BUNDLE)
 endif()
 target_link_libraries(ais2api_core PUBLIC ais2api_common ais2api_bidi ais2api_waa ${AIS2API_CURL_TARGET} ${AIS2API_SQLITE_TARGET} LibArchive::LibArchive ${AIS2API_ZSTD_TARGET})
+target_link_libraries(ais2api_core PRIVATE ais2api_webui_assets)
 if(WIN32)
   target_link_libraries(ais2api_core PUBLIC ws2_32 mswsock userenv bcrypt)
 endif()
@@ -223,11 +233,15 @@ configure_file(userscript/ais2api-cookie.user.js userscript/ais2api-cookie.user.
 if(MSVC)
   set_property(TARGET ais2api PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
+option(AIS2API_TEST_PCH "Use precompiled headers for ais2api_tests" ON)
 if(BUILD_TESTING)
   find_package(Catch2 3 CONFIG REQUIRED)
   file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/test_*.cpp)
   add_executable(ais2api_tests ${TEST_SOURCES})
   target_link_libraries(ais2api_tests PRIVATE ais2api_core Catch2::Catch2WithMain OpenSSL::SSL)
+  if(AIS2API_TEST_PCH)
+    target_precompile_headers(ais2api_tests PRIVATE <catch2/catch_test_macros.hpp>)
+  endif()
   target_compile_definitions(ais2api_tests PRIVATE AIS2API_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     AIS2API_EXPECTED_VERSION="${PROJECT_VERSION}")
   if(MSVC)
@@ -291,7 +305,7 @@ install(FILES docs/README.md docs/getting-started.md docs/clients.md docs/client
               docs/cli.md docs/protocol.md docs/responses.md docs/true-role.md docs/browser.md
               docs/validation.md docs/performance.md docs/roadmap.md docs/security-review.md
               docs/userscript.md docs/management-api.md docs/webui.md docs/docker.md
-              docs/firefox-backends.md DESTINATION share/doc/ais2api)
+              docs/firefox-backends.md docs/quotas.md DESTINATION share/doc/ais2api)
 install(DIRECTORY docs/reports DESTINATION share/doc/ais2api)
 if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
   install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/"

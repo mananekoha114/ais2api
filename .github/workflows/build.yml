@@ -23,9 +23,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       - name: Check scripts and browser bridge
         run: |
           sh -n scripts/build.sh
@@ -37,14 +41,17 @@ jobs:
           sh -n client/installer/linux/ais2api-client-launch.sh
           sh -n client/installer/linux/install-desktop.sh
           sh -n client/installer/linux/AppRun
-          python3 -m unittest discover -s tests -p 'test_launcher.py'
-          python3 -m unittest discover -s tests -p 'test_check_package.py'
-          python3 -m unittest discover -s tests -p 'test_check_client_package.py'
-          python3 -m unittest discover -s tests -p 'test_pricing_scraper.py'
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
           node --check browser/bridge.js
           node --test browser/test_bridge.cjs
           node --check userscript/ais2api-cookie.user.js
           node userscript/test_cookie_helper.cjs
+      - name: Typecheck and test WebUI
+        working-directory: webui
+        run: |
+          npm ci --no-audit --no-fund
+          npx vue-tsc --noEmit
+          npx vitest run
   linux:
     name: Ubuntu 24.04 / ${{ matrix.compiler }} / sanitizers ${{ matrix.sanitize }}
     runs-on: ubuntu-24.04
@@ -68,9 +75,13 @@ jobs:
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       - name: Install development tools
         run: |
           sudo apt-get update
@@ -150,9 +161,13 @@ jobs:
           apt-get update
           apt-get install -y build-essential cmake ninja-build git curl zip unzip tar xz-utils pkg-config autoconf automake libtool python3 ca-certificates
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       # The container has no runner image version; fingerprint the toolchain packages instead.
       - name: Compute dependency cache key
         id: deps
@@ -209,9 +224,13 @@ jobs:
       VCPKG_ROOT: ${{ github.workspace }}/build/deps/vcpkg
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       - name: Install development tools
         run: |
           sudo apt-get update
@@ -273,9 +292,13 @@ jobs:
       VCPKG_TRIPLET: x64-windows-static-release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
       # MSVC and PowerShell are part of the vcpkg ABI and change with each runner image update.
       - name: Compute dependency cache key
         id: deps
@@ -355,6 +378,8 @@ jobs:
       VCPKG_TRIPLET: x64-windows-static-release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Compute dependency cache key
         id: deps
         shell: bash
