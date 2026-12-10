@@ -184,6 +184,11 @@ public static class ConfigValidator
             }
         }
 
+        if (config.ModelDefaults is not null)
+        {
+            ValidateModelDefaults(config.ModelDefaults, issues);
+        }
+
         if (config.Limits is LimitsDto limits)
         {
             if (limits.RequestBytes is ulong reqBytes && (reqBytes == 0 || reqBytes > MaxRequestBytes))
@@ -613,4 +618,292 @@ public static class ConfigValidator
                                string.Equals(uri.Scheme, "socks5", StringComparison.OrdinalIgnoreCase);
         return supportedScheme && !string.IsNullOrWhiteSpace(uri.Host) && uri.Port is >= 1 and <= 65535;
     }
+
+    private static void ValidateModelDefaults(Dictionary<string, JsonElement> modelDefaults, List<ConfigValidationIssue> issues)
+    {
+        foreach ((string key, JsonElement value) in modelDefaults)
+        {
+            if (!IsValidModelDefaultsKey(key))
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "model_defaults",
+                    Locale.T("键必须是 \"*\" 或有效的模型 ID。", "Keys must be \"*\" or valid model IDs.")));
+                return;
+            }
+
+            if (value.ValueKind != JsonValueKind.Object)
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "model_defaults",
+                    Locale.T($"model_defaults[\"{key}\"] 的值必须是 JSON 对象。", $"model_defaults[\"{key}\"] must be a JSON object.")));
+                return;
+            }
+
+            string? error = ValidateModelDefaultEntry(value);
+            if (error is not null)
+            {
+                issues.Add(new ConfigValidationIssue("model_defaults", $"model_defaults[\"{key}\"]: {error}"));
+                return;
+            }
+        }
+    }
+
+    private static bool IsValidModelDefaultsKey(string key)
+    {
+        if (string.Equals(key, "*", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrEmpty(key) || key.Length > 256)
+        {
+            return false;
+        }
+
+        foreach (char ch in key)
+        {
+            if (ch < 33 || ch > 126 || ch is '/' or '?' or '#' or '\\' or '(' or ')')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string? ValidateModelDefaultEntry(JsonElement entry)
+    {
+        var seenTop = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty prop in entry.EnumerateObject())
+        {
+            string canonical = CanonicalTopLevelDefaultKey(prop.Name);
+            if (!seenTop.Add(canonical))
+            {
+                return Locale.T($"存在冲突的重复字段：{canonical}。", $"Conflicting duplicate field: {canonical}.");
+            }
+
+            JsonElement fv = prop.Value;
+            switch (canonical)
+            {
+                case "generationConfig":
+                    if (fv.ValueKind != JsonValueKind.Object)
+                    {
+                        return Locale.T("generationConfig 必须是对象。", "generationConfig must be an object.");
+                    }
+
+                    string? genErr = ValidateGenerationConfig(fv);
+                    if (genErr is not null)
+                    {
+                        return genErr;
+                    }
+
+                    break;
+
+                case "safetySettings":
+                    if (fv.ValueKind != JsonValueKind.Array)
+                    {
+                        return Locale.T("safetySettings 必须是数组。", "safetySettings must be an array.");
+                    }
+
+                    foreach (JsonElement item in fv.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object ||
+                            !item.TryGetProperty("category", out JsonElement cat) ||
+                            cat.ValueKind != JsonValueKind.String ||
+                            string.IsNullOrEmpty(cat.GetString()) ||
+                            !item.TryGetProperty("threshold", out JsonElement thr) ||
+                            thr.ValueKind != JsonValueKind.String ||
+                            string.IsNullOrEmpty(thr.GetString()))
+                        {
+                            return Locale.T(
+                                "safetySettings 的每一项都必须是包含非空字符串 category 和 threshold 的对象。",
+                                "safetySettings items must be objects with non-empty string category and threshold.");
+                        }
+                    }
+
+                    break;
+
+                case "systemInstruction":
+                    if (fv.ValueKind != JsonValueKind.Object)
+                    {
+                        return Locale.T("systemInstruction 必须是对象。", "systemInstruction must be an object.");
+                    }
+
+                    break;
+
+                case "toolConfig":
+                    if (fv.ValueKind != JsonValueKind.Object)
+                    {
+                        return Locale.T("toolConfig 必须是对象。", "toolConfig must be an object.");
+                    }
+
+                    break;
+
+                case "tools":
+                    if (fv.ValueKind != JsonValueKind.Array)
+                    {
+                        return Locale.T("tools 必须是数组。", "tools must be an array.");
+                    }
+
+                    foreach (JsonElement item in fv.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object)
+                        {
+                            return Locale.T("tools 的每一项都必须是对象。", "tools items must be objects.");
+                        }
+                    }
+
+                    break;
+
+                default:
+                    return Locale.T($"不支持的默认参数字段：{prop.Name}。", $"Unsupported default field: {prop.Name}.");
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ValidateGenerationConfig(JsonElement gen)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        bool hasResponseSchema = false;
+        bool hasResponseJsonSchema = false;
+
+        foreach (JsonProperty prop in gen.EnumerateObject())
+        {
+            string key = CanonicalGenerationConfigKey(prop.Name);
+            if (string.Equals(key, "responseSchema", StringComparison.Ordinal))
+            {
+                if (string.Equals(prop.Name, "responseJsonSchema", StringComparison.Ordinal) ||
+                    string.Equals(prop.Name, "response_json_schema", StringComparison.Ordinal))
+                {
+                    hasResponseJsonSchema = true;
+                }
+                else
+                {
+                    hasResponseSchema = true;
+                }
+
+                if (hasResponseSchema && hasResponseJsonSchema)
+                {
+                    return Locale.T(
+                        "generationConfig.responseSchema 与 responseJsonSchema 冲突。",
+                        "generationConfig.responseSchema conflicts with responseJsonSchema.");
+                }
+            }
+            else if (!seen.Add(key))
+            {
+                return Locale.T($"generationConfig 存在冲突的重复字段：{key}。", $"Conflicting duplicate generationConfig field: {key}.");
+            }
+
+            JsonElement v = prop.Value;
+            switch (key)
+            {
+                case "thinkingConfig":
+                case "imageConfig":
+                case "responseSchema":
+                case "speechConfig":
+                case "routingConfig":
+                case "modelSelectionConfig":
+                    if (v.ValueKind != JsonValueKind.Object)
+                    {
+                        return Locale.T($"generationConfig.{key} 必须是对象。", $"generationConfig.{key} must be an object.");
+                    }
+
+                    break;
+
+                case "temperature":
+                case "topP":
+                case "presencePenalty":
+                case "frequencyPenalty":
+                    if (v.ValueKind != JsonValueKind.Number)
+                    {
+                        return Locale.T($"generationConfig.{key} 必须是数字。", $"generationConfig.{key} must be a number.");
+                    }
+
+                    break;
+
+                case "topK":
+                case "maxOutputTokens":
+                case "candidateCount":
+                case "seed":
+                    if (v.ValueKind != JsonValueKind.Number || (!v.TryGetInt64(out _) && !v.TryGetUInt64(out _)))
+                    {
+                        return Locale.T($"generationConfig.{key} 必须是整数。", $"generationConfig.{key} must be an integer.");
+                    }
+
+                    break;
+
+                case "responseMimeType":
+                case "mediaResolution":
+                    if (v.ValueKind != JsonValueKind.String)
+                    {
+                        return Locale.T($"generationConfig.{key} 必须是字符串。", $"generationConfig.{key} must be a string.");
+                    }
+
+                    break;
+
+                case "responseLogprobs":
+                case "audioTimestamp":
+                    if (v.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    {
+                        return Locale.T($"generationConfig.{key} 必须是布尔值。", $"generationConfig.{key} must be a boolean.");
+                    }
+
+                    break;
+
+                case "stopSequences":
+                case "responseModalities":
+                    if (v.ValueKind != JsonValueKind.Array)
+                    {
+                        return Locale.T($"generationConfig.{key} 必须是数组。", $"generationConfig.{key} must be an array.");
+                    }
+
+                    foreach (JsonElement item in v.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String)
+                        {
+                            return Locale.T($"generationConfig.{key} 的每一项都必须是字符串。", $"generationConfig.{key} items must be strings.");
+                        }
+                    }
+
+                    break;
+            }
+        }
+
+        return null;
+    }
+
+    private static string CanonicalTopLevelDefaultKey(string name) => name switch
+    {
+        "generation_config" => "generationConfig",
+        "safety_settings" => "safetySettings",
+        "system_instruction" => "systemInstruction",
+        "tool_config" => "toolConfig",
+        "cached_content" => "cachedContent",
+        _ => name,
+    };
+
+    private static string CanonicalGenerationConfigKey(string name) => name switch
+    {
+        "stop_sequences" => "stopSequences",
+        "max_output_tokens" => "maxOutputTokens",
+        "top_p" => "topP",
+        "top_k" => "topK",
+        "response_mime_type" => "responseMimeType",
+        "response_schema" or "responseJsonSchema" or "response_json_schema" => "responseSchema",
+        "presence_penalty" => "presencePenalty",
+        "frequency_penalty" => "frequencyPenalty",
+        "response_logprobs" => "responseLogprobs",
+        "response_modalities" => "responseModalities",
+        "thinking_config" => "thinkingConfig",
+        "media_resolution" => "mediaResolution",
+        "image_config" => "imageConfig",
+        "candidate_count" => "candidateCount",
+        "speech_config" => "speechConfig",
+        "routing_config" => "routingConfig",
+        "model_selection_config" => "modelSelectionConfig",
+        "audio_timestamp" => "audioTimestamp",
+        _ => name,
+    };
 }

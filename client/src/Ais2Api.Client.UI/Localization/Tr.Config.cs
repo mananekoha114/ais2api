@@ -19,6 +19,13 @@ public static partial class Tr
     public static string ReloadFromFile => T("从文件重新加载", "Reload from file");
     public static string SaveConfig => T("保存", "Save");
     public static string SaveAndHotRestart => T("保存并重启", "Save and restart");
+    public static string RevertChanges => T("还原", "Revert");
+    public static string RestartRequiredBadge => T("需重启", "Restart required");
+
+    public static string UnsavedChangesSummary(int count, bool requiresRestart) =>
+        requiresRestart
+            ? T($"有 {count} 项未保存更改（保存后需重启）", $"{Locale.Plural(count, "unsaved change")} (restart required)")
+            : T($"有 {count} 项未保存更改", $"{Locale.Plural(count, "unsaved change")}");
 
     // Notices and the config file
     public static string ConfigIssuesTitle => T("有设置需要修正", "Some settings need fixing");
@@ -28,7 +35,8 @@ public static partial class Tr
     // Sections
     public static string ConfigSectionNetwork => T("网络", "Network");
     public static string ConfigSectionSecurity => T("安全与访问", "Security and access");
-    public static string ConfigSectionBrowser => T("浏览器", "Browser");
+    public static string ConfigSectionBrowser => T("浏览器与后端", "Browser and backends");
+    public static string ConfigSectionMirrors => T("镜像与远程目录", "Mirrors and remote catalogs");
     public static string ConfigSectionCompat => T("兼容与续写", "Compatibility and continuation");
     public static string ConfigSectionQueue => T("队列与超时", "Queue and timeouts");
     public static string ConfigSectionCooldown => T("账号冷却", "Account cooldown");
@@ -43,6 +51,8 @@ public static partial class Tr
     public static string UnitTimes => T("次", "times");
     public static string UnitRequests => T("个请求", "requests");
     public static string UnitAccounts => T("个账号", "accounts");
+    public static string UnitConnections => T("个连接", "connections");
+    public static string UnitEntries => T("条", "entries");
 
     // Network
     public static string BindHeader => T("监听地址", "Listen address");
@@ -67,10 +77,19 @@ public static partial class Tr
     public static string ClearCookieImportKeyAutomationName => T("清空 Cookie 导入密钥", "Clear cookie import key");
     public static string AdminOriginsHeader => T("允许的网页来源", "Allowed web origins");
     public static string AdminOriginsDescription => T("允许跨域访问管理接口的完整来源（admin_origins），每行一个，例如 http://localhost:5173；为空时只允许同源。", "Full origins allowed to call the admin API across origins (admin_origins), one per line, such as http://localhost:5173. When empty, only the same origin is allowed.");
+    public static string ApiOriginsHeader => T("推理接口跨域来源", "Inference CORS origins");
+    public static string ApiOriginsDescription => T("允许浏览器跨域调用推理与模型接口的来源（api_origins），每行一个，支持 * 或完整 http(s)://主机[:端口]；为空时拒绝跨域。", "Origins allowed to call inference and model APIs across origins (api_origins), one per line. Accepts * or exact http(s)://host[:port]. Empty disables CORS.");
     public static string ChangePasswordHeader => T("修改管理密码", "Change admin password");
     public static string ChangePasswordDescription => T("管理接口、WebUI 和远程连接使用的密码。", "The password for the admin API, the WebUI and remote connections.");
 
     // Browser
+    public static string DefaultAccountBackendHeader => T("默认账号后端", "Default account backend");
+    public static string DefaultAccountBackendDescription => T("账号后端设为「自动」时默认采用的后端（default_account_backend）。保存后立即生效。", "Backend used for accounts set to Auto (default_account_backend). Applies right away.");
+    public static string BackendOptionAuto => T("自动（按平台默认并支持故障切换）", "Auto (platform default with failover)");
+    public static string BackendOptionSpiderMonkey => T("SpiderMonkey（内置轻量引擎）", "SpiderMonkey (embedded lightweight engine)");
+    public static string BackendOptionCamoufox => T("Camoufox（完整 Firefox 浏览器）", "Camoufox (full Firefox browser)");
+    public static string BackendFailoverHeader => T("故障切换持续时长", "Backend failover duration");
+    public static string BackendFailoverDescription => T("自动模式下后端异常时临时切换到备用后端的时长（backend_failover_seconds），0 表示禁用自动切换，0–604800。", "How long auto mode stays on the fallback backend after an error (backend_failover_seconds). 0 disables automatic failover; 0–604800.");
     public static string HeadlessHeader => T("无界面模式", "Headless mode");
     public static string HeadlessDescription => T("浏览器在后台运行，不显示窗口（headless）。", "Runs the browser in the background without a window (headless).");
     public static string BrowserExecutableHeader => T("浏览器路径", "Browser path");
@@ -81,19 +100,47 @@ public static partial class Tr
     public static string BrowserIdleHeader => T("空闲后关闭浏览器", "Close the browser when idle");
     public static string BrowserIdleDescription => T("连续空闲这么多秒后关闭浏览器以释放内存，下次请求时重新启动（browser_idle_seconds）；0 表示不关闭，或 10–86400。", "Closes the browser after this many idle seconds to free memory; the next request starts it again (browser_idle_seconds). 0 keeps it open; otherwise 10–86400.");
 
+    // Mirrors and remote catalogs
+    public static string GithubMirrorHeader => T("GitHub 下载镜像", "GitHub download mirror");
+    public static string GithubMirrorDescription => T("改写 GitHub 下载地址的镜像前缀或含 {url} 模板（downloads.github_mirror）；留空直连，仍强制 SHA-256 校验。", "Mirror prefix or {url} template for GitHub downloads (downloads.github_mirror). Leave empty to connect directly; SHA-256 is still verified.");
+    public static string GithubMirrorPlaceholder => T("留空直连，例如 https://mirror.example.com/", "Leave empty to connect directly");
+    public static string PricingUrlHeader => T("价格目录地址", "Pricing catalog URL");
+    public static string PricingUrlDescription => T("远程模型价格 JSON 地址（catalogs.pricing_url）；留空则进入离线模式，仅使用内嵌快照。", "Remote pricing catalog JSON URL (catalogs.pricing_url). Leave empty for offline mode using the bundled snapshot only.");
+    public static string QuotaUrlHeader => T("额度目录地址", "Quota catalog URL");
+    public static string QuotaUrlDescription => T("远程订阅等级额度 JSON 地址（catalogs.quota_url）；留空则进入离线模式，仅使用内嵌快照。", "Remote tier quota catalog JSON URL (catalogs.quota_url). Leave empty for offline mode using the bundled snapshot only.");
+    public static string OfflineCatalogPlaceholder => T("留空进入离线模式（仅用内嵌快照）", "Leave empty for offline mode (bundled snapshot only)");
+
     // Compatibility and continuation
     public static string IgnoreUnsupportedHeader => T("忽略不支持的参数", "Ignore unsupported parameters");
     public static string IgnoreUnsupportedDescription => T("舍弃已知不支持的可选参数后继续生成，而不是报错（ignore_unsupported_parameters）。", "Drops known unsupported optional parameters and goes on instead of failing (ignore_unsupported_parameters).");
     public static string SearchDropFunctionsHeader => T("搜索模型优先保留搜索", "Search models keep search");
     public static string SearchDropFunctionsDescription => T("-search 模型同时收到自定义函数时，舍弃函数、保留搜索；关闭则保留函数、不加搜索（search_model_drop_functions）。", "When a -search model also gets custom functions, drops the functions and keeps search; when off, keeps the functions without search (search_model_drop_functions).");
+    public static string ExposeSearchVariantsHeader => T("模型列表展开搜索变体", "Expose -search model variants");
+    public static string ExposeSearchVariantsDescription => T("在模型列表接口中展开 *-search 变体（expose_search_variants）；关闭后仍可直接请求 *-search 模型。", "Lists *-search variants in model list endpoints (expose_search_variants). Direct requests to *-search models still work when off.");
+    public static string DefaultSafetyThresholdHeader => T("默认安全过滤阈值", "Default safety threshold");
+    public static string DefaultSafetyThresholdDescription => T("请求未显式指定安全设置时应用的默认阈值（default_safety_threshold）；UNSET 表示不注入、交由上游默认。", "Default safety threshold when a request omits safety settings (default_safety_threshold). UNSET leaves it to upstream defaults.");
+    public static string SafetyThresholdOption(string value) => value switch
+    {
+        "OFF" => T("OFF（关闭过滤，默认）", "OFF (disable filtering, default)"),
+        "BLOCK_NONE" => T("BLOCK_NONE（不拦截）", "BLOCK_NONE (block none)"),
+        "BLOCK_ONLY_HIGH" => T("BLOCK_ONLY_HIGH（仅拦截高风险）", "BLOCK_ONLY_HIGH (high only)"),
+        "BLOCK_MEDIUM_AND_ABOVE" => T("BLOCK_MEDIUM_AND_ABOVE（拦截中高风险）", "BLOCK_MEDIUM_AND_ABOVE (medium and above)"),
+        "BLOCK_LOW_AND_ABOVE" => T("BLOCK_LOW_AND_ABOVE（拦截低及以上风险）", "BLOCK_LOW_AND_ABOVE (low and above)"),
+        "UNSET" => T("UNSET（不注入，使用上游默认）", "UNSET (use upstream defaults)"),
+        _ => value,
+    };
     public static string ContinuationRetryHeader => T("续接失败时补试", "Retry failed continuations");
     public static string ContinuationRetryDescription => T("续接遇到没有生成数据的 403 时自动补试；关闭不影响正常续接（continuation_retry_enabled）。", "Retries a continuation that gets a 403 with no generated data; turning it off keeps normal continuation (continuation_retry_enabled).");
     public static string MaxContinuationRetriesHeader => T("续接补试次数", "Continuation retries");
-    public static string MaxContinuationRetriesDescription => T("整条回答共用的额外补试次数（limits.max_continuation_retries），1–16。", "Extra retries shared by a whole answer (limits.max_continuation_retries), 1–16.");
+    public static string MaxContinuationRetriesDescription => T("整条回答共用的额外补试次数（limits.max_continuation_retries），0–16（0 等价不补试）。", "Extra retries shared by a whole answer (limits.max_continuation_retries), 0–16 (0 disables retries).");
     public static string KeepaliveHeader => T("非流式保活", "Non-streaming keep-alive");
     public static string KeepaliveDescription => T("生成超过这么多秒仍未完成时先返回 200，再按同样间隔写换行，防止反向代理断开（nonstream_keepalive_seconds）；0 表示关闭，最大 120。", "When a generation takes longer than this, sends 200 first and then a newline at each interval so reverse proxies stay connected (nonstream_keepalive_seconds). 0 turns it off; at most 120.");
 
     // Queue and timeouts
+    public static string MaxConnectionsHeader => T("最大并发连接数", "Maximum connections");
+    public static string MaxConnectionsDescription => T("服务端同时受理的 HTTP 连接数上限（limits.max_connections），1–1024。", "Maximum concurrent HTTP connections accepted by the gateway (limits.max_connections), 1–1024.");
+    public static string HttpReadSecondsHeader => T("HTTP 读取时限", "HTTP read timeout");
+    public static string HttpReadSecondsDescription => T("等待客户端发完请求头和请求体的最长时间（limits.http_read_seconds），1–3600。", "Longest wait for a client to send the request headers and body (limits.http_read_seconds), 1–3600.");
     public static string QueueSizeHeader => T("排队上限", "Queue size");
     public static string QueueSizeDescription => T("等待中的生成请求数上限，超出返回 429（limits.queue_size），1–4096。", "Most generation requests waiting at once; more get a 429 (limits.queue_size), 1–4096.");
     public static string QueueSecondsHeader => T("排队时限", "Queue timeout");
@@ -122,6 +169,8 @@ public static partial class Tr
     public static string CooldownPermissionDescription => T("遇到临时 403 权限拒绝时的冷却秒数（cooldown.permission_seconds），0 表示不冷却，0–86400。", "Cooldown seconds after a temporary 403 permission refusal (cooldown.permission_seconds). 0 disables this cooldown; 0–86400.");
     public static string CooldownAuthHeader => T("认证失败冷却", "Authentication failure cooldown");
     public static string CooldownAuthDescription => T("认证临时失败时的冷却秒数（cooldown.auth_seconds），0 表示不冷却，0–86400。", "Cooldown seconds after a temporary authentication failure (cooldown.auth_seconds). 0 disables this cooldown; 0–86400.");
+    public static string CooldownTermsHeader => T("需同意条款冷却", "Terms-required cooldown");
+    public static string CooldownTermsDescription => T("账号遇到 AI Studio 条款确认提示时的冷却秒数（cooldown.terms_seconds），0 表示不冷却，0–86400。", "Cooldown seconds when an account hits an AI Studio terms prompt (cooldown.terms_seconds). 0 disables this cooldown; 0–86400.");
     public static string CooldownRespectRetryAfterHeader => T("尊重上游退避建议", "Respect upstream Retry-After");
     public static string CooldownRespectRetryAfterDescription => T("允许上游返回的 Retry-After 或 RetryInfo 缩短或延长冷却与退避时长（cooldown.respect_retry_after）。", "Lets upstream Retry-After or RetryInfo headers shorten or lengthen cooldown and backoff durations (cooldown.respect_retry_after).");
     public static string CooldownProbeIntervalHeader => T("全员冷却探针间隔", "All-cooling probe interval");
@@ -136,6 +185,10 @@ public static partial class Tr
     public static string ObjectBytesDescription => T("非流式响应、内联媒体等单个对象的聚合上限（limits.object_bytes）。", "Limit for one object such as a non-streaming response or inline media (limits.object_bytes).");
     public static string RelayBytesHeader => T("转发窗口", "Relay window");
     public static string RelayBytesDescription => T("浏览器到服务的转发窗口（limits.relay_bytes），不能大于单个对象上限。", "Window for data the browser relays to the service (limits.relay_bytes); at most the object limit.");
+    public static string AdmissionMemoryBytesHeader => T("准入内存上限", "Admission memory limit");
+    public static string AdmissionMemoryBytesDescription => T("在途请求缓冲内存总量上限（limits.admission_memory_bytes），1 MiB–4 GiB 且不得小于请求体上限。", "Total buffer memory budget for in-flight requests (limits.admission_memory_bytes), 1 MiB–4 GiB and at least the request body limit.");
+    public static string ToolRegistrySizeHeader => T("工具签名缓存上限", "Tool signature cache size");
+    public static string ToolRegistrySizeDescription => T("跨轮次工具调用签名 LRU 缓存条目上限（limits.tool_registry_size），64–65536。", "Maximum tool-call signature entries kept in the LRU cache (limits.tool_registry_size), 64–65536.");
 
     // Cookie import and storage
     public static string CookieImportMaxAccountsHeader => T("导入探测账号数", "Accounts to probe");
@@ -147,7 +200,16 @@ public static partial class Tr
 
     // Models and quotas
     public static string ModelAliasesHeader => T("模型别名", "Model aliases");
-    public static string ModelAliasesDescription => T("客户端使用的名称到实际模型 id 的映射（model_aliases），JSON 对象。", "Names clients use mapped to real model ids (model_aliases), a JSON object.");
+    public static string ModelAliasesDescription => T("客户端使用的名称到实际模型 ID 的映射（model_aliases），按行添加或修改。", "Names clients use mapped to real model IDs (model_aliases); add or edit rows below.");
+    public static string ModelAliasPlaceholder => T("别名，如 gemini-pro", "Alias, e.g. gemini-pro");
+    public static string ModelAliasTargetPlaceholder => T("目标模型，如 gemini-2.5-pro(high)", "Target model, e.g. gemini-2.5-pro(high)");
+    public static string AddModelAlias => T("添加别名", "Add alias");
+    public static string RemoveModelAlias => T("删除别名", "Remove alias");
+    public static string ModelAliasesEmptyHint => T("暂未配置模型别名。", "No model aliases configured.");
+    public static string ModelAliasDuplicateError(string alias) => T($"模型别名重复：{alias}", $"Duplicate model alias: {alias}");
+    public static string ModelAliasEmptyRowError => T("别名和目标模型都不能为空。", "Both alias and target model are required.");
+    public static string ModelDefaultsHeader => T("模型默认参数", "Model defaults");
+    public static string ModelDefaultsDescription => T("按模型 ID 补充默认生成参数（model_defaults），JSON 对象；键 \"*\" 表示全局默认，具体模型键优先级更高。", "Default generation parameters per model ID (model_defaults), a JSON object. Use \"*\" for global defaults; exact model keys take precedence.");
     public static string ConfiguredModelsHeader => T("备用模型", "Fallback models");
     public static string ConfiguredModelsDescription => T("没有发现结果时列出的模型（configured_models），JSON 数组。", "Models listed when there are no discovery results (configured_models), a JSON array.");
     public static string TierQuotasHeader => T("每日额度覆盖", "Daily quota overrides");
@@ -157,7 +219,7 @@ public static partial class Tr
     public static string CloseRemoteAdminTitle => T("确认关闭远程网页与管理端口", "Close the remote web and admin port?");
     public static string CloseRemoteAdminMessage => T("当前通过远程连接管理此网关。将 admin_http_enabled 设为 false 后，WebUI、/api/admin/v1 及远程 /api/acp/v1 将立即关闭，后续只能在本机通过系统管道管理。确定继续吗？", "You're managing this gateway over a remote connection. With admin_http_enabled set to false, the WebUI, /api/admin/v1 and remote /api/acp/v1 close right away, and the gateway can only be managed on its own device through the system pipe. Continue?");
     public static string CloseRemoteAdminConfirm => T("确认关闭", "Close it");
-    public static string ConfigRestartRequired => T("部分网络或资源上限配置需重启服务后生效。", "Some network or limit settings take effect after a restart.");
+    public static string ConfigRestartRequired => T("部分重启敏感设置需重启服务后生效。", "Some restart-sensitive settings take effect after a restart.");
     public static string ConfigAppliedLive => T("配置已热生效，无需重启服务。", "The configuration took effect without a restart.");
     public static string ConfigSaved => T("配置已保存", "Configuration saved");
     public static string LocalServiceRestarted => T("本机服务已重启", "Local service restarted");

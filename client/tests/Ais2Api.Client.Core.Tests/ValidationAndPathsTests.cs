@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Text.Json;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Validation;
@@ -223,6 +224,27 @@ public sealed class ValidationAndPathsTests
         Assert.False(ConfigValidator.IsValidRemoteUrl(" https://mirror.example.com/", allowQuery: false));
         Assert.True(ConfigValidator.IsValidRemoteUrl("http://localhost:8080/", allowQuery: false));
         Assert.True(ConfigValidator.IsValidRemoteUrl("http://[::1]:8080/quota.json?v=1", allowQuery: true));
+
+        // model_defaults validation mirrors src/protocol.cpp validate_model_defaults().
+        var validDefaults = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+            """{"*":{"generation_config":{"temperature":0.7,"top_k":40,"stop_sequences":["END"]},"safety_settings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"}]}}""")!;
+        Assert.True(ConfigValidator.Validate(baseline with { ModelDefaults = validDefaults }).IsValid);
+
+        var badKeyDefaults = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+            """{"bad/model":{"generationConfig":{"temperature":0.5}}}""")!;
+        Assert.Contains(ConfigValidator.Validate(baseline with { ModelDefaults = badKeyDefaults }).Issues, i => i.Field == "model_defaults");
+
+        var unknownFieldDefaults = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+            """{"*":{"bogusField":123}}""")!;
+        Assert.Contains(ConfigValidator.Validate(baseline with { ModelDefaults = unknownFieldDefaults }).Issues, i => i.Field == "model_defaults");
+
+        var badTempDefaults = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+            """{"*":{"generationConfig":{"temperature":"hot"}}}""")!;
+        Assert.Contains(ConfigValidator.Validate(baseline with { ModelDefaults = badTempDefaults }).Issues, i => i.Field == "model_defaults");
+
+        var badSafetyDefaults = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+            """{"*":{"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT"}]}}""")!;
+        Assert.Contains(ConfigValidator.Validate(baseline with { ModelDefaults = badSafetyDefaults }).Issues, i => i.Field == "model_defaults");
     }
 
     [Fact]
