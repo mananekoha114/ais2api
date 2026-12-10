@@ -80,12 +80,15 @@ TEST_CASE("account backends map onto the gateways that serve them", "[router]") 
     CHECK(adopted_backend("") == "auto");
     for (auto stored : {"auto", "camoufox"})
         CHECK(effective_backend(stored, "camoufox", "windows-x64") == "camoufox");
-    CHECK(effective_backend("auto", "camoufox") == default_firefox_backend());
+    CHECK(effective_backend("auto", "auto") == default_firefox_backend());
+    CHECK(effective_backend("auto", "camoufox") == "camoufox");
     // Without the engine compiled in, Camoufox stands in for it.
     CHECK(effective_backend("spidermonkey", "camoufox") == (spidermonkey_available() ? "spidermonkey" : "camoufox"));
     CHECK(identity_family("spidermonkey") == "firefox");
-    CHECK(effective_backend("", "camoufox") == default_firefox_backend());
-    CHECK(effective_backend("unknown", "camoufox") == default_firefox_backend());
+    CHECK(effective_backend("", "auto") == default_firefox_backend());
+    CHECK(effective_backend("unknown", "auto") == default_firefox_backend());
+    CHECK(effective_backend("", "camoufox") == "camoufox");
+    CHECK(effective_backend("unknown", "camoufox") == "camoufox");
     CHECK(identity_family("auto") == "firefox");
     CHECK(identity_family("camoufox") == "firefox");
     CHECK(valid_account_backend("spidermonkey"));
