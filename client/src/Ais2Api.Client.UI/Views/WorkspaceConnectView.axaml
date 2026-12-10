@@ -13,6 +13,14 @@
   <UserControl.Resources>
     <!-- Card menu, shared by every card; its DataContext is the card it opens from. -->
     <MenuFlyout x:Key="GatewayCardMenu" x:DataType="vm:GatewayProfileItemViewModel" Placement="BottomEdgeAlignedRight">
+      <MenuItem Header="{x:Static l:Tr.EditProfile}"
+                IsVisible="{Binding CanEditProfile}"
+                Command="{Binding Owner.OpenEditGatewayCommand}"
+                CommandParameter="{Binding}">
+        <MenuItem.Icon>
+          <c:FluentIcon Icon="edit" />
+        </MenuItem.Icon>
+      </MenuItem>
       <MenuItem Header="{x:Static l:Tr.ConnectOnStartup}"
                 ToggleType="CheckBox"
                 IsChecked="{Binding AutoConnect, Mode=OneWay}"

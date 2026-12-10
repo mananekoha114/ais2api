@@ -450,12 +450,12 @@ public sealed class DiagnosticsBundleService
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    private static string SettingsJson(ClientSettings settings)
+    private string SettingsJson(ClientSettings settings)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
         {
-            // Every setting except the window position.
+            // Every setting except the window position and raw local filesystem paths/secrets.
             writer.WriteStartObject();
             writer.WriteNumber("version", settings.Version);
             writer.WriteString("theme", settings.Theme);
@@ -464,8 +464,35 @@ public sealed class DiagnosticsBundleService
             writer.WriteString("language", settings.Language);
             writer.WriteBoolean("close_to_tray", settings.CloseToTray);
             writer.WriteBoolean("auto_start_local_gateway", settings.AutoStartLocalGateway);
+            writer.WriteString("local_gateway_startup_mode", settings.ResolveLocalGatewayStartupMode());
+            writer.WriteBoolean("start_minimized", settings.StartMinimized);
+            writer.WriteString("tray_left_click_action", ClientSettingValues.NormalizeTrayLeftClickAction(settings.TrayLeftClickAction));
+            writer.WriteBoolean("has_local_gateway_executable_override", !string.IsNullOrWhiteSpace(settings.LocalGatewayExecutableOverride));
+            writer.WriteBoolean("has_local_gateway_config_file_override", !string.IsNullOrWhiteSpace(settings.LocalGatewayConfigFileOverride));
+            if (settings.LocalGatewayExtraEnv is { Count: > 0 } extraEnv)
+            {
+                writer.WriteStartObject("local_gateway_extra_env");
+                foreach ((string key, string value) in extraEnv.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                {
+                    string safeValue = ClientSettingValues.IsSensitiveEnvKey(key)
+                        ? "[REDACTED]"
+                        : _redactor.ScrubLine(value, 128);
+                    writer.WriteString(key, safeValue);
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteBoolean("reduced_motion", settings.ReducedMotion);
+            writer.WriteBoolean("page_transitions_enabled", settings.PageTransitionsEnabled);
+            writer.WriteBoolean("smooth_scroll_enabled", settings.SmoothScrollEnabled);
+            writer.WriteNumber("smooth_scroll_speed", settings.SmoothScrollSpeed);
+            writer.WriteBoolean("log_wrap_lines", settings.LogWrapLines);
+            writer.WriteNumber("log_font_size", settings.LogFontSize);
+            writer.WriteString("android_wake_lock_mode", ClientSettingValues.NormalizeWakeLockMode(settings.AndroidWakeLockMode));
             writer.WriteBoolean("pane_expanded", settings.PaneExpanded);
             writer.WriteStartObject("notifications");
+            writer.WriteBoolean("muted", settings.Notifications.Muted);
             writer.WriteBoolean("quota_exhausted", settings.Notifications.QuotaExhausted);
             writer.WriteBoolean("account_invalid", settings.Notifications.AccountInvalid);
             writer.WriteBoolean("backend_switched", settings.Notifications.BackendSwitched);

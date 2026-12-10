@@ -26,6 +26,8 @@ public interface ISystemIntegration
 
     ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default);
     ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
+    ValueTask SetAutoStartEnabledAsync(bool enabled, bool startMinimized, CancellationToken cancellationToken = default) =>
+        SetAutoStartEnabledAsync(enabled, cancellationToken);
     ValueTask<bool> ShowNotificationAsync(string title, string message, CancellationToken cancellationToken = default);
 
     ValueTask<bool> ShowNotificationAsync(

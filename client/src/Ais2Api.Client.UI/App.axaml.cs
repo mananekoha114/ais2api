@@ -28,6 +28,9 @@ public partial class Ais2ApiApp : Application
     public Func<MainShellViewModel>? ShellFactory { get; set; }
     public Action<Window, MainShellViewModel>? ConfigureDesktopWindow { get; set; }
 
+    /// <summary>When true on desktop, creates the shell and tray without showing the main window on launch.</summary>
+    public bool StartMinimized { get; set; }
+
     public override void Initialize()
     {
         // Styles animate RenderTransform (toasts, dialogs, the navigation indicator, page entrance).
@@ -68,7 +71,16 @@ public partial class Ais2ApiApp : Application
                     var window = new MainWindow(shellVm);
                     ConfigureDesktopWindow?.Invoke(window, shellVm);
                     window.Opened += (_, _) => _ = shellVm.RunStartupAsync();
-                    desktop.MainWindow = window;
+                    if (StartMinimized && shellVm.Context.SystemIntegration.SupportsTray)
+                    {
+                        desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                        _ = shellVm.RunStartupAsync();
+                    }
+                    else
+                    {
+                        desktop.MainWindow = window;
+                    }
+
                     break;
                 }
 

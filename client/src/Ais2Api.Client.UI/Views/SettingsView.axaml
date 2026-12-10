@@ -99,11 +99,13 @@
       <TextBlock Classes="section" Text="{x:Static l:Tr.SystemSection}" />
       <StackPanel Spacing="4">
         <c:SettingsCard Icon="play"
-                        Header="{x:Static l:Tr.AutoStartLocalGateway}"
-                        Description="{x:Static l:Tr.AutoStartLocalGatewayDescription}"
+                        Header="{x:Static l:Tr.LocalGatewayStartupModeHeader}"
+                        Description="{x:Static l:Tr.LocalGatewayStartupModeDescription}"
                         IsVisible="{Binding SupportsLocalGatewayHost}">
-          <ToggleSwitch IsChecked="{Binding AutoStartLocalGateway}"
-                        AutomationProperties.Name="{x:Static l:Tr.AutoStartLocalGateway}" />
+          <ComboBox MinWidth="240"
+                    ItemsSource="{Binding LocalGatewayStartupModeOptions}"
+                    SelectedIndex="{Binding LocalGatewayStartupModeIndex}"
+                    AutomationProperties.Name="{x:Static l:Tr.LocalGatewayStartupModeHeader}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="desktop"
                         Header="{x:Static l:Tr.CloseToTray}"
@@ -111,12 +113,62 @@
                         IsVisible="{Binding SupportsTray}">
           <ToggleSwitch IsChecked="{Binding CloseToTray}" AutomationProperties.Name="{x:Static l:Tr.CloseToTray}" />
         </c:SettingsCard>
+        <c:SettingsCard Icon="options"
+                        Header="{x:Static l:Tr.TrayLeftClickHeader}"
+                        Description="{x:Static l:Tr.TrayLeftClickDescription}"
+                        IsVisible="{Binding SupportsTray}">
+          <ComboBox MinWidth="220"
+                    ItemsSource="{Binding TrayLeftClickActionOptions}"
+                    SelectedIndex="{Binding TrayLeftClickActionIndex}"
+                    AutomationProperties.Name="{x:Static l:Tr.TrayLeftClickHeader}" />
+        </c:SettingsCard>
         <c:SettingsCard Icon="power"
                         Header="{x:Static l:Tr.StartAtLogin}"
                         Description="{x:Static l:Tr.StartAtLoginDescription}"
                         IsVisible="{Binding SupportsAutoStart}">
           <ToggleSwitch IsChecked="{Binding AutoStartEnabled}" AutomationProperties.Name="{x:Static l:Tr.StartAtLogin}" />
         </c:SettingsCard>
+        <c:SettingsCard Icon="eye_off"
+                        Header="{x:Static l:Tr.StartMinimizedHeader}"
+                        Description="{x:Static l:Tr.StartMinimizedDescription}"
+                        IsVisible="{Binding SupportsTray}">
+          <ToggleSwitch IsChecked="{Binding StartMinimized}" AutomationProperties.Name="{x:Static l:Tr.StartMinimizedHeader}" />
+        </c:SettingsCard>
+        <c:SettingsExpander Icon="settings"
+                            Header="{x:Static l:Tr.LocalGatewayOverridesHeading}"
+                            Description="{x:Static l:Tr.LocalGatewayOverridesDescription}"
+                            IsExpanded="{Binding IsLocalGatewayOverridesExpanded}"
+                            IsVisible="{Binding SupportsDesktopLocalGatewayOverrides}">
+          <c:SettingsCard Icon="desktop"
+                          Header="{x:Static l:Tr.LocalGatewayExeOverrideHeader}"
+                          Description="{x:Static l:Tr.LocalGatewayExeOverrideDescription}"
+                          IsStacked="True">
+            <TextBox Text="{Binding LocalGatewayExecutableOverride}"
+                     PlaceholderText="{x:Static l:Tr.AutoDetectPlaceholder}"
+                     AutomationProperties.Name="{x:Static l:Tr.LocalGatewayExeOverrideHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="document_text"
+                          Header="{x:Static l:Tr.LocalGatewayConfigOverrideHeader}"
+                          Description="{x:Static l:Tr.LocalGatewayConfigOverrideDescription}"
+                          IsStacked="True">
+            <TextBox Text="{Binding LocalGatewayConfigFileOverride}"
+                     PlaceholderText="{x:Static l:Tr.AutoDetectPlaceholder}"
+                     AutomationProperties.Name="{x:Static l:Tr.LocalGatewayConfigOverrideHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="code"
+                          Header="{x:Static l:Tr.LocalGatewayExtraEnvHeader}"
+                          Description="{x:Static l:Tr.LocalGatewayExtraEnvDescription}"
+                          IsStacked="True"
+                          ErrorText="{Binding LocalGatewayExtraEnvError}">
+            <TextBox AcceptsReturn="True"
+                     MinHeight="80"
+                     FontFamily="{StaticResource Ais.FontMono}"
+                     FontSize="12"
+                     Text="{Binding LocalGatewayExtraEnvText}"
+                     PlaceholderText="AIS2API_CONSOLE_FORMAT=json"
+                     AutomationProperties.Name="{x:Static l:Tr.LocalGatewayExtraEnvHeader}" />
+          </c:SettingsCard>
+        </c:SettingsExpander>
         <c:SettingsCard Icon="power"
                         Header="{x:Static l:Tr.AndroidBackground}"
                         Description="{Binding BatteryOptimizationStatusText}"
@@ -179,6 +231,17 @@
         </c:SettingsCard>
         <c:SettingsCard Icon="delete" Header="{x:Static l:Tr.ClearDiagnosticRecords}" Description="{x:Static l:Tr.ClearDiagnosticRecordsDescription}">
           <Button Content="{x:Static l:Tr.Clear}" Command="{Binding ClearDiagnosticRecordsCommand}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="desktop"
+                        Header="{x:Static l:Tr.ResetWindowPlacementHeader}"
+                        Description="{x:Static l:Tr.ResetWindowPlacementDescription}"
+                        IsVisible="{Binding SupportsDesktopWindowPlacement}">
+          <Button Content="{x:Static l:Tr.ResetWindowPlacementButton}" Command="{Binding ResetWindowPlacementCommand}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_reset"
+                        Header="{x:Static l:Tr.ResetClientSettingsHeader}"
+                        Description="{x:Static l:Tr.ResetClientSettingsDescription}">
+          <Button Classes="danger" Content="{x:Static l:Tr.ResetClientSettingsButton}" Command="{Binding ResetClientSettingsCommand}" />
         </c:SettingsCard>
       </StackPanel>
 

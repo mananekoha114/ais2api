@@ -27,9 +27,12 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
 {
     private const string WindowsRunSubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AutoStartAppName = "ais2api-client";
+    public const string MacOsLaunchAgentLabel = "io.github.mananekoha114.ais2api.client";
+    public const string MinimizedArgument = "--minimized";
 
     private readonly string _executablePath;
     private readonly string _linuxAutostartFile;
+    private readonly string _macOsLaunchAgentFile;
     private readonly MacOsNotificationSender _macOsNotifier = new();
     private readonly Lock _notifierLock = new();
     private LinuxDbusNotifier? _linuxNotifier;
@@ -39,7 +42,8 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
     public DesktopSystemIntegration(
         string? executablePathOverride = null,
         string? linuxAutostartDirOverride = null,
-        bool? linuxTrayProbeOverride = null)
+        bool? linuxTrayProbeOverride = null,
+        string? macOsLaunchAgentsDirOverride = null)
     {
         _executablePath = !string.IsNullOrWhiteSpace(executablePathOverride)
             ? Path.GetFullPath(executablePathOverride)
@@ -54,6 +58,11 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
                 "autostart");
         _linuxAutostartFile = Path.Combine(autostartDir, "ais2api-client.desktop");
 
+        string macLaunchAgentsDir = !string.IsNullOrWhiteSpace(macOsLaunchAgentsDirOverride)
+            ? macOsLaunchAgentsDirOverride
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "LaunchAgents");
+        _macOsLaunchAgentFile = Path.Combine(macLaunchAgentsDir, $"{MacOsLaunchAgentLabel}.plist");
+
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
         {
             SupportsTray = true;
@@ -67,12 +76,13 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
             SupportsTray = false;
         }
 
-        SupportsAutoStart = OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
+        SupportsAutoStart = OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
     }
 
     public bool SupportsTray { get; }
     public bool SupportsAutoStart { get; }
     public string LinuxAutostartFilePath => _linuxAutostartFile;
+    public string MacOsLaunchAgentFilePath => _macOsLaunchAgentFile;
 
     public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default)
     {
@@ -86,24 +96,39 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
             return ValueTask.FromResult(File.Exists(_linuxAutostartFile));
         }
 
+        if (OperatingSystem.IsMacOS())
+        {
+            return ValueTask.FromResult(File.Exists(_macOsLaunchAgentFile));
+        }
+
         return ValueTask.FromResult(false);
     }
 
-    public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
+        SetAutoStartEnabledAsync(enabled, startMinimized: false, cancellationToken);
+
+    public ValueTask SetAutoStartEnabledAsync(bool enabled, bool startMinimized, CancellationToken cancellationToken = default)
     {
         if (OperatingSystem.IsWindows())
         {
-            WindowsRegistrySetAutoStart(WindowsRunSubKey, AutoStartAppName, enabled ? $"\"{_executablePath}\"" : null);
+            string? commandLine = enabled ? BuildWindowsAutostartCommandLine(_executablePath, startMinimized) : null;
+            WindowsRegistrySetAutoStart(WindowsRunSubKey, AutoStartAppName, commandLine);
             return ValueTask.CompletedTask;
         }
 
         if (OperatingSystem.IsLinux())
         {
-            WriteLinuxAutostartEntry(_linuxAutostartFile, _executablePath, enabled);
+            WriteLinuxAutostartEntry(_linuxAutostartFile, _executablePath, enabled, startMinimized);
             return ValueTask.CompletedTask;
         }
 
-        throw new PlatformNotSupportedException("Auto-start toggle is supported on Windows and Linux.");
+        if (OperatingSystem.IsMacOS())
+        {
+            WriteMacOsLaunchAgent(_macOsLaunchAgentFile, _executablePath, enabled, startMinimized);
+            return ValueTask.CompletedTask;
+        }
+
+        throw new PlatformNotSupportedException("Auto-start toggle is supported on Windows, Linux, and macOS.");
     }
 
     internal void SetWindowsNotificationHandler(Func<SystemNotificationSeverity, string, string, bool>? handler)
@@ -209,7 +234,13 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
         }
     }
 
-    public static void WriteLinuxAutostartEntry(string desktopFilePath, string executablePath, bool enabled)
+    public static string BuildWindowsAutostartCommandLine(string executablePath, bool startMinimized = false) =>
+        startMinimized ? $"\"{executablePath}\" {MinimizedArgument}" : $"\"{executablePath}\"";
+
+    public static void WriteLinuxAutostartEntry(string desktopFilePath, string executablePath, bool enabled) =>
+        WriteLinuxAutostartEntry(desktopFilePath, executablePath, enabled, startMinimized: false);
+
+    public static void WriteLinuxAutostartEntry(string desktopFilePath, string executablePath, bool enabled, bool startMinimized)
     {
         if (!enabled)
         {
@@ -227,16 +258,67 @@ public sealed partial class DesktopSystemIntegration : ISystemIntegration, IDisp
             Directory.CreateDirectory(dir);
         }
 
+        string execLine = startMinimized
+            ? $"Exec=\"{executablePath}\" {MinimizedArgument}\n"
+            : $"Exec=\"{executablePath}\"\n";
         string content =
             "[Desktop Entry]\n" +
             "Type=Application\n" +
             "Name=ais2api\n" +
             "Comment=ais2api Cross-Platform Desktop Client\n" +
-            $"Exec=\"{executablePath}\"\n" +
+            execLine +
             "Terminal=false\n" +
             "X-GNOME-Autostart-enabled=true\n";
         File.WriteAllText(desktopFilePath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
+
+    public static void WriteMacOsLaunchAgent(string plistFilePath, string executablePath, bool enabled, bool startMinimized = false)
+    {
+        if (!enabled)
+        {
+            if (File.Exists(plistFilePath))
+            {
+                File.Delete(plistFilePath);
+            }
+
+            return;
+        }
+
+        string? dir = Path.GetDirectoryName(plistFilePath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        string escapedExe = EscapeXml(executablePath);
+        string minimizedArgXml = startMinimized
+            ? $"    <string>{MinimizedArgument}</string>\n"
+            : string.Empty;
+        string content =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
+            "<plist version=\"1.0\">\n" +
+            "<dict>\n" +
+            "  <key>Label</key>\n" +
+            $"  <string>{MacOsLaunchAgentLabel}</string>\n" +
+            "  <key>ProgramArguments</key>\n" +
+            "  <array>\n" +
+            $"    <string>{escapedExe}</string>\n" +
+            minimizedArgXml +
+            "  </array>\n" +
+            "  <key>RunAtLoad</key>\n" +
+            "  <true/>\n" +
+            "</dict>\n" +
+            "</plist>\n";
+        File.WriteAllText(plistFilePath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+    }
+
+    private static string EscapeXml(string text) =>
+        text.Replace("&", "&amp;", StringComparison.Ordinal)
+            .Replace("<", "&lt;", StringComparison.Ordinal)
+            .Replace(">", "&gt;", StringComparison.Ordinal)
+            .Replace("\"", "&quot;", StringComparison.Ordinal)
+            .Replace("'", "&apos;", StringComparison.Ordinal);
 
     /// <summary>
     /// Probes the Linux session DBus bus for <c>org.kde.StatusNotifierWatcher</c> so environments

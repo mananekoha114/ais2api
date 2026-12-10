@@ -77,6 +77,48 @@ public sealed class TrayServiceTests(TraySessionFixture fixture) : IClassFixture
         }, CancellationToken.None);
 
     [Fact]
+    public Task TrayPrimaryClick_RespectsActivateAndTogglePreference() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            (MainShellViewModel shell, _, _) = CreateShell();
+            try
+            {
+                var window = new Window { Width = 320, Height = 240 };
+                var lifetime = new ClassicDesktopStyleApplicationLifetime();
+                using var tray = new TrayService(
+                    window,
+                    shell,
+                    lifetime,
+                    static (_, _, _) => new CountingTrayPeer());
+
+                // Starting minimized (lifetime.MainWindow == null): primary click attaches & shows window.
+                Assert.Null(lifetime.MainWindow);
+                tray.HandlePrimaryTrayClick();
+                Assert.Same(window, lifetime.MainWindow);
+                Assert.True(window.IsVisible);
+
+                // Default 'activate' keeps the visible window visible on subsequent click.
+                tray.HandlePrimaryTrayClick();
+                Assert.True(window.IsVisible);
+
+                // 'toggle' hides the visible window and shows it again on the next click.
+                shell.Context.Settings.Update(s => s with { TrayLeftClickAction = ClientSettingValues.TrayLeftClickToggle });
+                tray.HandlePrimaryTrayClick();
+                Assert.False(window.IsVisible);
+
+                tray.HandlePrimaryTrayClick();
+                Assert.True(window.IsVisible);
+                window.Close();
+            }
+            finally
+            {
+                await shell.DisposeAsync();
+            }
+
+            return true;
+        }, CancellationToken.None);
+
+    [Fact]
     public Task AvaloniaTrayPeer_UpdatesMenuLanguageAndLocalServiceEnabledStates() =>
         fixture.Session.Dispatch(async () =>
         {

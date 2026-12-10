@@ -36,6 +36,8 @@ public static class Program
             return RunHeadlessSmoke();
         }
 
+        bool startMinimized = args.Any(static a => string.Equals(a, DesktopSystemIntegration.MinimizedArgument, StringComparison.OrdinalIgnoreCase));
+
         // 2. Enforce single-instance per client state directory; wake existing window if duplicate launch.
         var paths = new DesktopPlatformPaths();
         PlatformPaths resolved = paths.Resolve();
@@ -64,6 +66,7 @@ public static class Program
                 systemIntegration,
                 visibilitySource,
                 events,
+                startMinimized,
                 ts => trayService = ts,
                 sh => desktopShell = sh);
             return builder.StartWithClassicDesktopLifetime(args);
@@ -245,6 +248,7 @@ public static class Program
         DesktopSystemIntegration systemIntegration,
         DesktopWindowVisibilitySource visibilitySource,
         IClientEventLog events,
+        bool startMinimized,
         Action<TrayService> onTrayCreated,
         Action<MainShellViewModel> onShellCreated)
     {
@@ -252,6 +256,7 @@ public static class Program
             {
                 var app = new Ais2ApiApp
                 {
+                    StartMinimized = startMinimized,
                     ShellFactory = () =>
                     {
                         MainShellViewModel shell = CreateDesktopShell(paths, resolved, systemIntegration, visibilitySource, events);
@@ -294,10 +299,20 @@ public static class Program
     {
         ICredentialVault vault = DesktopCredentialVaultFactory.Create(resolved.ClientStateDir);
         var workspace = new MultiGatewayWorkspace(vault, isMacOsOverride: !paths.SupportsLocalGatewayHost);
-        IGatewayProcessHost? host = paths.SupportsLocalGatewayHost
-            ? new DesktopGatewayProcessHost(paths, events: events)
-            : null;
         IClientSettingsService settings = ClientSettingsService.ForStore(new ClientSettingsStore(resolved.ClientStateDir, events));
+        IGatewayProcessHost? host = paths.SupportsLocalGatewayHost
+            ? new DesktopGatewayProcessHost(
+                paths,
+                events: events,
+                overridesProvider: () =>
+                {
+                    ClientSettings current = settings.Current;
+                    return new LocalGatewayHostOverrides(
+                        current.LocalGatewayExecutableOverride,
+                        current.LocalGatewayConfigFileOverride,
+                        current.LocalGatewayExtraEnv);
+                })
+            : null;
         IWorkspaceStateService workspaceState = WorkspaceStateService.ForStore(new WorkspaceStore(resolved.ClientStateDir, events), workspace);
 
         var ctx = new UiAppContext

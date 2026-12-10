@@ -93,6 +93,26 @@ public sealed class ClientSettingsService : IClientSettingsService, IDisposable
                 return;
             }
 
+            // Keep legacy AutoStartLocalGateway and three-state LocalGatewayStartupMode synchronized
+            // regardless of which field a caller updated.
+            bool modeChanged = !string.Equals(next.LocalGatewayStartupMode, _current.LocalGatewayStartupMode, StringComparison.Ordinal);
+            bool boolChanged = next.AutoStartLocalGateway != _current.AutoStartLocalGateway;
+            if (boolChanged && !modeChanged)
+            {
+                next = next.WithLocalGatewayStartupMode(next.AutoStartLocalGateway
+                    ? ClientSettingValues.StartupStartOrAttach
+                    : ClientSettingValues.StartupManual);
+            }
+            else if (modeChanged && !boolChanged)
+            {
+                next = next.WithLocalGatewayStartupMode(next.LocalGatewayStartupMode);
+            }
+
+            if (next == _current)
+            {
+                return;
+            }
+
             _current = next;
             _dirty = true;
             _timer?.Change(SaveDelay, Timeout.InfiniteTimeSpan);

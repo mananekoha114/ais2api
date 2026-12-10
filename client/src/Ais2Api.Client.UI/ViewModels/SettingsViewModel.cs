@@ -75,8 +75,15 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         SelectedAccentOption = AccentOptions.FirstOrDefault(option => option.Accent == context.Theme.CurrentAccent);
         BackdropEnabled = context.Theme.BackdropEnabled;
         SelectedLanguage = ClientSettingValues.ParseLanguage(settings.Language);
-        AutoStartLocalGateway = settings.AutoStartLocalGateway;
+        string startupMode = settings.ResolveLocalGatewayStartupMode();
+        AutoStartLocalGateway = string.Equals(startupMode, ClientSettingValues.StartupStartOrAttach, StringComparison.Ordinal);
+        LocalGatewayStartupMode = startupMode;
         CloseToTray = settings.CloseToTray;
+        StartMinimized = settings.StartMinimized;
+        TrayLeftClickAction = ClientSettingValues.NormalizeTrayLeftClickAction(settings.TrayLeftClickAction);
+        LocalGatewayExecutableOverride = settings.LocalGatewayExecutableOverride ?? string.Empty;
+        LocalGatewayConfigFileOverride = settings.LocalGatewayConfigFileOverride ?? string.Empty;
+        LocalGatewayExtraEnvText = ClientSettingValues.FormatExtraEnvLines(settings.LocalGatewayExtraEnv);
         NotificationSettings notifications = settings.Notifications ?? new NotificationSettings();
         NotifyQuotaExhausted = notifications.QuotaExhausted;
         NotifyAccountInvalid = notifications.AccountInvalid;
@@ -95,10 +102,38 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     public override string Title => Tr.SettingsTitle;
 
     public bool SupportsLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
+    public bool SupportsDesktopLocalGatewayOverrides => SupportsLocalGatewayHost && !OperatingSystem.IsAndroid();
+    public bool SupportsDesktopWindowPlacement => !OperatingSystem.IsAndroid();
     public bool SupportsTray => Context.SystemIntegration.SupportsTray;
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
     public bool SupportsBatteryOptimizationGuide => Context.SystemIntegration.SupportsBatteryOptimizationGuide;
     public bool IsPersistentVaultAvailable => Context.CredentialVault.IsPersistentStorageAvailable;
+
+    public static readonly string[] LocalGatewayStartupModeValues =
+    [
+        ClientSettingValues.StartupStartOrAttach,
+        ClientSettingValues.StartupAttachOnly,
+        ClientSettingValues.StartupManual,
+    ];
+
+    public static readonly string[] TrayLeftClickActionValues =
+    [
+        ClientSettingValues.TrayLeftClickActivate,
+        ClientSettingValues.TrayLeftClickToggle,
+    ];
+
+    public IReadOnlyList<string> LocalGatewayStartupModeOptions =>
+    [
+        Tr.StartupModeStartOrAttach,
+        Tr.StartupModeAttachOnly,
+        Tr.StartupModeManual,
+    ];
+
+    public IReadOnlyList<string> TrayLeftClickActionOptions =>
+    [
+        Tr.TrayActionActivate,
+        Tr.TrayActionToggle,
+    ];
 
     /// <summary>Where the credential vault keeps the remote admin keys.</summary>
     public string VaultStorageText => IsPersistentVaultAvailable ? Tr.VaultPersistent : Tr.VaultMemoryOnly;
@@ -167,7 +202,57 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     private bool _autoStartLocalGateway = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LocalGatewayStartupModeIndex))]
+    private string _localGatewayStartupMode = ClientSettingValues.StartupStartOrAttach;
+
+    public int LocalGatewayStartupModeIndex
+    {
+        get => Math.Max(0, Array.IndexOf(LocalGatewayStartupModeValues, LocalGatewayStartupMode));
+        set
+        {
+            if (value >= 0 && value < LocalGatewayStartupModeValues.Length)
+            {
+                LocalGatewayStartupMode = LocalGatewayStartupModeValues[value];
+            }
+        }
+    }
+
+    [ObservableProperty]
     private bool _closeToTray = true;
+
+    [ObservableProperty]
+    private bool _startMinimized;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TrayLeftClickActionIndex))]
+    private string _trayLeftClickAction = ClientSettingValues.TrayLeftClickActivate;
+
+    public int TrayLeftClickActionIndex
+    {
+        get => Math.Max(0, Array.IndexOf(TrayLeftClickActionValues, TrayLeftClickAction));
+        set
+        {
+            if (value >= 0 && value < TrayLeftClickActionValues.Length)
+            {
+                TrayLeftClickAction = TrayLeftClickActionValues[value];
+            }
+        }
+    }
+
+    [ObservableProperty]
+    private string _localGatewayExecutableOverride = string.Empty;
+
+    [ObservableProperty]
+    private string _localGatewayConfigFileOverride = string.Empty;
+
+    [ObservableProperty]
+    private string _localGatewayExtraEnvText = string.Empty;
+
+    [ObservableProperty]
+    private string? _localGatewayExtraEnvError;
+
+    [ObservableProperty]
+    private bool _isLocalGatewayOverridesExpanded;
 
     [ObservableProperty]
     private bool _notifyQuotaExhausted = true;
@@ -208,6 +293,10 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         OssNotices.Clear();
         AddOssNotices();
         BatteryOptimizationStatusText = DescribeBatteryOptimization(IsIgnoringBatteryOptimizations);
+        OnPropertyChanged(nameof(LocalGatewayStartupModeOptions));
+        OnPropertyChanged(nameof(LocalGatewayStartupModeIndex));
+        OnPropertyChanged(nameof(TrayLeftClickActionOptions));
+        OnPropertyChanged(nameof(TrayLeftClickActionIndex));
     }
 
     private static string DescribeBatteryOptimization(bool ignoring) =>
@@ -306,7 +395,31 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     {
         if (_initialized && !_syncingSettings)
         {
-            Context.Settings.Update(settings => settings with { AutoStartLocalGateway = value });
+            string mode = value ? ClientSettingValues.StartupStartOrAttach : ClientSettingValues.StartupManual;
+            LocalGatewayStartupMode = mode;
+        }
+    }
+
+    partial void OnLocalGatewayStartupModeChanged(string value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            string normalized = ClientSettingValues.NormalizeLocalGatewayStartupMode(value);
+            bool autoStartMirror = string.Equals(normalized, ClientSettingValues.StartupStartOrAttach, StringComparison.Ordinal);
+            _syncingSettings = true;
+            try
+            {
+                if (AutoStartLocalGateway != autoStartMirror)
+                {
+                    AutoStartLocalGateway = autoStartMirror;
+                }
+            }
+            finally
+            {
+                _syncingSettings = false;
+            }
+
+            Context.Settings.Update(settings => settings.WithLocalGatewayStartupMode(normalized));
         }
     }
 
@@ -316,6 +429,62 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         {
             Context.Settings.Update(settings => settings with { CloseToTray = value });
         }
+    }
+
+    partial void OnStartMinimizedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with { StartMinimized = value });
+            if (AutoStartEnabled && SupportsAutoStart)
+            {
+                _ = SyncAutoStartEntryAsync(enabled: true, startMinimized: value);
+            }
+        }
+    }
+
+    partial void OnTrayLeftClickActionChanged(string value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            string normalized = ClientSettingValues.NormalizeTrayLeftClickAction(value);
+            Context.Settings.Update(settings => settings with { TrayLeftClickAction = normalized });
+        }
+    }
+
+    partial void OnLocalGatewayExecutableOverrideChanged(string value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            string? trimmed = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            Context.Settings.Update(settings => settings with { LocalGatewayExecutableOverride = trimmed });
+        }
+    }
+
+    partial void OnLocalGatewayConfigFileOverrideChanged(string value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            string? trimmed = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            Context.Settings.Update(settings => settings with { LocalGatewayConfigFileOverride = trimmed });
+        }
+    }
+
+    partial void OnLocalGatewayExtraEnvTextChanged(string value)
+    {
+        if (!_initialized || _syncingSettings)
+        {
+            return;
+        }
+
+        if (!ClientSettingValues.TryParseExtraEnvLines(value, out Dictionary<string, string>? parsed, out string? badLine))
+        {
+            LocalGatewayExtraEnvError = Tr.LocalGatewayExtraEnvInvalidLine(badLine ?? string.Empty);
+            return;
+        }
+
+        LocalGatewayExtraEnvError = null;
+        Context.Settings.Update(settings => settings with { LocalGatewayExtraEnv = parsed });
     }
 
     partial void OnNotifyQuotaExhaustedChanged(bool value)
@@ -376,8 +545,14 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     private void OnSettingsChanged()
     {
         ClientSettings current = Context.Settings.Current;
-        bool autoStartLocal = current.AutoStartLocalGateway;
+        string startupMode = current.ResolveLocalGatewayStartupMode();
+        bool autoStartLocal = string.Equals(startupMode, ClientSettingValues.StartupStartOrAttach, StringComparison.Ordinal);
         bool closeToTray = current.CloseToTray;
+        bool startMinimized = current.StartMinimized;
+        string trayAction = ClientSettingValues.NormalizeTrayLeftClickAction(current.TrayLeftClickAction);
+        string exeOverride = current.LocalGatewayExecutableOverride ?? string.Empty;
+        string cfgOverride = current.LocalGatewayConfigFileOverride ?? string.Empty;
+        string envText = ClientSettingValues.FormatExtraEnvLines(current.LocalGatewayExtraEnv);
         NotificationSettings notifications = current.Notifications ?? new NotificationSettings();
         Context.Dispatcher.Post(() =>
         {
@@ -389,9 +564,39 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
                     AutoStartLocalGateway = autoStartLocal;
                 }
 
+                if (!string.Equals(LocalGatewayStartupMode, startupMode, StringComparison.Ordinal))
+                {
+                    LocalGatewayStartupMode = startupMode;
+                }
+
                 if (CloseToTray != closeToTray)
                 {
                     CloseToTray = closeToTray;
+                }
+
+                if (StartMinimized != startMinimized)
+                {
+                    StartMinimized = startMinimized;
+                }
+
+                if (!string.Equals(TrayLeftClickAction, trayAction, StringComparison.Ordinal))
+                {
+                    TrayLeftClickAction = trayAction;
+                }
+
+                if (!string.Equals(LocalGatewayExecutableOverride, exeOverride, StringComparison.Ordinal))
+                {
+                    LocalGatewayExecutableOverride = exeOverride;
+                }
+
+                if (!string.Equals(LocalGatewayConfigFileOverride, cfgOverride, StringComparison.Ordinal))
+                {
+                    LocalGatewayConfigFileOverride = cfgOverride;
+                }
+
+                if (LocalGatewayExtraEnvError is null && !string.Equals(LocalGatewayExtraEnvText, envText, StringComparison.Ordinal))
+                {
+                    LocalGatewayExtraEnvText = envText;
                 }
 
                 if (NotifyQuotaExhausted != notifications.QuotaExhausted)
@@ -518,6 +723,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     public Task ToggleAutoStartAsync()
     {
         bool enabled = AutoStartEnabled;
+        bool minimized = StartMinimized;
         return RunSafelyAsync(async () =>
         {
             try
@@ -527,7 +733,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
                     throw new PlatformNotSupportedException(Tr.AutoStartUnsupported);
                 }
 
-                await Context.SystemIntegration.SetAutoStartEnabledAsync(enabled).ConfigureAwait(false);
+                await Context.SystemIntegration.SetAutoStartEnabledAsync(enabled, minimized).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -536,6 +742,75 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
             }
         }, enabled ? Tr.AutoStartEnabled : Tr.AutoStartDisabled);
     }
+
+    private Task SyncAutoStartEntryAsync(bool enabled, bool startMinimized) => RunSafelyAsync(async () =>
+    {
+        if (!SupportsAutoStart)
+        {
+            return;
+        }
+
+        await Context.SystemIntegration.SetAutoStartEnabledAsync(enabled, startMinimized).ConfigureAwait(false);
+    });
+
+    [RelayCommand]
+    public void ResetWindowPlacement()
+    {
+        Context.Settings.Update(static settings => settings with { Window = null });
+        Context.RequestWindowPlacementReset();
+        Context.Notifications.Notify(NotificationSeverity.Success, Tr.WindowPlacementReset, string.Empty);
+    }
+
+    [RelayCommand]
+    public Task ResetClientSettingsAsync() => RunSafelyAsync(async () =>
+    {
+        bool confirmed = await Context.Dialogs.ConfirmAsync(
+                Tr.ResetClientSettingsHeader,
+                Tr.ResetClientSettingsMessage,
+                Tr.ResetClientSettingsButton)
+            .ConfigureAwait(false);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        ClientSettings defaults = new ClientSettings().Normalize();
+        Context.Settings.Update(_ => defaults);
+
+        if (AutoStartEnabled && SupportsAutoStart)
+        {
+            try
+            {
+                await Context.SystemIntegration.SetAutoStartEnabledAsync(true, defaults.StartMinimized).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort autostart flag sync during reset.
+            }
+        }
+
+        Context.Dispatcher.Post(() =>
+        {
+            _syncingSettings = true;
+            try
+            {
+                LocalGatewayExtraEnvError = null;
+                SelectedThemeMode = ClientSettingsMapping.ParseTheme(defaults.Theme);
+                SelectedAccentOption = AccentOptions.FirstOrDefault(o => o.Accent == ClientSettingsMapping.ParseAccent(defaults.Accent));
+                BackdropEnabled = ClientSettingsMapping.ParseBackdrop(defaults.Backdrop);
+                SelectedLanguage = ClientSettingValues.ParseLanguage(defaults.Language);
+            }
+            finally
+            {
+                _syncingSettings = false;
+            }
+
+            Context.Theme.ApplyTheme(ClientSettingsMapping.ParseTheme(defaults.Theme));
+            Context.Theme.ApplyAccent(ClientSettingsMapping.ParseAccent(defaults.Accent));
+            Context.Theme.ApplyBackdrop(ClientSettingsMapping.ParseBackdrop(defaults.Backdrop));
+            Locale.Set(ClientSettingValues.ParseLanguage(defaults.Language));
+        });
+    }, Tr.ClientSettingsReset);
 
     [RelayCommand]
     public async Task CopyTextAsync(string? text)

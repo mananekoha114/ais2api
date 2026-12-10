@@ -362,4 +362,60 @@ public sealed class DesktopPlatformTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task AutostartMinimized_MacOsLaunchAgent_AndHostOverridesTryAttach_Work()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ais2api-d5-desktop-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 1. Windows command line, Linux .desktop, and macOS LaunchAgent .plist with --minimized.
+            Assert.Equal("\"C:\\app\\ais2api-client.exe\"", DesktopSystemIntegration.BuildWindowsAutostartCommandLine(@"C:\app\ais2api-client.exe", startMinimized: false));
+            Assert.Equal("\"C:\\app\\ais2api-client.exe\" --minimized", DesktopSystemIntegration.BuildWindowsAutostartCommandLine(@"C:\app\ais2api-client.exe", startMinimized: true));
+
+            string desktopFile = Path.Combine(tempDir, "autostart", "ais2api-client.desktop");
+            DesktopSystemIntegration.WriteLinuxAutostartEntry(desktopFile, "/opt/ais2api/ais2api-client", enabled: true, startMinimized: true);
+            Assert.Contains("Exec=\"/opt/ais2api/ais2api-client\" --minimized", File.ReadAllText(desktopFile), StringComparison.Ordinal);
+            DesktopSystemIntegration.WriteLinuxAutostartEntry(desktopFile, "/opt/ais2api/ais2api-client", enabled: false, startMinimized: true);
+            Assert.False(File.Exists(desktopFile));
+
+            string plistFile = Path.Combine(tempDir, "LaunchAgents", $"{DesktopSystemIntegration.MacOsLaunchAgentLabel}.plist");
+            DesktopSystemIntegration.WriteMacOsLaunchAgent(plistFile, "/Applications/ais2api & Co.app/Contents/MacOS/ais2api-client", enabled: true, startMinimized: true);
+            string plist = File.ReadAllText(plistFile);
+            Assert.Contains(DesktopSystemIntegration.MacOsLaunchAgentLabel, plist, StringComparison.Ordinal);
+            Assert.Contains("/Applications/ais2api &amp; Co.app/Contents/MacOS/ais2api-client", plist, StringComparison.Ordinal);
+            Assert.Contains("<string>--minimized</string>", plist, StringComparison.Ordinal);
+            Assert.Contains("<key>RunAtLoad</key>", plist, StringComparison.Ordinal);
+
+            DesktopSystemIntegration.WriteMacOsLaunchAgent(plistFile, "/Applications/ais2api.app/Contents/MacOS/ais2api-client", enabled: true, startMinimized: false);
+            Assert.DoesNotContain("--minimized", File.ReadAllText(plistFile), StringComparison.Ordinal);
+
+            DesktopSystemIntegration.WriteMacOsLaunchAgent(plistFile, "/Applications/ais2api.app/Contents/MacOS/ais2api-client", enabled: false);
+            Assert.False(File.Exists(plistFile));
+
+            // 2. DesktopGatewayProcessHost dynamic config override and TryAttachAsync when nothing is listening.
+            string customConfigDir = Path.Combine(tempDir, "custom");
+            Directory.CreateDirectory(customConfigDir);
+            string customConfig = Path.Combine(customConfigDir, "config.json");
+            File.WriteAllText(customConfig, """{"data_dir":"./custom-data"}""");
+
+            var paths = new DesktopPlatformPaths(appDir: tempDir, localAppDataOverride: tempDir);
+            await using var host = new DesktopGatewayProcessHost(
+                paths,
+                overridesProvider: () => new LocalGatewayHostOverrides(
+                    ExecutablePath: null,
+                    ConfigFile: customConfig,
+                    ExtraEnvironment: new Dictionary<string, string> { ["AIS2API_CONSOLE_FORMAT"] = "json" }));
+
+            Assert.Equal(Path.GetFullPath(customConfig), host.Paths.ConfigFile);
+            Assert.Equal(Path.GetFullPath(Path.Combine(customConfigDir, "custom-data")), host.Paths.DataDir);
+            Assert.Null(await host.TryAttachAsync());
+            Assert.False(host.CurrentState.Running);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

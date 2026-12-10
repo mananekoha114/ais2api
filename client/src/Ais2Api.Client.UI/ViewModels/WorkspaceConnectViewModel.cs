@@ -37,7 +37,7 @@ public static class GatewayConnectionDisplay
 /// <summary>A saved gateway profile on the workspace page; updated in place as its connection changes.</summary>
 public sealed partial class GatewayProfileItemViewModel : ObservableObject
 {
-    private readonly string _savedName;
+    private string _savedName;
 
     public GatewayProfileItemViewModel(WorkspaceConnectViewModel owner, GatewayWorkspaceEntry entry, bool isActive)
     {
@@ -59,11 +59,12 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
     public GatewayProfileKind Kind { get; }
     public string KindLabel => Kind == GatewayProfileKind.LocalIpc ? Tr.LocalIpcKind : Tr.RemoteWssKind;
     public string Icon => Kind == GatewayProfileKind.LocalIpc ? "server" : "cloud";
-    public string EndpointDisplay { get; }
+    public string EndpointDisplay { get; private set; }
     public string Description => $"{KindLabel} · {EndpointDisplay}";
     public bool IsInsecureCleartext =>
         Kind == GatewayProfileKind.RemoteWss &&
         GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(EndpointDisplay);
+    public bool CanEditProfile => Kind == GatewayProfileKind.RemoteWss;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConnected), nameof(Tone), nameof(StateText))]
@@ -88,6 +89,26 @@ public sealed partial class GatewayProfileItemViewModel : ObservableObject
 
     public void Update(GatewayWorkspaceEntry entry, bool isActive)
     {
+        bool nameChanged = !string.Equals(_savedName, entry.Profile.Name, StringComparison.Ordinal);
+        string nextEndpoint = entry.Profile.Kind == GatewayProfileKind.LocalIpc
+            ? entry.Profile.DataDir ?? "Local IPC"
+            : entry.Profile.RemoteEndpoint ?? string.Empty;
+        bool endpointChanged = !string.Equals(EndpointDisplay, nextEndpoint, StringComparison.Ordinal);
+
+        if (nameChanged)
+        {
+            _savedName = entry.Profile.Name;
+            OnPropertyChanged(nameof(Name));
+        }
+
+        if (endpointChanged)
+        {
+            EndpointDisplay = nextEndpoint;
+            OnPropertyChanged(nameof(EndpointDisplay));
+            OnPropertyChanged(nameof(Description));
+            OnPropertyChanged(nameof(IsInsecureCleartext));
+        }
+
         ConnectionState = entry.ConnectionState;
         LastError = entry.LastError ?? string.Empty;
         IsActive = isActive;
@@ -212,6 +233,47 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRe
             Content = AddGateway,
             PrimaryText = Tr.AddAndConnect,
             IsWide = true,
+        });
+    }
+
+    /// <summary>Opens the edit &amp; re-authenticate dialog for a saved remote gateway profile.</summary>
+    [RelayCommand]
+    public async Task OpenEditGatewayAsync(GatewayProfileItemViewModel? item)
+    {
+        if (item is null || !item.CanEditProfile)
+        {
+            return;
+        }
+
+        GatewayWorkspaceEntry? entry = Context.Workspace.GetGateway(item.Id);
+        if (entry is null || entry.Profile.Kind != GatewayProfileKind.RemoteWss)
+        {
+            return;
+        }
+
+        bool hasSavedCredential = false;
+        if (!string.IsNullOrWhiteSpace(entry.Profile.CredentialKey))
+        {
+            try
+            {
+                string? secret = await Context.CredentialVault.LoadSecretAsync(entry.Profile.CredentialKey).ConfigureAwait(false);
+                hasSavedCredential = !string.IsNullOrEmpty(secret);
+            }
+            catch
+            {
+                hasSavedCredential = false;
+            }
+        }
+
+        Context.Dispatcher.Post(() =>
+        {
+            AddGateway.Edit(entry.Profile, hasSavedCredential);
+            _ = Context.Dialogs.ShowAsync(new DialogRequest(Tr.EditRemoteGateway, string.Empty)
+            {
+                Content = AddGateway,
+                PrimaryText = Tr.SaveAndReconnect,
+                IsWide = true,
+            });
         });
     }
 
@@ -382,6 +444,61 @@ public sealed partial class WorkspaceConnectViewModel : ModuleViewModelBase, IRe
             Context.Dispatcher.Post(RefreshProfiles);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Verifies a connection using the edited remote gateway details and atomically updates the profile,
+    /// credential vault, and live session. On verification failure the existing profile and vault remain untouched.
+    /// </summary>
+    internal async Task<AcpSessionClient> EditRemoteGatewayAsync(
+        string profileId,
+        string name,
+        string endpoint,
+        string adminKey,
+        bool remember,
+        bool allowInsecureCleartext = false)
+    {
+        GatewayWorkspaceEntry entry = Context.Workspace.GetGateway(profileId)
+            ?? throw new KeyNotFoundException($"Gateway profile '{profileId}' not found.");
+        if (entry.Profile.Kind != GatewayProfileKind.RemoteWss)
+        {
+            throw new InvalidOperationException("Only remote WSS profiles can be edited.");
+        }
+
+        endpoint = endpoint.Trim();
+        if (string.IsNullOrWhiteSpace(endpoint) || !Uri.TryCreate(endpoint, UriKind.Absolute, out _))
+        {
+            throw new InvalidOperationException(Tr.EnterRemoteAddress);
+        }
+
+        if (GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(endpoint) && !allowInsecureCleartext)
+        {
+            throw new InvalidOperationException(Tr.InsecureCleartextBlocked);
+        }
+
+        string? effectiveKey = !string.IsNullOrEmpty(adminKey) ? adminKey : null;
+        if (effectiveKey is null && !string.IsNullOrWhiteSpace(entry.Profile.CredentialKey))
+        {
+            effectiveKey = await Context.CredentialVault.LoadSecretAsync(entry.Profile.CredentialKey).ConfigureAwait(false);
+        }
+
+        if (string.IsNullOrEmpty(effectiveKey))
+        {
+            throw new InvalidOperationException(Tr.RemoteNeedsAdminKey);
+        }
+
+        GatewayProfile updatedProfile = entry.Profile with
+        {
+            Name = string.IsNullOrWhiteSpace(name) ? endpoint : name.Trim(),
+            RemoteEndpoint = endpoint,
+            AllowInsecureCleartext = allowInsecureCleartext,
+        };
+
+        AcpSessionClient session = await Context.Workspace
+            .UpdateAndReconnectRemoteProfileAsync(updatedProfile, effectiveKey, remember)
+            .ConfigureAwait(false);
+        Context.Workspace.SetActiveGateway(profileId);
+        return session;
     }
 
     /// <summary>Refreshes the cards and hands a new connection to the shell.</summary>

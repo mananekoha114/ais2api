@@ -31,6 +31,12 @@ public sealed record GatewayBootstrapResult
     public bool AttachedExternal { get; init; }
 }
 
+/// <summary>Desktop-only optional overrides for the hosted local gateway process.</summary>
+public sealed record LocalGatewayHostOverrides(
+    string? ExecutablePath = null,
+    string? ConfigFile = null,
+    IReadOnlyDictionary<string, string>? ExtraEnvironment = null);
+
 /// <summary>
 /// Platform abstraction for hosting or attaching to a local <c>ais2api</c> gateway process/service
 /// (Desktop Win/Linux child process in M4, Android ForegroundService in M5; unsupported on macOS).
@@ -60,6 +66,14 @@ public interface IGatewayProcessHost : IAsyncDisposable
         CancellationToken cancellationToken = default);
 
     Task<GatewayBootstrapResult> StartOrAttachAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Probes an already running local gateway over ACP IPC and attaches to it without spawning a new
+    /// process; returns <see langword="null"/> when no local gateway is listening.
+    /// </summary>
+    Task<GatewayBootstrapResult?> TryAttachAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<GatewayBootstrapResult?>(null);
+
     Task StopOwnedAsync(CancellationToken cancellationToken = default);
     Task StopExternalAsync(CancellationToken cancellationToken = default);
     Task RestartAsync(CancellationToken cancellationToken = default);

@@ -12,6 +12,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
@@ -1639,7 +1640,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
             if (!onboarding.CompletedSetup)
             {
                 _context.WorkspaceState.CompleteOnboarding();
-                _context.Settings.Update(static settings => settings with { AutoStartLocalGateway = false });
+                _context.Settings.Update(static settings => settings.WithLocalGatewayStartupMode(ClientSettingValues.StartupManual));
                 return;
             }
 
@@ -1660,23 +1661,29 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         string? savedActiveId = _context.Workspace.ActiveGatewayId;
         string? firstConnectedId = null;
 
-        if (_context.Settings.Current.AutoStartLocalGateway &&
+        string localStartupMode = _context.Settings.Current.ResolveLocalGatewayStartupMode();
+        if (localStartupMode != ClientSettingValues.StartupManual &&
             _context.LocalGatewayHost is { IsSupported: true } host &&
             _context.Workspace.SupportsLocalGateways)
         {
             try
             {
-                GatewayBootstrapResult bootstrap = await host.StartOrAttachAsync(cancellationToken).ConfigureAwait(false);
-                string effectiveDataDir = !string.IsNullOrWhiteSpace(bootstrap.DataDir)
-                    ? bootstrap.DataDir
-                    : PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
-                SyncLocalProfileDataDir(effectiveDataDir);
+                GatewayBootstrapResult? bootstrap = string.Equals(localStartupMode, ClientSettingValues.StartupAttachOnly, StringComparison.Ordinal)
+                    ? await host.TryAttachAsync(cancellationToken).ConfigureAwait(false)
+                    : await host.StartOrAttachAsync(cancellationToken).ConfigureAwait(false);
+                if (bootstrap is not null)
+                {
+                    string effectiveDataDir = !string.IsNullOrWhiteSpace(bootstrap.DataDir)
+                        ? bootstrap.DataDir
+                        : PathResolutionRules.ResolveEffectiveDataDir(host.Paths.ConfigFile, host.Paths.DataDir);
+                    SyncLocalProfileDataDir(effectiveDataDir);
 
-                await _context.Workspace.ConnectAsync(
-                        WorkspaceConnectViewModel.LocalProfileId,
-                        cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-                firstConnectedId ??= WorkspaceConnectViewModel.LocalProfileId;
+                    await _context.Workspace.ConnectAsync(
+                            WorkspaceConnectViewModel.LocalProfileId,
+                            cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
+                    firstConnectedId ??= WorkspaceConnectViewModel.LocalProfileId;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

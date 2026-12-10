@@ -7,6 +7,8 @@
 using System.Text.RegularExpressions;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.Core.Settings;
+using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
@@ -176,6 +178,87 @@ public sealed partial class SettingsTests
         var (macCtx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException(), isMacOs: true);
         var macSettings = new SettingsViewModel(macCtx);
         Assert.False(macSettings.SupportsLocalGatewayHost);
+    }
+
+    [Fact]
+    public async Task BatchD5Part1_StartupModes_MinimizedAutostart_Overrides_AndResets_Work()
+    {
+        var (ctx, dialogs, _, theme, sys, host) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        ctx.WorkspaceState.CompleteOnboarding();
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = "remote-keep",
+            Name = "KeepMe",
+            Kind = GatewayProfileKind.RemoteWss,
+            RemoteEndpoint = "wss://keep.example.com/api/acp/v1",
+            CredentialKey = "gateway:remote-keep:admin_key",
+            AutoConnect = false,
+        });
+        await ctx.CredentialVault.SaveSecretAsync("gateway:remote-keep:admin_key", "KeepSecret!2026");
+
+        await using var shell = new MainShellViewModel(ctx);
+        SettingsViewModel settings = shell.Settings;
+
+        // 1. Three-state startup mode syncs with legacy AutoStartLocalGateway and RunStartupAsync attach_only.
+        settings.LocalGatewayStartupModeIndex = 1; // attach_only
+        Assert.Equal(ClientSettingValues.StartupAttachOnly, ctx.Settings.Current.LocalGatewayStartupMode);
+        Assert.False(ctx.Settings.Current.AutoStartLocalGateway);
+
+        host.TryAttachSucceeds = false;
+        await shell.RunStartupAsync();
+        Assert.Equal(1, host.TryAttachCount);
+        Assert.Equal(0, host.StartOrAttachCount);
+
+        // 2. StartMinimized syncs --minimized to autostart entry when autostart is enabled.
+        settings.AutoStartEnabled = true;
+        Assert.True(sys.AutoStartValue);
+        Assert.False(sys.LastAutoStartMinimized);
+
+        settings.StartMinimized = true;
+        Assert.True(ctx.Settings.Current.StartMinimized);
+        Assert.True(sys.LastAutoStartMinimized);
+
+        // 3. Tray left click action and host overrides (with env validation).
+        settings.TrayLeftClickActionIndex = 1; // toggle
+        Assert.Equal(ClientSettingValues.TrayLeftClickToggle, ctx.Settings.Current.TrayLeftClickAction);
+
+        settings.LocalGatewayExecutableOverride = " /opt/custom/ais2api ";
+        settings.LocalGatewayConfigFileOverride = " /etc/ais2api/custom.json ";
+        Assert.Equal("/opt/custom/ais2api", ctx.Settings.Current.LocalGatewayExecutableOverride);
+        Assert.Equal("/etc/ais2api/custom.json", ctx.Settings.Current.LocalGatewayConfigFileOverride);
+
+        settings.LocalGatewayExtraEnvText = "INVALID_LINE_NO_EQUALS";
+        Assert.NotNull(settings.LocalGatewayExtraEnvError);
+        Assert.Null(ctx.Settings.Current.LocalGatewayExtraEnv);
+
+        settings.LocalGatewayExtraEnvText = "# comment\nAIS2API_CONSOLE_FORMAT=json\nAIS2API_API_KEY=super-secret-value";
+        Assert.Null(settings.LocalGatewayExtraEnvError);
+        Assert.Equal("json", ctx.Settings.Current.LocalGatewayExtraEnv!["AIS2API_CONSOLE_FORMAT"]);
+        Assert.Equal("super-secret-value", ctx.Settings.Current.LocalGatewayExtraEnv["AIS2API_API_KEY"]);
+
+        // 4. ResetWindowPlacement clears Window and raises the window reset event.
+        ctx.Settings.Update(s => s with { Window = new WindowPlacement { X = 10, Y = 20, Width = 800, Height = 600 } });
+        int resetEvents = 0;
+        ctx.WindowPlacementResetRequested += () => resetEvents++;
+        settings.ResetWindowPlacementCommand.Execute(null);
+        Assert.Null(ctx.Settings.Current.Window);
+        Assert.Equal(1, resetEvents);
+
+        // 5. ResetClientSettings restores defaults while preserving gateway profiles and credentials.
+        settings.ThemeIndex = 2; // dark
+        dialogs.ConfirmResult = true;
+        await settings.ResetClientSettingsAsync();
+
+        Assert.Equal("system", ctx.Settings.Current.Theme);
+        Assert.Equal(ClientThemeMode.System, theme.CurrentMode);
+        Assert.Equal(ClientSettingValues.StartupStartOrAttach, ctx.Settings.Current.ResolveLocalGatewayStartupMode());
+        Assert.False(ctx.Settings.Current.StartMinimized);
+        Assert.False(sys.LastAutoStartMinimized);
+        Assert.Equal(ClientSettingValues.TrayLeftClickActivate, ctx.Settings.Current.TrayLeftClickAction);
+        Assert.Null(ctx.Settings.Current.LocalGatewayExecutableOverride);
+        Assert.Null(ctx.Settings.Current.LocalGatewayExtraEnv);
+        Assert.NotNull(ctx.Workspace.GetGateway("remote-keep"));
+        Assert.Equal("KeepSecret!2026", await ctx.CredentialVault.LoadSecretAsync("gateway:remote-keep:admin_key"));
     }
 
     private static string? FindRepositoryFile(string name)

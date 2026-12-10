@@ -408,6 +408,11 @@ public sealed class TrayService : IDisposable
 
     public void ShowAndActivateWindow()
     {
+        if (_desktopLifetime.MainWindow is null)
+        {
+            _desktopLifetime.MainWindow = _mainWindow;
+        }
+
         if (!_mainWindow.IsVisible)
         {
             _mainWindow.Show();
@@ -419,6 +424,20 @@ public sealed class TrayService : IDisposable
         }
 
         _mainWindow.Activate();
+    }
+
+    internal void HandlePrimaryTrayClick()
+    {
+        string action = Ais2Api.Client.Core.Settings.ClientSettingValues.NormalizeTrayLeftClickAction(
+            _shell.Context.Settings.Current.TrayLeftClickAction);
+        if (string.Equals(action, Ais2Api.Client.Core.Settings.ClientSettingValues.TrayLeftClickToggle, StringComparison.Ordinal))
+        {
+            ToggleWindowVisibility();
+        }
+        else
+        {
+            ShowAndActivateWindow();
+        }
     }
 
     public bool ShowNotification(SystemNotificationSeverity severity, string title, string message) =>
@@ -481,7 +500,7 @@ public sealed class TrayService : IDisposable
         }
 
         var callbacks = new TrayPeerCallbacks(
-            OnActivateWindow: ShowAndActivateWindow,
+            OnActivateWindow: HandlePrimaryTrayClick,
             OnToggleWindowVisibility: ToggleWindowVisibility,
             OnStartLocalService: () => _ = _shell.StartLocalServiceAsync(),
             OnStopLocalService: () => _ = _shell.StopLocalServiceAsync(),

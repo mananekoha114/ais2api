@@ -51,6 +51,14 @@ public sealed class UiAppContext
     /// <summary>The client's own event log for bug reports; drops events unless the host passes one.</summary>
     public IClientEventLog Diagnostics { get; init; } = ClientEventLog.Null;
 
+    /// <summary>Optional Android hook notified when <c>AndroidWakeLockMode</c> changes while the service runs.</summary>
+    public Action<string>? NotifyAndroidWakeLockModeChanged { get; init; }
+
+    /// <summary>Raised when the user requests resetting the desktop window's saved bounds and centering it.</summary>
+    public event Action? WindowPlacementResetRequested;
+
+    public void RequestWindowPlacementReset() => WindowPlacementResetRequested?.Invoke();
+
     public AcpSessionClient? ActiveSession => Workspace.GetActiveGateway()?.Session;
     public GatewayWorkspaceEntry? ActiveGateway => Workspace.GetActiveGateway();
 
