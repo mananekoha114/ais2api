@@ -18,6 +18,7 @@ using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -257,10 +258,15 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     // Changes with the source, so chunks still queued from the previous source's stream are dropped.
     private int _sourceGeneration;
+    private bool _syncingDisplaySettings;
 
     public LogsViewModel(UiAppContext context)
         : base(context, NavigationModule.Logs)
     {
+        ClientSettings settings = context.Settings.Current;
+        _wrapLines = settings.LogWrapLines;
+        _logFontSize = Math.Clamp(settings.LogFontSize, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        context.Settings.Changed += OnClientSettingsChanged;
         RebuildSourceOptions();
     }
 
@@ -298,6 +304,86 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     [ObservableProperty]
     private bool _hideRoutineHttp = true;
+
+    [ObservableProperty]
+    private bool _wrapLines;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LogFontSizeValue), nameof(LogFontSizeLabel), nameof(CanDecreaseLogFontSize), nameof(CanIncreaseLogFontSize))]
+    private int _logFontSize = 12;
+
+    public double LogFontSizeValue => LogFontSize;
+    public string LogFontSizeLabel => $"{LogFontSize}px";
+    public bool CanDecreaseLogFontSize => LogFontSize > ClientSettingValues.MinLogFontSize;
+    public bool CanIncreaseLogFontSize => LogFontSize < ClientSettingValues.MaxLogFontSize;
+
+    partial void OnWrapLinesChanged(bool value)
+    {
+        if (!_syncingDisplaySettings)
+        {
+            Context.Settings.Update(settings => settings with { LogWrapLines = value });
+        }
+    }
+
+    partial void OnLogFontSizeChanged(int value)
+    {
+        int clamped = Math.Clamp(value, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        if (clamped != value)
+        {
+            LogFontSize = clamped;
+            return;
+        }
+
+        if (!_syncingDisplaySettings)
+        {
+            Context.Settings.Update(settings => settings with { LogFontSize = clamped });
+        }
+    }
+
+    [RelayCommand]
+    public void DecreaseLogFontSize()
+    {
+        if (LogFontSize > ClientSettingValues.MinLogFontSize)
+        {
+            LogFontSize--;
+        }
+    }
+
+    [RelayCommand]
+    public void IncreaseLogFontSize()
+    {
+        if (LogFontSize < ClientSettingValues.MaxLogFontSize)
+        {
+            LogFontSize++;
+        }
+    }
+
+    private void OnClientSettingsChanged()
+    {
+        ClientSettings current = Context.Settings.Current;
+        bool wrap = current.LogWrapLines;
+        int fontSize = Math.Clamp(current.LogFontSize, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        Context.Dispatcher.Post(() =>
+        {
+            _syncingDisplaySettings = true;
+            try
+            {
+                if (WrapLines != wrap)
+                {
+                    WrapLines = wrap;
+                }
+
+                if (LogFontSize != fontSize)
+                {
+                    LogFontSize = fontSize;
+                }
+            }
+            finally
+            {
+                _syncingDisplaySettings = false;
+            }
+        });
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasActiveFocus))]
@@ -1979,6 +2065,8 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     public async ValueTask DisposeAsync()
     {
+        Context.Settings.Changed -= OnClientSettingsChanged;
+
         ITimer? batchTimer;
         lock (_pendingBatchLock)
         {

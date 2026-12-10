@@ -45,6 +45,26 @@ public static partial class Tr
 
     public static string SystemSection => T("系统", "System");
     public static string NotificationsSection => T("通知", "Notifications");
+    public static string NotificationsMuted => T("全局免打扰", "Do not disturb");
+    public static string NotificationsMutedDescription => T("静音全部网关与后台告警通知，同时保留下方分类选择以便随时恢复", "Mutes all gateway and background alert notifications while preserving category switches below");
+    public static string MotionAndReadingSection => T("动效与阅读", "Motion and reading");
+    public static string ReducedMotionHeader => T("减少动态效果", "Reduce motion");
+    public static string ReducedMotionDescription => T("关闭页面切换动画与滚轮平滑缓动，立即生效", "Disables page transition animations and smooth wheel gliding immediately");
+    public static string PageTransitionsHeader => T("页面切换动画", "Page transitions");
+    public static string PageTransitionsDescription => T("在模块之间切换时使用淡入淡出过渡", "Fades between pages when navigating between sections");
+    public static string SmoothScrollHeader => T("滚轮平滑滚动", "Smooth wheel scrolling");
+    public static string SmoothScrollDescription => T("让鼠标滚轮按帧平滑滑动而非单帧跳转；关闭或开启减少动态效果后直接跳转", "Glides notched mouse wheel steps smoothly across frames; jumps directly when off or reduced motion is on");
+    public static string SmoothScrollSpeedHeader => T("滚轮滚动速度", "Wheel scroll speed");
+    public static string SmoothScrollSpeedDescription => T("调整单格鼠标滚轮的滚动距离倍率（0.5×–3.0×）", "Multiplier for distance scrolled per mouse wheel notch (0.5×–3.0×)");
+    public static string LogWrapLinesHeader => T("日志自动换行", "Wrap log lines");
+    public static string LogWrapLinesDescription => T("在日志页中自动折行显示长条目，同时可在日志页工具栏随时切换", "Wraps long lines in the logs viewer; also toggleable directly from the logs toolbar");
+    public static string LogFontSizeHeader => T("日志字号", "Log font size");
+    public static string LogFontSizeDescription => T("调整日志列表与详情面板的等宽字体大小（10–20 px）", "Monospace font size for the log list and details pane (10–20 px)");
+    public static string AndroidWakeLockHeader => T("Android 后台唤醒锁模式", "Android background WakeLock mode");
+    public static string AndroidWakeLockDescription => T("控制前台服务保活策略：自动续期（每 45 分钟续约 60 分钟锁，推荐）、单次 6 小时或关闭省电；运行中切换立即生效", "Controls foreground service WakeLock strategy: auto-renew (60m lease renewed every 45m, recommended), timed 6h, or off; applies live while running");
+    public static string WakeLockModeAutoRenew => T("自动续期（推荐，60 分钟租约每 45 分钟续期）", "Auto-renew (recommended, 60m lease renewed every 45m)");
+    public static string WakeLockModeTimed6h => T("单次定时 6 小时", "Timed 6 hours");
+    public static string WakeLockModeOff => T("关闭唤醒锁（最省电）", "Off (maximum battery saving)");
     public static string NotifyQuotaExhausted => T("账号每日额度耗尽", "Account daily quota exhausted");
     public static string NotifyQuotaExhaustedDescription => T("账号触发每日限额冷却时提醒", "Notify when an account enters daily quota cooldown");
     public static string NotifyAccountInvalid => T("账号失效或需要重新登录", "Account expired or needs sign-in");

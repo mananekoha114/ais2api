@@ -261,6 +261,83 @@ public sealed partial class SettingsTests
         Assert.Equal("KeepSecret!2026", await ctx.CredentialVault.LoadSecretAsync("gateway:remote-keep:admin_key"));
     }
 
+    [Fact]
+    public async Task BatchD5Part2_Motion_LogDisplay_Dnd_AndAndroidWakeLock_SyncLive()
+    {
+        Ais2Api.Client.UI.Controls.MotionPreferences.ResetToDefaults();
+        try
+        {
+            string? notifiedWakeLockMode = null;
+            var (baseCtx, _, _, _, sys, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+            sys.SupportsBatteryOptimizationGuide = true;
+            var ctx = new UiAppContext
+            {
+                Workspace = baseCtx.Workspace,
+                CredentialVault = baseCtx.CredentialVault,
+                PlatformPaths = baseCtx.PlatformPaths,
+                SystemIntegration = baseCtx.SystemIntegration,
+                VaultSync = baseCtx.VaultSync,
+                Dialogs = baseCtx.Dialogs,
+                Files = baseCtx.Files,
+                Theme = baseCtx.Theme,
+                Notifications = baseCtx.Notifications,
+                Dispatcher = baseCtx.Dispatcher,
+                LocalGatewayHost = baseCtx.LocalGatewayHost,
+                Settings = baseCtx.Settings,
+                WorkspaceState = baseCtx.WorkspaceState,
+                NotifyAndroidWakeLockModeChanged = mode => notifiedWakeLockMode = mode,
+            };
+
+            await using var shell = new MainShellViewModel(ctx);
+            SettingsViewModel settings = shell.Settings;
+            LogsViewModel logs = shell.Logs;
+
+            // Motion preferences propagate immediately.
+            settings.ReducedMotion = true;
+            settings.PageTransitionsEnabled = false;
+            settings.SmoothScrollEnabled = false;
+            settings.SmoothScrollSpeed = 2.25;
+            Assert.True(Ais2Api.Client.UI.Controls.MotionPreferences.ReducedMotion);
+            Assert.False(Ais2Api.Client.UI.Controls.MotionPreferences.EffectivePageTransitionsEnabled);
+            Assert.False(Ais2Api.Client.UI.Controls.MotionPreferences.EffectiveSmoothScrollEnabled);
+            Assert.Equal(2.25, Ais2Api.Client.UI.Controls.MotionPreferences.SmoothScrollSpeed, 2);
+
+            // Logs wrap and font size stay synchronized bidirectionally between LogsViewModel and SettingsViewModel.
+            settings.LogWrapLines = true;
+            settings.LogFontSize = 16;
+            Assert.True(logs.WrapLines);
+            Assert.Equal(16, logs.LogFontSize);
+
+            logs.IncreaseLogFontSizeCommand.Execute(null);
+            Assert.Equal(17, settings.LogFontSize);
+            Assert.Equal(17, ctx.Settings.Current.LogFontSize);
+
+            logs.WrapLines = false;
+            Assert.False(settings.LogWrapLines);
+            Assert.False(ctx.Settings.Current.LogWrapLines);
+
+            // Global DND switch persists and mutes notifications.
+            settings.NotificationsMuted = true;
+            Assert.True(ctx.Settings.Current.Notifications.Muted);
+            Assert.False(Ais2Api.Client.Core.Formatting.NotificationSettingsExtensions.IsEnabled(
+                ctx.Settings.Current.Notifications,
+                Ais2Api.Client.Core.Formatting.NotificationCategory.ServiceDown));
+
+            // Android WakeLock mode updates settings and invokes live foreground service hook.
+            Assert.True(settings.SupportsAndroidWakeLock);
+            settings.AndroidWakeLockModeIndex = 1; // timed_6h
+            Assert.Equal(ClientSettingValues.WakeLockTimed6h, ctx.Settings.Current.AndroidWakeLockMode);
+            Assert.Equal(ClientSettingValues.WakeLockTimed6h, notifiedWakeLockMode);
+
+            settings.AndroidWakeLockModeIndex = 2; // off
+            Assert.Equal(ClientSettingValues.WakeLockOff, notifiedWakeLockMode);
+        }
+        finally
+        {
+            Ais2Api.Client.UI.Controls.MotionPreferences.ResetToDefaults();
+        }
+    }
+
     private static string? FindRepositoryFile(string name)
     {
         for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

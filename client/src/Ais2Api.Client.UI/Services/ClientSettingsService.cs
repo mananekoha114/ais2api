@@ -6,6 +6,7 @@
 
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.Core.Settings;
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.ViewModels;
 
 namespace Ais2Api.Client.UI.Services;
@@ -209,5 +210,6 @@ public static class ClientBootstrap
         context.Theme.ApplyTheme(ClientSettingsMapping.ParseTheme(settings.Theme));
         context.Theme.ApplyAccent(ClientSettingsMapping.ParseAccent(settings.Accent));
         context.Theme.ApplyBackdrop(ClientSettingsMapping.ParseBackdrop(settings.Backdrop));
+        MotionPreferences.Apply(settings);
     }
 }

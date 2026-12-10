@@ -170,6 +170,15 @@
           </c:SettingsCard>
         </c:SettingsExpander>
         <c:SettingsCard Icon="power"
+                        Header="{x:Static l:Tr.AndroidWakeLockHeader}"
+                        Description="{x:Static l:Tr.AndroidWakeLockDescription}"
+                        IsVisible="{Binding SupportsAndroidWakeLock}">
+          <ComboBox MinWidth="240"
+                    ItemsSource="{Binding AndroidWakeLockModeOptions}"
+                    SelectedIndex="{Binding AndroidWakeLockModeIndex}"
+                    AutomationProperties.Name="{x:Static l:Tr.AndroidWakeLockHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="power"
                         Header="{x:Static l:Tr.AndroidBackground}"
                         Description="{Binding BatteryOptimizationStatusText}"
                         IsStacked="True"
@@ -180,36 +189,106 @@
         </c:SettingsCard>
       </StackPanel>
 
+      <!-- Motion and reading -->
+      <TextBlock Classes="section" Text="{x:Static l:Tr.MotionAndReadingSection}" />
+      <StackPanel Spacing="4">
+        <c:SettingsCard Icon="pause"
+                        Header="{x:Static l:Tr.ReducedMotionHeader}"
+                        Description="{x:Static l:Tr.ReducedMotionDescription}">
+          <ToggleSwitch IsChecked="{Binding ReducedMotion}" AutomationProperties.Name="{x:Static l:Tr.ReducedMotionHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="sparkle"
+                        Header="{x:Static l:Tr.PageTransitionsHeader}"
+                        Description="{x:Static l:Tr.PageTransitionsDescription}"
+                        IsEnabled="{Binding !ReducedMotion}">
+          <ToggleSwitch IsChecked="{Binding PageTransitionsEnabled}" AutomationProperties.Name="{x:Static l:Tr.PageTransitionsHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="arrow_down"
+                        Header="{x:Static l:Tr.SmoothScrollHeader}"
+                        Description="{x:Static l:Tr.SmoothScrollDescription}"
+                        IsEnabled="{Binding !ReducedMotion}">
+          <ToggleSwitch IsChecked="{Binding SmoothScrollEnabled}" AutomationProperties.Name="{x:Static l:Tr.SmoothScrollHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="options"
+                        Header="{x:Static l:Tr.SmoothScrollSpeedHeader}"
+                        Description="{x:Static l:Tr.SmoothScrollSpeedDescription}">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <NumericUpDown Width="116"
+                           Minimum="0.5"
+                           Maximum="3.0"
+                           Increment="0.25"
+                           FormatString="0.00"
+                           Value="{Binding SmoothScrollSpeed}"
+                           AutomationProperties.Name="{x:Static l:Tr.SmoothScrollSpeedHeader}" />
+            <TextBlock Text="{Binding SmoothScrollSpeedText}"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+          </StackPanel>
+        </c:SettingsCard>
+        <c:SettingsCard Icon="text_wrap"
+                        Header="{x:Static l:Tr.LogWrapLinesHeader}"
+                        Description="{x:Static l:Tr.LogWrapLinesDescription}">
+          <ToggleSwitch IsChecked="{Binding LogWrapLines}" AutomationProperties.Name="{x:Static l:Tr.LogWrapLinesHeader}" />
+        </c:SettingsCard>
+        <c:SettingsCard Icon="document_text"
+                        Header="{x:Static l:Tr.LogFontSizeHeader}"
+                        Description="{x:Static l:Tr.LogFontSizeDescription}">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <NumericUpDown Width="116"
+                           Minimum="10"
+                           Maximum="20"
+                           Increment="1"
+                           FormatString="0"
+                           Value="{Binding LogFontSize}"
+                           AutomationProperties.Name="{x:Static l:Tr.LogFontSizeHeader}" />
+            <TextBlock Text="px"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+          </StackPanel>
+        </c:SettingsCard>
+      </StackPanel>
+
       <!-- Notifications -->
       <TextBlock Classes="section" Text="{x:Static l:Tr.NotificationsSection}" />
       <StackPanel Spacing="4">
+        <c:SettingsCard Icon="weather_moon"
+                        Header="{x:Static l:Tr.NotificationsMuted}"
+                        Description="{x:Static l:Tr.NotificationsMutedDescription}">
+          <ToggleSwitch IsChecked="{Binding NotificationsMuted}"
+                        AutomationProperties.Name="{x:Static l:Tr.NotificationsMuted}" />
+        </c:SettingsCard>
         <c:SettingsCard Icon="alert"
                         Header="{x:Static l:Tr.NotifyQuotaExhausted}"
-                        Description="{x:Static l:Tr.NotifyQuotaExhaustedDescription}">
+                        Description="{x:Static l:Tr.NotifyQuotaExhaustedDescription}"
+                        IsEnabled="{Binding !NotificationsMuted}">
           <ToggleSwitch IsChecked="{Binding NotifyQuotaExhausted}"
                         AutomationProperties.Name="{x:Static l:Tr.NotifyQuotaExhausted}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="person_prohibited"
                         Header="{x:Static l:Tr.NotifyAccountInvalid}"
-                        Description="{x:Static l:Tr.NotifyAccountInvalidDescription}">
+                        Description="{x:Static l:Tr.NotifyAccountInvalidDescription}"
+                        IsEnabled="{Binding !NotificationsMuted}">
           <ToggleSwitch IsChecked="{Binding NotifyAccountInvalid}"
                         AutomationProperties.Name="{x:Static l:Tr.NotifyAccountInvalid}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="arrow_sync"
                         Header="{x:Static l:Tr.NotifyBackendSwitched}"
-                        Description="{x:Static l:Tr.NotifyBackendSwitchedDescription}">
+                        Description="{x:Static l:Tr.NotifyBackendSwitchedDescription}"
+                        IsEnabled="{Binding !NotificationsMuted}">
           <ToggleSwitch IsChecked="{Binding NotifyBackendSwitched}"
                         AutomationProperties.Name="{x:Static l:Tr.NotifyBackendSwitched}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="plug_disconnected"
                         Header="{x:Static l:Tr.NotifyServiceDown}"
-                        Description="{x:Static l:Tr.NotifyServiceDownDescription}">
+                        Description="{x:Static l:Tr.NotifyServiceDownDescription}"
+                        IsEnabled="{Binding !NotificationsMuted}">
           <ToggleSwitch IsChecked="{Binding NotifyServiceDown}"
                         AutomationProperties.Name="{x:Static l:Tr.NotifyServiceDown}" />
         </c:SettingsCard>
         <c:SettingsCard Icon="error_circle"
                         Header="{x:Static l:Tr.NotifyLocalGatewayFailed}"
                         Description="{x:Static l:Tr.NotifyLocalGatewayFailedDescription}"
+                        IsEnabled="{Binding !NotificationsMuted}"
                         IsVisible="{Binding SupportsLocalGatewayHost}">
           <ToggleSwitch IsChecked="{Binding NotifyLocalGatewayFailed}"
                         AutomationProperties.Name="{x:Static l:Tr.NotifyLocalGatewayFailed}" />

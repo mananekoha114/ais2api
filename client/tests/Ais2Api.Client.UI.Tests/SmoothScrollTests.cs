@@ -50,6 +50,50 @@ public sealed class SmoothScrollTests(HeadlessSessionFixture fixture)
         }, CancellationToken.None);
 
     [Fact]
+    public Task MotionPreferences_DisableSmoothScroll_AndScaleWheelSpeed() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            MotionPreferences.ResetToDefaults();
+            try
+            {
+                (Window window, ScrollViewer page, _) = ShowLongPage();
+                await PageHostTests.PumpFramesAsync(TimeSpan.FromMilliseconds(50));
+
+                // 2.0x speed glides to 2 * Notch.
+                MotionPreferences.SmoothScrollSpeed = 2.0;
+                window.MouseWheel(Center, new Vector(0, -1));
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(Presenter(page).IsGliding);
+                await PageHostTests.PumpFramesUntilAsync(() => !Presenter(page).IsGliding);
+                Assert.Equal(2 * Notch, page.Offset.Y);
+
+                // Disabling smooth scroll (or enabling ReducedMotion) jumps in one step at configured speed.
+                MotionPreferences.SmoothScrollEnabled = false;
+                MotionPreferences.SmoothScrollSpeed = 1.5;
+                window.MouseWheel(Center, new Vector(0, -1));
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(Presenter(page).IsGliding);
+                Assert.Equal(3.5 * Notch, page.Offset.Y);
+
+                MotionPreferences.SmoothScrollEnabled = true;
+                MotionPreferences.ReducedMotion = true;
+                MotionPreferences.SmoothScrollSpeed = 1.0;
+                window.MouseWheel(Center, new Vector(0, -1));
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(Presenter(page).IsGliding);
+                Assert.Equal(4.5 * Notch, page.Offset.Y);
+
+                window.Close();
+            }
+            finally
+            {
+                MotionPreferences.ResetToDefaults();
+            }
+
+            return true;
+        }, CancellationToken.None);
+
+    [Fact]
     public Task NotchesDuringAGlideAddUp() =>
         fixture.Session.Dispatch(async () =>
         {

@@ -8,6 +8,7 @@ using System.Collections.ObjectModel;
 using System.Text;
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.Core.Settings;
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.Themes;
@@ -84,7 +85,15 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         LocalGatewayExecutableOverride = settings.LocalGatewayExecutableOverride ?? string.Empty;
         LocalGatewayConfigFileOverride = settings.LocalGatewayConfigFileOverride ?? string.Empty;
         LocalGatewayExtraEnvText = ClientSettingValues.FormatExtraEnvLines(settings.LocalGatewayExtraEnv);
+        ReducedMotion = settings.ReducedMotion;
+        PageTransitionsEnabled = settings.PageTransitionsEnabled;
+        SmoothScrollEnabled = settings.SmoothScrollEnabled;
+        SmoothScrollSpeed = Math.Clamp(settings.SmoothScrollSpeed, ClientSettingValues.MinSmoothScrollSpeed, ClientSettingValues.MaxSmoothScrollSpeed);
+        LogWrapLines = settings.LogWrapLines;
+        LogFontSize = Math.Clamp(settings.LogFontSize, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        AndroidWakeLockMode = ClientSettingValues.NormalizeWakeLockMode(settings.AndroidWakeLockMode);
         NotificationSettings notifications = settings.Notifications ?? new NotificationSettings();
+        NotificationsMuted = notifications.Muted;
         NotifyQuotaExhausted = notifications.QuotaExhausted;
         NotifyAccountInvalid = notifications.AccountInvalid;
         NotifyBackendSwitched = notifications.BackendSwitched;
@@ -107,6 +116,7 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     public bool SupportsTray => Context.SystemIntegration.SupportsTray;
     public bool SupportsAutoStart => Context.SystemIntegration.SupportsAutoStart;
     public bool SupportsBatteryOptimizationGuide => Context.SystemIntegration.SupportsBatteryOptimizationGuide;
+    public bool SupportsAndroidWakeLock => OperatingSystem.IsAndroid() || SupportsBatteryOptimizationGuide;
     public bool IsPersistentVaultAvailable => Context.CredentialVault.IsPersistentStorageAvailable;
 
     public static readonly string[] LocalGatewayStartupModeValues =
@@ -122,6 +132,13 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         ClientSettingValues.TrayLeftClickToggle,
     ];
 
+    public static readonly string[] AndroidWakeLockModeValues =
+    [
+        ClientSettingValues.WakeLockAutoRenew,
+        ClientSettingValues.WakeLockTimed6h,
+        ClientSettingValues.WakeLockOff,
+    ];
+
     public IReadOnlyList<string> LocalGatewayStartupModeOptions =>
     [
         Tr.StartupModeStartOrAttach,
@@ -133,6 +150,13 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     [
         Tr.TrayActionActivate,
         Tr.TrayActionToggle,
+    ];
+
+    public IReadOnlyList<string> AndroidWakeLockModeOptions =>
+    [
+        Tr.WakeLockModeAutoRenew,
+        Tr.WakeLockModeTimed6h,
+        Tr.WakeLockModeOff,
     ];
 
     /// <summary>Where the credential vault keeps the remote admin keys.</summary>
@@ -255,6 +279,46 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
     private bool _isLocalGatewayOverridesExpanded;
 
     [ObservableProperty]
+    private bool _reducedMotion;
+
+    [ObservableProperty]
+    private bool _pageTransitionsEnabled = true;
+
+    [ObservableProperty]
+    private bool _smoothScrollEnabled = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SmoothScrollSpeedText))]
+    private double _smoothScrollSpeed = 1.0;
+
+    public string SmoothScrollSpeedText => $"{SmoothScrollSpeed:0.00}×";
+
+    [ObservableProperty]
+    private bool _logWrapLines;
+
+    [ObservableProperty]
+    private int _logFontSize = 12;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AndroidWakeLockModeIndex))]
+    private string _androidWakeLockMode = ClientSettingValues.WakeLockAutoRenew;
+
+    public int AndroidWakeLockModeIndex
+    {
+        get => Math.Max(0, Array.IndexOf(AndroidWakeLockModeValues, AndroidWakeLockMode));
+        set
+        {
+            if (value >= 0 && value < AndroidWakeLockModeValues.Length)
+            {
+                AndroidWakeLockMode = AndroidWakeLockModeValues[value];
+            }
+        }
+    }
+
+    [ObservableProperty]
+    private bool _notificationsMuted;
+
+    [ObservableProperty]
     private bool _notifyQuotaExhausted = true;
 
     [ObservableProperty]
@@ -297,6 +361,8 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         OnPropertyChanged(nameof(LocalGatewayStartupModeIndex));
         OnPropertyChanged(nameof(TrayLeftClickActionOptions));
         OnPropertyChanged(nameof(TrayLeftClickActionIndex));
+        OnPropertyChanged(nameof(AndroidWakeLockModeOptions));
+        OnPropertyChanged(nameof(AndroidWakeLockModeIndex));
     }
 
     private static string DescribeBatteryOptimization(bool ignoring) =>
@@ -487,6 +553,95 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         Context.Settings.Update(settings => settings with { LocalGatewayExtraEnv = parsed });
     }
 
+    partial void OnReducedMotionChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            MotionPreferences.ReducedMotion = value;
+            Context.Settings.Update(settings => settings with { ReducedMotion = value });
+        }
+    }
+
+    partial void OnPageTransitionsEnabledChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            MotionPreferences.PageTransitionsEnabled = value;
+            Context.Settings.Update(settings => settings with { PageTransitionsEnabled = value });
+        }
+    }
+
+    partial void OnSmoothScrollEnabledChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            MotionPreferences.SmoothScrollEnabled = value;
+            Context.Settings.Update(settings => settings with { SmoothScrollEnabled = value });
+        }
+    }
+
+    partial void OnSmoothScrollSpeedChanged(double value)
+    {
+        double clamped = double.IsFinite(value)
+            ? Math.Round(Math.Clamp(value, ClientSettingValues.MinSmoothScrollSpeed, ClientSettingValues.MaxSmoothScrollSpeed), 2)
+            : 1.0;
+        if (Math.Abs(clamped - value) > 1e-6)
+        {
+            SmoothScrollSpeed = clamped;
+            return;
+        }
+
+        if (_initialized && !_syncingSettings)
+        {
+            MotionPreferences.SmoothScrollSpeed = clamped;
+            Context.Settings.Update(settings => settings with { SmoothScrollSpeed = clamped });
+        }
+    }
+
+    partial void OnLogWrapLinesChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with { LogWrapLines = value });
+        }
+    }
+
+    partial void OnLogFontSizeChanged(int value)
+    {
+        int clamped = Math.Clamp(value, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        if (clamped != value)
+        {
+            LogFontSize = clamped;
+            return;
+        }
+
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with { LogFontSize = clamped });
+        }
+    }
+
+    partial void OnAndroidWakeLockModeChanged(string value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            string normalized = ClientSettingValues.NormalizeWakeLockMode(value);
+            Context.Settings.Update(settings => settings with { AndroidWakeLockMode = normalized });
+            Context.NotifyAndroidWakeLockModeChanged?.Invoke(normalized);
+        }
+    }
+
+    partial void OnNotificationsMutedChanged(bool value)
+    {
+        if (_initialized && !_syncingSettings)
+        {
+            Context.Settings.Update(settings => settings with
+            {
+                Notifications = (settings.Notifications ?? new NotificationSettings()) with { Muted = value },
+            });
+        }
+    }
+
     partial void OnNotifyQuotaExhaustedChanged(bool value)
     {
         if (_initialized && !_syncingSettings)
@@ -553,7 +708,15 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
         string exeOverride = current.LocalGatewayExecutableOverride ?? string.Empty;
         string cfgOverride = current.LocalGatewayConfigFileOverride ?? string.Empty;
         string envText = ClientSettingValues.FormatExtraEnvLines(current.LocalGatewayExtraEnv);
+        bool reducedMotion = current.ReducedMotion;
+        bool pageTransitions = current.PageTransitionsEnabled;
+        bool smoothScroll = current.SmoothScrollEnabled;
+        double smoothScrollSpeed = Math.Clamp(current.SmoothScrollSpeed, ClientSettingValues.MinSmoothScrollSpeed, ClientSettingValues.MaxSmoothScrollSpeed);
+        bool logWrapLines = current.LogWrapLines;
+        int logFontSize = Math.Clamp(current.LogFontSize, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        string wakeLockMode = ClientSettingValues.NormalizeWakeLockMode(current.AndroidWakeLockMode);
         NotificationSettings notifications = current.Notifications ?? new NotificationSettings();
+        MotionPreferences.Apply(current);
         Context.Dispatcher.Post(() =>
         {
             _syncingSettings = true;
@@ -597,6 +760,46 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
                 if (LocalGatewayExtraEnvError is null && !string.Equals(LocalGatewayExtraEnvText, envText, StringComparison.Ordinal))
                 {
                     LocalGatewayExtraEnvText = envText;
+                }
+
+                if (ReducedMotion != reducedMotion)
+                {
+                    ReducedMotion = reducedMotion;
+                }
+
+                if (PageTransitionsEnabled != pageTransitions)
+                {
+                    PageTransitionsEnabled = pageTransitions;
+                }
+
+                if (SmoothScrollEnabled != smoothScroll)
+                {
+                    SmoothScrollEnabled = smoothScroll;
+                }
+
+                if (Math.Abs(SmoothScrollSpeed - smoothScrollSpeed) > 1e-6)
+                {
+                    SmoothScrollSpeed = smoothScrollSpeed;
+                }
+
+                if (LogWrapLines != logWrapLines)
+                {
+                    LogWrapLines = logWrapLines;
+                }
+
+                if (LogFontSize != logFontSize)
+                {
+                    LogFontSize = logFontSize;
+                }
+
+                if (!string.Equals(AndroidWakeLockMode, wakeLockMode, StringComparison.Ordinal))
+                {
+                    AndroidWakeLockMode = wakeLockMode;
+                }
+
+                if (NotificationsMuted != notifications.Muted)
+                {
+                    NotificationsMuted = notifications.Muted;
                 }
 
                 if (NotifyQuotaExhausted != notifications.QuotaExhausted)
@@ -808,6 +1011,8 @@ public sealed partial class SettingsViewModel : ModuleViewModelBase, IRefreshabl
             Context.Theme.ApplyTheme(ClientSettingsMapping.ParseTheme(defaults.Theme));
             Context.Theme.ApplyAccent(ClientSettingsMapping.ParseAccent(defaults.Accent));
             Context.Theme.ApplyBackdrop(ClientSettingsMapping.ParseBackdrop(defaults.Backdrop));
+            MotionPreferences.Apply(defaults);
+            Context.NotifyAndroidWakeLockModeChanged?.Invoke(defaults.AndroidWakeLockMode);
             Locale.Set(ClientSettingValues.ParseLanguage(defaults.Language));
         });
     }, Tr.ClientSettingsReset);

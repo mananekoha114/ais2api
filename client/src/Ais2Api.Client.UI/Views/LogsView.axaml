@@ -70,9 +70,15 @@
       <Setter Property="Background" Value="{DynamicResource Ais.CriticalBrush}" />
     </Style>
     <Style Selector="Grid.log-row > TextBlock">
-      <Setter Property="FontSize" Value="12" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="ListBox.log-lines.wrap Grid.log-row > TextBlock">
+      <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+    <Style Selector="ListBox.log-lines.wrap Grid.log-row > TextBlock.summary">
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="TextTrimming" Value="None" />
     </Style>
     <Style Selector="Grid.log-row > TextBlock.time">
       <Setter Property="Width" Value="64" />
@@ -311,12 +317,38 @@
                 Content="{x:Static l:Tr.LogCategorySystem}"
                 Command="{Binding SelectCategorySystemCommand}" />
       </StackPanel>
-      <CheckBox Margin="0,0,0,4"
+      <CheckBox Margin="0,0,12,4"
                 VerticalAlignment="Center"
                 Content="{x:Static l:Tr.HideRoutineHttp}"
                 ToolTip.Tip="{x:Static l:Tr.HideRoutineHttpTip}"
                 IsChecked="{Binding HideRoutineHttp}"
                 IsVisible="{Binding IsJournalSource}" />
+      <CheckBox Margin="0,0,12,4"
+                VerticalAlignment="Center"
+                Content="{x:Static l:Tr.LogWrapLines}"
+                ToolTip.Tip="{x:Static l:Tr.LogWrapLinesTip}"
+                IsChecked="{Binding WrapLines}" />
+      <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,4" VerticalAlignment="Center">
+        <Button Classes="filter-pill"
+                Content="A-"
+                Command="{Binding DecreaseLogFontSizeCommand}"
+                IsEnabled="{Binding CanDecreaseLogFontSize}"
+                ToolTip.Tip="{x:Static l:Tr.DecreaseLogFontSize}"
+                AutomationProperties.Name="{x:Static l:Tr.DecreaseLogFontSize}" />
+        <TextBlock Text="{Binding LogFontSizeLabel}"
+                   VerticalAlignment="Center"
+                   MinWidth="34"
+                   TextAlignment="Center"
+                   FontFamily="{StaticResource Ais.FontMono}"
+                   FontSize="12"
+                   Foreground="{DynamicResource Ais.TextSecondaryBrush}" />
+        <Button Classes="filter-pill"
+                Content="A+"
+                Command="{Binding IncreaseLogFontSizeCommand}"
+                IsEnabled="{Binding CanIncreaseLogFontSize}"
+                ToolTip.Tip="{x:Static l:Tr.IncreaseLogFontSize}"
+                AutomationProperties.Name="{x:Static l:Tr.IncreaseLogFontSize}" />
+      </StackPanel>
     </WrapPanel>
 
     <Grid Grid.Row="5" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto">
@@ -325,6 +357,8 @@
           <!-- Virtualized over the 20,000-line ring buffer; keep the panel and the row template light. -->
           <ListBox Name="LogList"
                    Classes="log-lines"
+                   Classes.wrap="{Binding WrapLines}"
+                   FontSize="{Binding LogFontSizeValue}"
                    ItemsSource="{Binding VisibleLines}"
                    SelectedItem="{Binding SelectedLine}"
                    AutomationProperties.Name="{x:Static l:Tr.LogsTitle}">
@@ -409,7 +443,7 @@
                                  Text="{Binding ExpandedJsonText}"
                                  TextWrapping="Wrap"
                                  FontFamily="{StaticResource Ais.FontMono}"
-                                 FontSize="12" />
+                                 FontSize="{Binding LogFontSizeValue}" />
           </ScrollViewer>
         </DockPanel>
       </Border>

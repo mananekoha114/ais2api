@@ -114,7 +114,7 @@ public sealed class PageHost : Panel
             }
         }
 
-        if (!animate || previous is null || next is null || TopLevel.GetTopLevel(this) is null)
+        if (!animate || !MotionPreferences.EffectivePageTransitionsEnabled || previous is null || next is null || TopLevel.GetTopLevel(this) is null)
         {
             if (previous is not null)
             {
