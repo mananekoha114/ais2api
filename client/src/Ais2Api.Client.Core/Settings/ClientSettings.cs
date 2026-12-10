@@ -167,6 +167,108 @@ public sealed record ClientSettings
 
         return normalized.Count == 0 ? null : normalized;
     }
+
+    public bool Equals(ClientSettings? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return Version == other.Version
+            && string.Equals(Theme, other.Theme, StringComparison.Ordinal)
+            && string.Equals(Accent, other.Accent, StringComparison.Ordinal)
+            && string.Equals(Backdrop, other.Backdrop, StringComparison.Ordinal)
+            && string.Equals(Language, other.Language, StringComparison.Ordinal)
+            && CloseToTray == other.CloseToTray
+            && AutoStartLocalGateway == other.AutoStartLocalGateway
+            && string.Equals(LocalGatewayStartupMode, other.LocalGatewayStartupMode, StringComparison.Ordinal)
+            && StartMinimized == other.StartMinimized
+            && string.Equals(TrayLeftClickAction, other.TrayLeftClickAction, StringComparison.Ordinal)
+            && string.Equals(LocalGatewayExecutableOverride, other.LocalGatewayExecutableOverride, StringComparison.Ordinal)
+            && string.Equals(LocalGatewayConfigFileOverride, other.LocalGatewayConfigFileOverride, StringComparison.Ordinal)
+            && ExtraEnvEquals(LocalGatewayExtraEnv, other.LocalGatewayExtraEnv)
+            && ReducedMotion == other.ReducedMotion
+            && PageTransitionsEnabled == other.PageTransitionsEnabled
+            && SmoothScrollEnabled == other.SmoothScrollEnabled
+            && SmoothScrollSpeed.Equals(other.SmoothScrollSpeed)
+            && LogWrapLines == other.LogWrapLines
+            && LogFontSize == other.LogFontSize
+            && string.Equals(AndroidWakeLockMode, other.AndroidWakeLockMode, StringComparison.Ordinal)
+            && Equals(Notifications, other.Notifications)
+            && Equals(Window, other.Window)
+            && PaneExpanded == other.PaneExpanded;
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Version);
+        hash.Add(Theme, StringComparer.Ordinal);
+        hash.Add(Accent, StringComparer.Ordinal);
+        hash.Add(Backdrop, StringComparer.Ordinal);
+        hash.Add(Language, StringComparer.Ordinal);
+        hash.Add(CloseToTray);
+        hash.Add(AutoStartLocalGateway);
+        hash.Add(LocalGatewayStartupMode, StringComparer.Ordinal);
+        hash.Add(StartMinimized);
+        hash.Add(TrayLeftClickAction, StringComparer.Ordinal);
+        hash.Add(LocalGatewayExecutableOverride, StringComparer.Ordinal);
+        hash.Add(LocalGatewayConfigFileOverride, StringComparer.Ordinal);
+        if (LocalGatewayExtraEnv is { Count: > 0 } env)
+        {
+            foreach (string key in env.Keys.OrderBy(static k => k, StringComparer.Ordinal))
+            {
+                hash.Add(key, StringComparer.Ordinal);
+                hash.Add(env[key], StringComparer.Ordinal);
+            }
+        }
+
+        hash.Add(ReducedMotion);
+        hash.Add(PageTransitionsEnabled);
+        hash.Add(SmoothScrollEnabled);
+        hash.Add(SmoothScrollSpeed);
+        hash.Add(LogWrapLines);
+        hash.Add(LogFontSize);
+        hash.Add(AndroidWakeLockMode, StringComparer.Ordinal);
+        hash.Add(Notifications);
+        hash.Add(Window);
+        hash.Add(PaneExpanded);
+        return hash.ToHashCode();
+    }
+
+    private static bool ExtraEnvEquals(
+        IReadOnlyDictionary<string, string>? left,
+        IReadOnlyDictionary<string, string>? right)
+    {
+        int leftCount = left?.Count ?? 0;
+        int rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+        {
+            return false;
+        }
+
+        if (leftCount == 0)
+        {
+            return true;
+        }
+
+        foreach ((string key, string value) in left!)
+        {
+            if (!right!.TryGetValue(key, out string? otherValue)
+                || !string.Equals(value, otherValue, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>Which events the client tells the user about.</summary>

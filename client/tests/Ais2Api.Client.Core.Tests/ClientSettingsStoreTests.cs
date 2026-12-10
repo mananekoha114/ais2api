@@ -35,7 +35,24 @@ public sealed class ClientSettingsStoreTests : IDisposable
             Language = "en",
             CloseToTray = false,
             AutoStartLocalGateway = false,
-            Notifications = new NotificationSettings { QuotaExhausted = false, ServiceDown = false },
+            LocalGatewayStartupMode = ClientSettingValues.StartupAttachOnly,
+            StartMinimized = true,
+            TrayLeftClickAction = ClientSettingValues.TrayLeftClickToggle,
+            LocalGatewayExecutableOverride = "/opt/ais2api/bin/ais2api",
+            LocalGatewayConfigFileOverride = "/opt/ais2api/config.json",
+            LocalGatewayExtraEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["AIS2API_LOG_LEVEL"] = "debug",
+                ["CUSTOM_FLAG"] = "1",
+            },
+            ReducedMotion = true,
+            PageTransitionsEnabled = false,
+            SmoothScrollEnabled = false,
+            SmoothScrollSpeed = 1.75,
+            LogWrapLines = true,
+            LogFontSize = 15,
+            AndroidWakeLockMode = ClientSettingValues.WakeLockTimed6h,
+            Notifications = new NotificationSettings { Muted = true, QuotaExhausted = false, ServiceDown = false },
             Window = new WindowPlacement { X = -8, Y = 40, Width = 1280.5, Height = 800, Maximized = true },
             PaneExpanded = false,
         };
@@ -139,6 +156,32 @@ public sealed class ClientSettingsStoreTests : IDisposable
 
         Assert.Equal("dark", store.Load().Theme);
         Assert.Equal([ClientSettingsStore.FileName], Directory.GetFiles(_dir).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Load_LegacyFileWithoutStartupMode_MapsAutoStartAndClampsValues()
+    {
+        var store = new ClientSettingsStore(_dir);
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(store.FilePath, """
+            {
+              "version": 1,
+              "auto_start_local_gateway": false,
+              "smooth_scroll_speed": 99.0,
+              "log_font_size": 4,
+              "tray_left_click_action": "unknown",
+              "android_wake_lock_mode": "invalid"
+            }
+            """);
+
+        ClientSettings settings = store.Load();
+
+        Assert.Equal(ClientSettingValues.StartupManual, settings.LocalGatewayStartupMode);
+        Assert.False(settings.AutoStartLocalGateway);
+        Assert.Equal(ClientSettingValues.MaxSmoothScrollSpeed, settings.SmoothScrollSpeed);
+        Assert.Equal(ClientSettingValues.MinLogFontSize, settings.LogFontSize);
+        Assert.Equal(ClientSettingValues.TrayLeftClickActivate, settings.TrayLeftClickAction);
+        Assert.Equal(ClientSettingValues.WakeLockAutoRenew, settings.AndroidWakeLockMode);
     }
 
     [Theory]
