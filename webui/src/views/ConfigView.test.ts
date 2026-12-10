@@ -19,7 +19,7 @@ vi.mock('../api/client', () => ({
 let config: Config
 let wrapper: VueWrapper | undefined
 async function show() {
-  wrapper = mount(ConfigView)
+  wrapper = mount(ConfigView, { global: { stubs: { RouterLink: true } } })
   await flushPromises()
   return wrapper
 }
@@ -45,6 +45,8 @@ beforeEach(() => {
       ...patch,
       limits: { ...config.limits, ...patch.limits },
       ...(patch.cooldown ? { cooldown: { ...config.cooldown, ...patch.cooldown } } : {}),
+      ...(patch.downloads ? { downloads: { ...config.downloads, ...patch.downloads } } : {}),
+      ...(patch.catalogs ? { catalogs: { ...config.catalogs, ...patch.catalogs } } : {}),
     }
     return { saved: true, applied: true, restart_required: false }
   })
@@ -80,12 +82,24 @@ it('saves a disabled policy while preserving the count across re-enabling', asyn
   expect(backend.patch).toHaveBeenLastCalledWith('/config', { continuation_retry_enabled: true })
 })
 
-it.each(['0', '17', '1.5', ''])('rejects an invalid retry count %j before saving', async (value) => {
+it.each(['-1', '17', '1.5', ''])('rejects an invalid retry count %j before saving', async (value) => {
   await show()
   await retryCount().setValue(value)
   expect(retryCount().attributes('aria-invalid')).toBe('true')
   expect(saveButton().element.disabled).toBe(true)
   expect(backend.patch).not.toHaveBeenCalled()
+})
+
+it('accepts 0 for max_continuation_retries', async () => {
+  await show()
+  await retryCount().setValue('0')
+  expect(retryCount().attributes('aria-invalid')).toBeUndefined()
+  expect(saveButton().element.disabled).toBe(false)
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    limits: { max_continuation_retries: 0 },
+  })
 })
 
 it('loads a saved disabled policy and validates the upper bound without restarting', async () => {
@@ -338,4 +352,155 @@ it('includes changed cooldown fields in pendingDiff when a restart is pending', 
   expect(view.text()).toContain('端口')
   expect(view.text()).toContain('每分钟限流冷却')
   expect(view.text()).toContain('尊重上游 Retry-After')
+})
+
+it('marks only the 7 startup fields as restart-required and treats hot-reloaded limits as immediate', async () => {
+  const view = await show()
+  const restartLabels = view
+    .findAll('.setting')
+    .filter((row) => row.find('.badge.outline').exists() && row.find('.badge.outline').text() === '需重启')
+    .map((row) => row.find('label').attributes('for'))
+  expect(restartLabels.sort()).toEqual([
+    'f-bind',
+    'f-browser_executable',
+    'f-browser_proxy_relay',
+    'f-data_dir',
+    'f-headless',
+    'f-port',
+    'f-proxy',
+  ])
+})
+
+it('validates relay_bytes <= object_bytes, admission_memory_bytes >= request_bytes, and non-empty data_dir', async () => {
+  const view = await show()
+  const dataDir = () => view.get<HTMLInputElement>('input[id="f-data_dir"]')
+  await dataDir().setValue('   ')
+  expect(dataDir().attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await dataDir().setValue('data')
+  expect(dataDir().attributes('aria-invalid')).toBeUndefined()
+
+  const relayBytes = () => view.get<HTMLInputElement>('input[id="f-limits.relay_bytes"]')
+  await relayBytes().setValue(String(67108864 + 1))
+  expect(relayBytes().attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await relayBytes().setValue('1048576')
+  expect(relayBytes().attributes('aria-invalid')).toBeUndefined()
+
+  const admissionBytes = () => view.get<HTMLInputElement>('input[id="f-limits.admission_memory_bytes"]')
+  await admissionBytes().setValue(String(33554432 - 1))
+  expect(admissionBytes().attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await admissionBytes().setValue('268435456')
+  expect(admissionBytes().attributes('aria-invalid')).toBeUndefined()
+})
+
+it('validates and patches new top-level, limits, cooldown, downloads, catalogs, and api_origins fields', async () => {
+  const view = await show()
+
+  // Selects and new top-level fields.
+  const backendSelect = view.get<HTMLSelectElement>('select[id="f-default_account_backend"]')
+  const safetySelect = view.get<HTMLSelectElement>('select[id="f-default_safety_threshold"]')
+  const exposeToggle = view.get<HTMLInputElement>('input[aria-label="模型列表展开搜索变体"]')
+  const failover = view.get<HTMLInputElement>('input[id="f-backend_failover_seconds"]')
+  const retention = view.get<HTMLInputElement>('input[id="f-request_retention_days"]')
+
+  await backendSelect.setValue('spidermonkey')
+  await safetySelect.setValue('BLOCK_ONLY_HIGH')
+  await exposeToggle.setValue(false)
+  await failover.setValue('604801')
+  expect(failover.attributes('aria-invalid')).toBe('true')
+  await failover.setValue('3600')
+  expect(failover.attributes('aria-invalid')).toBeUndefined()
+
+  await retention.setValue('0')
+  expect(retention.attributes('aria-invalid')).toBe('true')
+  await retention.setValue('3651')
+  expect(retention.attributes('aria-invalid')).toBe('true')
+  await retention.setValue('180')
+  expect(retention.attributes('aria-invalid')).toBeUndefined()
+
+  // New limits and cooldown.terms_seconds.
+  const maxConn = view.get<HTMLInputElement>('input[id="f-limits.max_connections"]')
+  const httpRead = view.get<HTMLInputElement>('input[id="f-limits.http_read_seconds"]')
+  const toolReg = view.get<HTMLInputElement>('input[id="f-limits.tool_registry_size"]')
+  const termsSec = view.get<HTMLInputElement>('input[id="f-cooldown.terms_seconds"]')
+
+  await maxConn.setValue('1025')
+  expect(maxConn.attributes('aria-invalid')).toBe('true')
+  await maxConn.setValue('64')
+  await httpRead.setValue('45')
+  await toolReg.setValue('63')
+  expect(toolReg.attributes('aria-invalid')).toBe('true')
+  await toolReg.setValue('8192')
+  await termsSec.setValue('7200')
+
+  // Downloads mirror & catalogs URL validation + offline mode.
+  const mirror = view.get<HTMLInputElement>('input[id="f-downloads.github_mirror"]')
+  const pricing = view.get<HTMLInputElement>('input[id="f-catalogs.pricing_url"]')
+  const quota = view.get<HTMLInputElement>('input[id="f-catalogs.quota_url"]')
+
+  for (const bad of [
+    'http://mirror.example.com/',
+    'http://sub.localhost:8080/',
+    'http://100.64.0.1:8080/',
+    'HTTPS://mirror.example.com/',
+    'https://user:pass@mirror.example.com/',
+    'https://mirror.example.com/?a=1',
+    'https://mirror.example.com/#frag',
+  ]) {
+    await mirror.setValue(bad)
+    expect(mirror.attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+  await mirror.setValue('http://127.0.0.1:8080/{url}')
+  expect(mirror.attributes('aria-invalid')).toBeUndefined()
+  await mirror.setValue('https://mirror.example.com/{url}')
+  expect(mirror.attributes('aria-invalid')).toBeUndefined()
+
+  await pricing.setValue('http://public.example.com/pricing.json')
+  expect(pricing.attributes('aria-invalid')).toBe('true')
+  await pricing.setValue('')
+  expect(pricing.attributes('aria-invalid')).toBeUndefined()
+
+  await quota.setValue('http://192.168.1.10:8080/quota.json')
+  expect(quota.attributes('aria-invalid')).toBeUndefined()
+
+  // Inference api_origins textarea validation.
+  const apiOrigins = view.get<HTMLTextAreaElement>('textarea[id="f-api-origins"]')
+  await apiOrigins.setValue('https://bad.example.com/path')
+  expect(apiOrigins.attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await apiOrigins.setValue('*\nhttps://chat.example.com:8443\n')
+  expect(apiOrigins.attributes('aria-invalid')).toBeUndefined()
+
+  // Model defaults wildcard hint is visible.
+  expect(view.text()).toContain('"*"')
+
+  expect(saveButton().element.disabled).toBe(false)
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    default_account_backend: 'spidermonkey',
+    default_safety_threshold: 'BLOCK_ONLY_HIGH',
+    expose_search_variants: false,
+    backend_failover_seconds: 3600,
+    request_retention_days: 180,
+    api_origins: ['*', 'https://chat.example.com:8443'],
+    limits: {
+      max_connections: 64,
+      http_read_seconds: 45,
+      tool_registry_size: 8192,
+    },
+    cooldown: {
+      terms_seconds: 7200,
+    },
+    downloads: {
+      github_mirror: 'https://mirror.example.com/{url}',
+    },
+    catalogs: {
+      pricing_url: '',
+      quota_url: 'http://192.168.1.10:8080/quota.json',
+    },
+  })
 })

@@ -27,6 +27,8 @@ public sealed record ConfigValidationResult(IReadOnlyList<ConfigValidationIssue>
 public static class ConfigValidator
 {
     public const ulong MaxRequestBytes = 64UL * 1024UL * 1024UL;
+    public const ulong MinAdmissionMemoryBytes = 1024UL * 1024UL;
+    public const ulong MaxUInt32Bytes = uint.MaxValue;
 
     public static ConfigValidationResult Validate(GatewayConfigDto config)
     {
@@ -45,6 +47,64 @@ public static class ConfigValidator
                 {
                     issues.Add(new ConfigValidationIssue("admin_origins", Locale.T($"不是有效的 http(s) 来源：{origin}", $"Not a valid http(s) origin: {origin}")));
                 }
+            }
+        }
+
+        if (config.ApiOrigins is not null)
+        {
+            foreach (string origin in config.ApiOrigins)
+            {
+                if (!IsValidApiOrigin(origin))
+                {
+                    issues.Add(new ConfigValidationIssue("api_origins", Locale.T($"不是有效的推理 CORS 来源（* 或 http(s)://主机[:端口]）：{origin}", $"Not a valid inference CORS origin (* or http(s)://host[:port]): {origin}")));
+                }
+            }
+        }
+
+        if (config.DefaultAccountBackend is string defaultBackend &&
+            defaultBackend is not ("auto" or "camoufox" or "spidermonkey"))
+        {
+            issues.Add(new ConfigValidationIssue("default_account_backend", Locale.T("必须是 auto、camoufox 或 spidermonkey。", "Must be auto, camoufox, or spidermonkey.")));
+        }
+
+        if (config.DefaultSafetyThreshold is string safety &&
+            safety is not ("OFF" or "BLOCK_NONE" or "BLOCK_ONLY_HIGH" or "BLOCK_MEDIUM_AND_ABOVE" or "BLOCK_LOW_AND_ABOVE" or "UNSET"))
+        {
+            issues.Add(new ConfigValidationIssue("default_safety_threshold", Locale.T("不是有效的安全过滤阈值。", "Not a valid safety threshold.")));
+        }
+
+        if (config.BackendFailoverSeconds is int failover && (failover < 0 || failover > 604800))
+        {
+            issues.Add(new ConfigValidationIssue("backend_failover_seconds", Range(0, 604800)));
+        }
+
+        if (config.Downloads?.GithubMirror is string mirror && !string.IsNullOrEmpty(mirror) && !IsValidRemoteUrl(mirror, allowQuery: false))
+        {
+            issues.Add(new ConfigValidationIssue(
+                "downloads.github_mirror",
+                Locale.T(
+                    "必须为空、https:// 地址或私网/回环 http:// 地址，且不能包含账密、查询参数或片段。",
+                    "Must be empty, an https:// URL, or a private/loopback http:// URL without credentials, query, or fragment.")));
+        }
+
+        if (config.Catalogs is CatalogsConfigDto catalogs)
+        {
+            if (catalogs.PricingUrl is string pricingUrl && !string.IsNullOrEmpty(pricingUrl) && !IsValidRemoteUrl(pricingUrl, allowQuery: true))
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "catalogs.pricing_url",
+                    Locale.T(
+                        "必须为空（离线模式）、https:// 地址或私网/回环 http:// 地址，且不能包含账密或片段。",
+                        "Must be empty (offline mode), an https:// URL, or a private/loopback http:// URL without credentials or fragment.")));
+            }
+
+            if (catalogs.QuotaUrl is string quotaUrl && !string.IsNullOrEmpty(quotaUrl) && !IsValidRemoteUrl(quotaUrl, allowQuery: true))
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "catalogs.quota_url",
+                    Locale.T(
+                        "必须为空（离线模式）、https:// 地址或私网/回环 http:// 地址，且不能包含账密或片段。",
+                        "Must be empty (offline mode), an https:// URL, or a private/loopback http:// URL without credentials or fragment.")));
             }
         }
 
@@ -131,16 +191,16 @@ public static class ConfigValidator
                 issues.Add(new ConfigValidationIssue("limits.request_bytes", Locale.T("必须在 1–67108864（64 MiB）之间。", "Must be 1–67108864 (64 MiB).")));
             }
 
-            if (limits.ObjectBytes is ulong objBytes && objBytes == 0)
+            if (limits.ObjectBytes is ulong objBytes && (objBytes == 0 || objBytes > MaxUInt32Bytes))
             {
-                issues.Add(new ConfigValidationIssue("limits.object_bytes", Positive()));
+                issues.Add(new ConfigValidationIssue("limits.object_bytes", Locale.T("必须在 1–4294967295 之间。", "Must be 1–4294967295.")));
             }
 
             if (limits.RelayBytes is ulong relayBytes)
             {
-                if (relayBytes == 0)
+                if (relayBytes == 0 || relayBytes > MaxUInt32Bytes)
                 {
-                    issues.Add(new ConfigValidationIssue("limits.relay_bytes", Positive()));
+                    issues.Add(new ConfigValidationIssue("limits.relay_bytes", Locale.T("必须在 1–4294967295 之间。", "Must be 1–4294967295.")));
                 }
                 else if (limits.ObjectBytes is ulong ob && relayBytes > ob)
                 {
@@ -178,9 +238,36 @@ public static class ConfigValidator
                 issues.Add(new ConfigValidationIssue("limits.max_attempts", Range(1, 16)));
             }
 
-            if (limits.MaxContinuationRetries is int contRetries && (contRetries < 1 || contRetries > 16))
+            if (limits.MaxContinuationRetries is int contRetries && (contRetries < 0 || contRetries > 16))
             {
-                issues.Add(new ConfigValidationIssue("limits.max_continuation_retries", Range(1, 16)));
+                issues.Add(new ConfigValidationIssue("limits.max_continuation_retries", Range(0, 16)));
+            }
+
+            if (limits.MaxConnections is int maxConn && (maxConn < 1 || maxConn > 1024))
+            {
+                issues.Add(new ConfigValidationIssue("limits.max_connections", Range(1, 1024)));
+            }
+
+            if (limits.HttpReadSeconds is int httpRead && (httpRead < 1 || httpRead > 3600))
+            {
+                issues.Add(new ConfigValidationIssue("limits.http_read_seconds", Range(1, 3600)));
+            }
+
+            if (limits.AdmissionMemoryBytes is ulong admBytes)
+            {
+                if (admBytes < MinAdmissionMemoryBytes || admBytes > MaxUInt32Bytes)
+                {
+                    issues.Add(new ConfigValidationIssue("limits.admission_memory_bytes", Locale.T("必须在 1048576–4294967295（1 MiB–4 GiB）之间。", "Must be 1048576–4294967295 (1 MiB–4 GiB).")));
+                }
+                else if (limits.RequestBytes is ulong rb && admBytes < rb)
+                {
+                    issues.Add(new ConfigValidationIssue("limits.admission_memory_bytes", Locale.T("不能小于请求体上限（limits.request_bytes）。", "Can't be less than the request body limit (limits.request_bytes).")));
+                }
+            }
+
+            if (limits.ToolRegistrySize is int toolSize && (toolSize < 64 || toolSize > 65536))
+            {
+                issues.Add(new ConfigValidationIssue("limits.tool_registry_size", Range(64, 65536)));
             }
         }
 
@@ -209,6 +296,11 @@ public static class ConfigValidator
             if (cooldown.AuthSeconds is int authSec && (authSec < 0 || authSec > 86400))
             {
                 issues.Add(new ConfigValidationIssue("cooldown.auth_seconds", Range(0, 86400)));
+            }
+
+            if (cooldown.TermsSeconds is int termsSec && (termsSec < 0 || termsSec > 86400))
+            {
+                issues.Add(new ConfigValidationIssue("cooldown.terms_seconds", Range(0, 86400)));
             }
 
             if (cooldown.ProbeIntervalSeconds is int probeSec && (probeSec < 0 || probeSec > 3600))
@@ -240,11 +332,112 @@ public static class ConfigValidator
                !string.Equals(previous.BrowserExecutable, next.BrowserExecutable, StringComparison.Ordinal) ||
                !string.Equals(previous.Proxy, next.Proxy, StringComparison.Ordinal) ||
                previous.BrowserProxyRelay != next.BrowserProxyRelay ||
-               previous.Headless != next.Headless ||
-               previous.Limits?.GenerationSeconds != next.Limits?.GenerationSeconds ||
-               previous.Limits?.StreamIdleSeconds != next.Limits?.StreamIdleSeconds ||
-               previous.Limits?.ObjectBytes != next.Limits?.ObjectBytes ||
-               previous.Limits?.RelayBytes != next.Limits?.RelayBytes;
+               previous.Headless != next.Headless;
+    }
+
+    public static bool IsValidApiOrigin(string? origin) =>
+        string.Equals(origin, "*", StringComparison.Ordinal) || IsValidAdminOrigin(origin);
+
+    public static bool IsValidRemoteUrl(string? url, bool allowQuery)
+    {
+        if (string.IsNullOrEmpty(url) || url.Length > 2048)
+        {
+            return false;
+        }
+
+        bool isHttps;
+        int schemeEnd;
+        if (url.StartsWith("https://", StringComparison.Ordinal))
+        {
+            isHttps = true;
+            schemeEnd = 8;
+        }
+        else if (url.StartsWith("http://", StringComparison.Ordinal))
+        {
+            isHttps = false;
+            schemeEnd = 7;
+        }
+        else
+        {
+            return false;
+        }
+
+        foreach (char ch in url)
+        {
+            if (ch <= 32 || ch >= 127 || ch == '\\')
+            {
+                return false;
+            }
+        }
+
+        if (url.Contains('#', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!allowQuery && url.Contains('?', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> afterScheme = url.AsSpan(schemeEnd);
+        int authorityEnd = afterScheme.IndexOfAny("/?#");
+        ReadOnlySpan<char> authority = authorityEnd >= 0 ? afterScheme[..authorityEnd] : afterScheme;
+        if (authority.IsEmpty || authority.Contains('@') || authority.Contains('*'))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo) || string.IsNullOrWhiteSpace(uri.Host))
+        {
+            return false;
+        }
+
+        return isHttps || IsPrivateOrLoopbackHost(uri.Host);
+    }
+
+    private static bool IsPrivateOrLoopbackHost(string host)
+    {
+        ReadOnlySpan<char> bare = host.AsSpan();
+        if (bare.Length >= 2 && bare[0] == '[' && bare[^1] == ']')
+        {
+            bare = bare[1..^1];
+        }
+
+        if (bare.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!IPAddress.TryParse(bare, out IPAddress? ip))
+        {
+            return false;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                ip = ip.MapToIPv4();
+            }
+            else
+            {
+                byte[] v6 = ip.GetAddressBytes();
+                return IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || (v6[0] & 0xfe) == 0xfc;
+            }
+        }
+
+        byte[] v4 = ip.GetAddressBytes();
+        return v4[0] == 127 ||
+               v4[0] == 10 ||
+               (v4[0] == 172 && v4[1] is >= 16 and <= 31) ||
+               (v4[0] == 192 && v4[1] == 168) ||
+               (v4[0] == 169 && v4[1] == 254);
     }
 
     public static bool IsValidAdminOrigin(string? origin)

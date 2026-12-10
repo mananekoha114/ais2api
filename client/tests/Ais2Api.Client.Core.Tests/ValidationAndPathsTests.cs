@@ -52,6 +52,11 @@ public sealed class ValidationAndPathsTests
             AdminKey = "StrongAdminKey!1",
             AdminHttpEnabled = true,
             AdminOrigins = ["http://127.0.0.1:5173", "https://console.example.com:8443", "http://[::1]:3000"],
+            ApiOrigins = ["*", "https://chat.example.com:8443"],
+            DefaultAccountBackend = "auto",
+            ExposeSearchVariants = true,
+            DefaultSafetyThreshold = "OFF",
+            BackendFailoverSeconds = 21600,
             BrowserProxyRelay = true,
             Proxy = "socks5://127.0.0.1:1080",
             BrowserIdleSeconds = 300,
@@ -70,7 +75,11 @@ public sealed class ValidationAndPathsTests
                 GenerationSeconds = 600,
                 StreamIdleSeconds = 120,
                 MaxAttempts = 4,
-                MaxContinuationRetries = 3,
+                MaxContinuationRetries = 0,
+                MaxConnections = 32,
+                HttpReadSeconds = 30,
+                AdmissionMemoryBytes = 256UL * 1024UL * 1024UL,
+                ToolRegistrySize = 4096,
             },
             Cooldown = new CooldownConfigDto
             {
@@ -81,22 +90,50 @@ public sealed class ValidationAndPathsTests
                 DailyResetCooldownEnabled = true,
                 PermissionSeconds = 300,
                 AuthSeconds = 300,
+                TermsSeconds = 3600,
                 RespectRetryAfter = true,
                 ProbeIntervalSeconds = 20,
                 CongestionWindowSeconds = 30,
+            },
+            Downloads = new DownloadsConfigDto { GithubMirror = "https://mirror.example.com/{url}" },
+            Catalogs = new CatalogsConfigDto
+            {
+                PricingUrl = "",
+                QuotaUrl = "http://192.168.1.20:8080/quota.json",
             },
         };
 
         Assert.True(ConfigValidator.Validate(baseline).IsValid);
 
-        // admin_http_enabled and cooldown changes are hot-reloadable (no restart required).
+        // admin_http_enabled, cooldown, new top-level fields, and hot-reloaded limits do not require restart.
         Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with { AdminHttpEnabled = false }));
+        Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with { DefaultAccountBackend = "spidermonkey", BackendFailoverSeconds = 0 }));
         Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with
         {
-            Cooldown = baseline.Cooldown! with { Enabled = false, RateLimitModelSeconds = 0, CongestionWindowSeconds = 60 },
+            Limits = baseline.Limits! with
+            {
+                GenerationSeconds = 900,
+                StreamIdleSeconds = 300,
+                ObjectBytes = 64UL * 1024UL * 1024UL,
+                RelayBytes = 8UL * 1024UL * 1024UL,
+                MaxConnections = 128,
+                HttpReadSeconds = 60,
+                AdmissionMemoryBytes = 512UL * 1024UL * 1024UL,
+                ToolRegistrySize = 8192,
+            },
         }));
-        // Port change requires restart.
+        Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with
+        {
+            Cooldown = baseline.Cooldown! with { Enabled = false, RateLimitModelSeconds = 0, TermsSeconds = 0, CongestionWindowSeconds = 60 },
+        }));
+        // The 7 startup fields require restart.
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { Bind = "0.0.0.0" }));
         Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { Port = 18452 }));
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { DataDir = "/tmp/other" }));
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { BrowserExecutable = "/usr/bin/camoufox" }));
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { Proxy = "http://127.0.0.1:7890" }));
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { BrowserProxyRelay = false }));
+        Assert.True(ConfigValidator.RequiresRestart(baseline, baseline with { Headless = false }));
 
         // Invalid cases.
         var bad = baseline with
@@ -104,10 +141,24 @@ public sealed class ValidationAndPathsTests
             AdminKey = "***",
             Port = 0,
             AdminOrigins = ["https://bad.example.com/path", "ftp://example.com"],
+            ApiOrigins = ["https://bad.example.com/path"],
+            DefaultAccountBackend = "cloakbrowser",
+            DefaultSafetyThreshold = "INVALID",
+            BackendFailoverSeconds = 604801,
             Proxy = "https://unsupported-relay-scheme.example.com:8080",
             BrowserIdleSeconds = 5,
             NonstreamKeepaliveSeconds = 121,
-            Limits = baseline.Limits! with { RequestBytes = 64UL * 1024UL * 1024UL + 1, RelayBytes = 64UL * 1024UL * 1024UL },
+            Limits = baseline.Limits! with
+            {
+                RequestBytes = 64UL * 1024UL * 1024UL + 1,
+                ObjectBytes = (ulong)uint.MaxValue + 1,
+                RelayBytes = (ulong)uint.MaxValue + 1,
+                MaxContinuationRetries = -1,
+                MaxConnections = 1025,
+                HttpReadSeconds = 3601,
+                AdmissionMemoryBytes = 1024UL * 1024UL - 1,
+                ToolRegistrySize = 63,
+            },
             Cooldown = new CooldownConfigDto
             {
                 RateLimitMinuteSeconds = -1,
@@ -115,8 +166,15 @@ public sealed class ValidationAndPathsTests
                 RateLimitDaySeconds = -5,
                 PermissionSeconds = 90000,
                 AuthSeconds = -1,
+                TermsSeconds = 86401,
                 ProbeIntervalSeconds = 3601,
                 CongestionWindowSeconds = 301,
+            },
+            Downloads = new DownloadsConfigDto { GithubMirror = "http://mirror.example.com/?x=1" },
+            Catalogs = new CatalogsConfigDto
+            {
+                PricingUrl = "https://user:pass@example.com/pricing.json",
+                QuotaUrl = "http://public.example.com/quota.json",
             },
         };
         ConfigValidationResult result = ConfigValidator.Validate(bad);
@@ -124,18 +182,47 @@ public sealed class ValidationAndPathsTests
         Assert.Contains(result.Issues, i => i.Field == "admin_key");
         Assert.Contains(result.Issues, i => i.Field == "port");
         Assert.Contains(result.Issues, i => i.Field == "admin_origins");
+        Assert.Contains(result.Issues, i => i.Field == "api_origins");
+        Assert.Contains(result.Issues, i => i.Field == "default_account_backend");
+        Assert.Contains(result.Issues, i => i.Field == "default_safety_threshold");
+        Assert.Contains(result.Issues, i => i.Field == "backend_failover_seconds");
         Assert.Contains(result.Issues, i => i.Field == "proxy");
         Assert.Contains(result.Issues, i => i.Field == "browser_idle_seconds");
         Assert.Contains(result.Issues, i => i.Field == "nonstream_keepalive_seconds");
         Assert.Contains(result.Issues, i => i.Field == "limits.request_bytes");
+        Assert.Contains(result.Issues, i => i.Field == "limits.object_bytes");
         Assert.Contains(result.Issues, i => i.Field == "limits.relay_bytes");
+        Assert.Contains(result.Issues, i => i.Field == "limits.max_continuation_retries");
+        Assert.Contains(result.Issues, i => i.Field == "limits.max_connections");
+        Assert.Contains(result.Issues, i => i.Field == "limits.http_read_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "limits.admission_memory_bytes");
+        Assert.Contains(result.Issues, i => i.Field == "limits.tool_registry_size");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.rate_limit_minute_seconds");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.rate_limit_model_seconds");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.rate_limit_day_seconds");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.permission_seconds");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.auth_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "cooldown.terms_seconds");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.probe_interval_seconds");
         Assert.Contains(result.Issues, i => i.Field == "cooldown.congestion_window_seconds");
+        Assert.Contains(result.Issues, i => i.Field == "downloads.github_mirror");
+        Assert.Contains(result.Issues, i => i.Field == "catalogs.pricing_url");
+        Assert.Contains(result.Issues, i => i.Field == "catalogs.quota_url");
+
+        // Admission memory must be >= request_bytes.
+        ConfigValidationResult admSmall = ConfigValidator.Validate(baseline with
+        {
+            Limits = baseline.Limits! with { RequestBytes = 32UL * 1024UL * 1024UL, AdmissionMemoryBytes = 16UL * 1024UL * 1024UL },
+        });
+        Assert.Contains(admSmall.Issues, i => i.Field == "limits.admission_memory_bytes");
+
+        // Remote URL host & scheme checks match gateway src/config.cpp 1:1.
+        Assert.False(ConfigValidator.IsValidRemoteUrl("http://sub.localhost:8080/", allowQuery: false));
+        Assert.False(ConfigValidator.IsValidRemoteUrl("http://100.64.0.1:8080/", allowQuery: false));
+        Assert.False(ConfigValidator.IsValidRemoteUrl("HTTPS://mirror.example.com/", allowQuery: false));
+        Assert.False(ConfigValidator.IsValidRemoteUrl(" https://mirror.example.com/", allowQuery: false));
+        Assert.True(ConfigValidator.IsValidRemoteUrl("http://localhost:8080/", allowQuery: false));
+        Assert.True(ConfigValidator.IsValidRemoteUrl("http://[::1]:8080/quota.json?v=1", allowQuery: true));
     }
 
     [Fact]

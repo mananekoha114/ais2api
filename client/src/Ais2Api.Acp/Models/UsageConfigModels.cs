@@ -230,12 +230,14 @@ public sealed record PriceSourceDto
     public int Models { get; init; }
     public string PublishedAt { get; init; } = string.Empty;
     public bool Embedded { get; init; }
+    public bool? Offline { get; init; }
 }
 
 public sealed record PriceStatusDto
 {
     public string Currency { get; init; } = "USD";
     public bool Refreshing { get; init; }
+    public bool? Offline { get; init; }
     public string Error { get; init; } = string.Empty;
     public List<PriceSourceDto> Sources { get; init; } = [];
 }
@@ -255,6 +257,7 @@ public sealed record QuotaSourceDto
     public string PublishedAt { get; init; } = string.Empty;
     public int Models { get; init; }
     public bool Embedded { get; init; }
+    public bool? Offline { get; init; }
 }
 
 public sealed record QuotaModelEntryDto
@@ -266,6 +269,7 @@ public sealed record QuotaModelEntryDto
 public sealed record QuotaStatusDto
 {
     public bool Refreshing { get; init; }
+    public bool? Offline { get; init; }
     public string Error { get; init; } = string.Empty;
     public QuotaSourceDto Source { get; init; } = new();
     public Dictionary<string, QuotaModelEntryDto> Models { get; init; } = [];
@@ -353,6 +357,10 @@ public sealed record LimitsDto
     public int? StreamIdleSeconds { get; init; }
     public int? MaxAttempts { get; init; }
     public int? MaxContinuationRetries { get; init; }
+    public int? MaxConnections { get; init; }
+    public int? HttpReadSeconds { get; init; }
+    public ulong? AdmissionMemoryBytes { get; init; }
+    public int? ToolRegistrySize { get; init; }
 }
 
 public sealed record CooldownConfigDto
@@ -364,9 +372,21 @@ public sealed record CooldownConfigDto
     public bool? DailyResetCooldownEnabled { get; init; }
     public int? PermissionSeconds { get; init; }
     public int? AuthSeconds { get; init; }
+    public int? TermsSeconds { get; init; }
     public bool? RespectRetryAfter { get; init; }
     public int? ProbeIntervalSeconds { get; init; }
     public int? CongestionWindowSeconds { get; init; }
+}
+
+public sealed record DownloadsConfigDto
+{
+    public string? GithubMirror { get; init; }
+}
+
+public sealed record CatalogsConfigDto
+{
+    public string? PricingUrl { get; init; }
+    public string? QuotaUrl { get; init; }
 }
 
 public sealed record GatewayConfigDto
@@ -379,14 +399,18 @@ public sealed record GatewayConfigDto
     public int? CookieImportMaxAccounts { get; init; }
     public int? CookieImportTimeoutSeconds { get; init; }
     public string? DataDir { get; init; }
+    public string? DefaultAccountBackend { get; init; }
     public string? BrowserExecutable { get; init; }
     public string? Proxy { get; init; }
     public bool? BrowserProxyRelay { get; init; }
     public bool? Headless { get; init; }
     public bool? IgnoreUnsupportedParameters { get; init; }
     public bool? SearchModelDropFunctions { get; init; }
+    public bool? ExposeSearchVariants { get; init; }
+    public string? DefaultSafetyThreshold { get; init; }
     public bool? ContinuationRetryEnabled { get; init; }
     public int? BrowserIdleSeconds { get; init; }
+    public int? BackendFailoverSeconds { get; init; }
     public int? NonstreamKeepaliveSeconds { get; init; }
     public int? RequestRetentionDays { get; init; }
     public Dictionary<string, string>? ModelAliases { get; init; }
@@ -395,8 +419,11 @@ public sealed record GatewayConfigDto
     public Dictionary<string, Dictionary<string, TierLimitDto?>>? TierQuotas { get; init; }
     public LimitsDto? Limits { get; init; }
     public CooldownConfigDto? Cooldown { get; init; }
+    public DownloadsConfigDto? Downloads { get; init; }
+    public CatalogsConfigDto? Catalogs { get; init; }
     public string? AdminKey { get; init; }
     public List<string>? AdminOrigins { get; init; }
+    public List<string>? ApiOrigins { get; init; }
     public bool? AdminHttpEnabled { get; init; }
 }
 

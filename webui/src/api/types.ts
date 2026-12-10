@@ -90,6 +90,7 @@ export interface TierLimit {
 /** GET /quotas and POST /quotas/refresh. */
 export interface QuotaStatus {
   refreshing: boolean
+  offline?: boolean
   error: string
   source: {
     url: string
@@ -100,6 +101,8 @@ export interface QuotaStatus {
     models: number
     /** Never downloaded: the build's embedded snapshot is in use. */
     embedded: boolean
+    /** Configured with an empty URL so remote refreshes are disabled. */
+    offline?: boolean
   }
   /** Effective table; a tier missing from `tiers` has no known limit, null cannot use the model. */
   models: Record<string, { origin: 'catalog' | 'config'; tiers: Partial<Record<BenefitTier, TierLimit | null>> }>
@@ -273,6 +276,7 @@ export interface RequestPage {
 export interface PriceStatus {
   currency: 'USD'
   refreshing: boolean
+  offline?: boolean
   error: string
   sources: {
     source: string
@@ -285,6 +289,8 @@ export interface PriceStatus {
     published_at: string
     // Never downloaded yet: prices come from the snapshot built into this version.
     embedded: boolean
+    // Configured with an empty URL so remote refreshes are disabled.
+    offline?: boolean
   }[]
 }
 
@@ -309,6 +315,23 @@ export interface KeyCreated {
   created: number
 }
 
+export type SafetyThreshold =
+  | 'OFF'
+  | 'BLOCK_NONE'
+  | 'BLOCK_ONLY_HIGH'
+  | 'BLOCK_MEDIUM_AND_ABOVE'
+  | 'BLOCK_LOW_AND_ABOVE'
+  | 'UNSET'
+
+export interface DownloadsConfig {
+  github_mirror?: string
+}
+
+export interface CatalogsConfig {
+  pricing_url?: string
+  quota_url?: string
+}
+
 export interface Limits {
   request_bytes?: number
   object_bytes?: number
@@ -320,6 +343,10 @@ export interface Limits {
   stream_idle_seconds?: number
   max_attempts?: number
   max_continuation_retries?: number
+  max_connections?: number
+  http_read_seconds?: number
+  admission_memory_bytes?: number
+  tool_registry_size?: number
 }
 
 export interface CooldownConfig {
@@ -330,6 +357,7 @@ export interface CooldownConfig {
   daily_reset_cooldown_enabled?: boolean
   permission_seconds?: number
   auth_seconds?: number
+  terms_seconds?: number
   respect_retry_after?: boolean
   probe_interval_seconds?: number
   congestion_window_seconds?: number
@@ -344,14 +372,18 @@ export interface Config {
   cookie_import_max_accounts?: number
   cookie_import_timeout_seconds?: number
   data_dir?: string
+  default_account_backend?: AccountBackend | string
   browser_executable?: string
   proxy?: string
   browser_proxy_relay?: boolean
   headless?: boolean
   ignore_unsupported_parameters?: boolean
   search_model_drop_functions?: boolean
+  expose_search_variants?: boolean
+  default_safety_threshold?: SafetyThreshold | string
   continuation_retry_enabled?: boolean
   browser_idle_seconds?: number
+  backend_failover_seconds?: number
   nonstream_keepalive_seconds?: number
   request_retention_days?: number
   model_aliases?: Record<string, string>
@@ -361,9 +393,12 @@ export interface Config {
   tier_quotas?: Record<string, Partial<Record<BenefitTier, TierLimit | null>>>
   limits?: Limits
   cooldown?: CooldownConfig
+  downloads?: DownloadsConfig
+  catalogs?: CatalogsConfig
   admin_key?: string
   admin_http_enabled?: boolean
   admin_origins?: string[]
+  api_origins?: string[]
 }
 
 export interface ConfigView {
