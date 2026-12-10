@@ -17,7 +17,7 @@
 
 ### 自动升级与格式
 
-加载已有配置时，程序会补齐缺失的字段（包括 `limits` 与 `cooldown` 内的子项），并统一为两空格缩进、每个字段一行的格式；已有的值与相对路径保持不变。配置无效或版本不受支持时拒绝启动，并且不改写文件。格式已经是最新时不会重写。配置版本号目前固定为 `1`。
+加载已有配置时，程序会补齐缺失的字段（包括 `limits`、`cooldown`、`downloads` 与 `catalogs` 内的子项），并统一为两空格缩进、每个字段一行的格式；已有的值与相对路径保持不变。配置无效或版本不受支持时拒绝启动，并且不改写文件。格式已经是最新时不会重写。配置版本号目前固定为 `1`。
 
 ## 字段一览
 
@@ -32,6 +32,7 @@
 | `api_key` | 字符串，`""` | 热更新 | 生成与模型接口的密钥。为空且没有通过管理 API 创建的密钥时，受保护接口全部拒绝。最长 4096 个可见 ASCII 字符，不含空白。 |
 | `admin_key` | 字符串，新配置为 `"admin"` | 热更新 | 管理 API 与 WebUI 的密码，与 `api_key` 相互独立。为空表示关闭 HTTP 管理。默认值 `admin` 有使用限制，见 [管理 API](management-api.md#鉴权)。 |
 | `admin_origins` | 字符串数组，`[]` | 热更新 | 允许跨域访问管理 API 的完整来源，例如 `http://localhost:5173`。为空时只允许同源。不能包含路径、凭据或通配符。 |
+| `api_origins` | 字符串数组，`[]` | 热更新 | 允许浏览器跨域访问推理/模型数据接口（`/v1/*`、`/v1beta/*`）的来源列表。每项为 `"*"` 或精确的 `http(s)://host[:port]`（不含路径、查询、片段或凭据）。支持免鉴权 `OPTIONS` 预检返回 204；为空时不输出 CORS 头。**绝不作用于管理接口**。 |
 | `cookie_import_key` | 字符串，`""` | 热更新 | userscript Cookie 导入使用的独立密钥；为空表示关闭导入。它不能用于生成接口。 |
 | `cookie_import_max_accounts` | 1–32，`8` | 热更新 | 原版脚本未指定账号索引时，最多依次探测多少个账号。单个索引未登录或返回 401 时继续探测，连续三次失败后停止。 |
 | `cookie_import_timeout_seconds` | 1–240，`180` | 热更新 | 单次 Cookie 导入验证的超时时间（秒）。 |
@@ -42,7 +43,8 @@
 |---|---|---|---|
 | `data_dir` | 字符串，程序旁 `data/` | 重启 | 数据库、日志、下载与浏览器临时资料所在目录。 |
 | `browser_executable` | 字符串，`""` | 重启 | 浏览器路径。留空时自动使用程序旁 `browser-runtime/` 中的锁定浏览器，或 `setup` 安装的浏览器。`camoufox` 后端只在它指向 Camoufox（`camoufox[.exe]` 或 Linux 的 `camoufox-bin`）时使用它，否则使用开发版打包的 Camoufox，再其次是 `setup` 安装的 Camoufox。 |
-| `browser_backend` | 字符串，`"camoufox"` | 热更新 | **新账号**的默认浏览器后端，Cookie 导入也用它验证（遗留配置中缺少此项或为 `"cloakbrowser"` 时会自动迁移为 `"camoufox"`）。已保存的账号各自记住自己的后端，修改此项不会改变它们，见 [按账号选择后端](browser.md#按账号选择后端)。设为 `"camoufox"` 时，新账号保存为 `"auto"`：桌面与服务器默认运行 Camoufox，Termux 在编译包含 SpiderMonkey 时默认运行进程内 SpiderMonkey（无需安装 `proot` 容器）；当就地重建会话后仍遇到 403 且另一 Firefox 后端已安装就绪时，该账号会自动临时切换到另一后端 6 小时（见 [Firefox 后端迁移计划](firefox-backends.md)）。需要的运行时由 `ais2api setup` 安装，每个账号的 Firefox 身份在本机生成并随指纹保存。 |
+| `default_account_backend` | 字符串，`"auto"` | 热更新 | **新账号**与未单独指定后端的账号所使用的默认浏览器后端，Cookie 导入也用它验证，可选 `"auto"`、`"camoufox"`、`"spidermonkey"`。设为 `"auto"` 时，桌面与服务器默认运行 Camoufox，Termux/Android 在编译包含 SpiderMonkey 时默认运行进程内 SpiderMonkey（无需 `proot` 容器）；设为 `"spidermonkey"` 但当前构建不可用时自动回退为 `"camoufox"`。旧版配置中的 `browser_backend` 会在加载时自动迁移并移除（其中遗留 `"camoufox"` / `"cloakbrowser"` 会迁移为 `"auto"`，避免破坏 Termux/Android 默认行为）。`doctor` / `status` / `diagnostics` 仍输出解析后的 `browser_backend` 以保持向后兼容。已保存的账号各自记住自己的后端，修改此项不会改写它们，见 [按账号选择后端](browser.md#按账号选择后端)。 |
+| `backend_failover_seconds` | 0–604800，`21600` | 热更新 | `auto` 模式账号在就地重建会话后仍遇 403 且另一 Firefox 后端已就绪时，自动临时切换到另一后端的持续时长（秒，默认 6 小时）；设为 `0` 关闭自动切换。 |
 | `headless` | 布尔，`true` | 重启 | 是否以无界面模式运行浏览器。Linux 和 Termux 上的 Camoufox 总是有界面运行：为 `true` 时使用 Xvfb 虚拟显示，为 `false` 时使用桌面会话的显示（Termux 上为 Termux:X11），见 [Camoufox 后端](platforms.md#camoufox-后端)。 |
 | `proxy` | 字符串，`""` | 重启 | 上游代理，同时用于浏览器和服务端下载。 |
 | `browser_proxy_relay` | 布尔，`false` | 重启 | 开启本机转发代理，让浏览器能使用带用户名密码的 HTTP 或 SOCKS5 代理，详见下文。 |
@@ -56,28 +58,44 @@
 | `ignore_unsupported_parameters` | 布尔，`false` | 热更新 | 舍弃已知不支持的可选参数后继续生成，而不是报错。舍弃清单见 [协议合同](protocol.md#optional-unsupported-parameter-dropping)。 |
 | `nonstream_keepalive_seconds` | `0` 或 1–120，`0` | 热更新 | 非流式保活：生成超过这么多秒仍未完成时，先返回 200 响应头，之后按同样间隔写换行，防止反向代理因长时间没有数据而断开；推荐 10，`0` 表示关闭。开启后错误可能出现在 200 响应的正文里，见 [非流式保活](protocol.md#非流式保活)。 |
 | `search_model_drop_functions` | 布尔，`true` | 热更新 | `*-search` 模型同时收到自定义函数时：`true` 舍弃函数、保留搜索；`false` 保留函数、不加搜索。见 [搜索模型](protocol.md#search-models)。 |
+| `expose_search_variants` | 布尔，`true` | 热更新 | 是否在 `/v1/models` 与 `/v1beta/models` 列表中自动展开 `*-search` 搜索变体；设为 `false` 仅隐藏列表项，直接按名称调用 `*-search` 仍照常生效。 |
+| `default_safety_threshold` | 字符串，`"OFF"` | 热更新 | 默认安全过滤阈值，可选 `"OFF"`、`"BLOCK_NONE"`、`"BLOCK_ONLY_HIGH"`、`"BLOCK_MEDIUM_AND_ABOVE"`、`"BLOCK_LOW_AND_ABOVE"`、`"UNSET"`；设为 `"UNSET"` 时不自动注入默认 `safetySettings`。 |
 | `continuation_retry_enabled` | 布尔，`true` | 热更新 | 续接失败自动重试开关；只控制符合条件的无生成数据 403 补试，不关闭正常续接。 |
 | `model_aliases` | 对象，`{}` | 热更新 | 模型别名，键为客户端使用的名称，值为实际模型 id，可带[思考强度后缀](protocol.md#思考强度后缀)，例如 `{"flash": "gemini-3.1-flash-lite", "fast": "gemini-4-argon(low)"}`。目标在模型列表中时，别名也会列出。解析规则见 [模型别名](protocol.md#模型别名)。 |
-| `model_defaults` | 对象，`{}` | 热更新 | 按模型 id 设置默认请求字段（Gemini 请求格式），客户端显式传入的字段优先。例如 `{"gemini-3.1-flash-lite": {"generationConfig": {"temperature": 0.7}}}`。 |
+| `model_defaults` | 对象，`{}` | 热更新 | 按模型 id 设置默认请求字段（Gemini 请求格式），支持 `"*"` 作为全局通配符默认（优先级：请求显式参数 > 具体模型 id > `"*"` > 内置系列默认）。保存与加载时会校验模型键与顶层字段类型，无效条目会被拒绝。例如 `{"*": {"generationConfig": {"temperature": 0.7}}}`。 |
 | `tier_quotas` | 对象，`{}` | 热更新 | 本地覆盖每日额度表，格式与额度数据文件的 `models` 相同：键为小写模型 id，值以等级（`free`、`plus`、`pro`、`ultra`）为键，每项为 `null`（该等级不能使用）或 `{"requests": 次数, "tokens": Token 数}`；按模型整条替换或补充额度表的条目。见 [订阅等级与每日额度](quotas.md#本地覆盖)。 |
 | `configured_models` | 数组，`[]` | 热更新 | 手动声明的备用模型（字符串 id 或模型对象）。没有任何账号保存的发现结果时作为 `source: "configured"` 返回，不代表真实可用。实时发现失败会报错并保留旧清单，不会把备用模型保存为发现结果。 |
 
+### 下载镜像与外部目录 `downloads` / `catalogs`
+
+全部字段均为**热更新**，管理 API PATCH 按子项局部合并（与 `limits`、`cooldown` 相同）。所有非空 URL 仅接受 `https://` 或本机/私网地址 `http://`，并禁止 URL 凭据与片段（`#`）；其中 `downloads.github_mirror` 同时禁止查询参数（`?`），而 `catalogs.pricing_url` 与 `catalogs.quota_url` 允许携带查询参数（`?`）。
+
+| 字段 | 类型与默认值 | 生效方式 | 说明 |
+|---|---|---|---|
+| `downloads.github_mirror` | 字符串，`""` | 热更新 | GitHub 下载镜像地址（留空表示直连 GitHub）。支持前缀模式（如 `https://mirror.example/`）或模板模式（含 `{url}` 占位符），重写 `https://github.com/` 与 `https://raw.githubusercontent.com/` 用于 `ais2api setup` 下载 Camoufox/`fpgen` 及 GitHub 目录拉取；始终保持严格的 SHA-256 校验。 |
+| `catalogs.pricing_url` | 字符串，默认官方 `pricing-data/gemini.json` | 热更新 | 参考价格目录 URL（默认 `https://raw.githubusercontent.com/mananekoha114/ais2api/pricing-data/gemini.json`）。设为 `""`（空字符串）进入**离线模式**，仅使用内嵌快照并跳过所有网络请求（状态返回 `offline: true`）。 |
+| `catalogs.quota_url` | 字符串，默认官方 `quotas/aistudio.json` | 热更新 | 每日额度表 URL（默认 `https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json`）。设为 `""`（空字符串）进入**离线模式**，仅使用内嵌快照并跳过网络请求。 |
+
 ### 资源限额 `limits`
 
-控制台“续接重试”中的 `continuation_retry_enabled` 默认开启，关闭时只停止失败后的补试，不影响正常自动续接。`limits.max_continuation_retries` 默认 1，允许 1–16，表示整条回答共享的额外补试次数，不包含每个续轮的首次发送；关闭开关会保留次数。两项保存后从下一条生成生效，正在执行的回答保持原设置。仅符合[续接恢复条件](protocol.md#总输出预算与自动续接)的无生成数据 HTTP 403 可以补试，次数增大不保证恢复，也可能增加等待和未知消耗。
+控制台“续接重试”中的 `continuation_retry_enabled` 默认开启，关闭时只停止失败后的补试，不影响正常自动续接。`limits.max_continuation_retries` 默认 1，允许 `0–16`（设为 `0` 同样禁用续接补试），表示整条回答共享的额外补试次数，不包含每个续轮的首次发送；关闭开关会保留次数。两项保存后从下一条生成生效，正在执行的回答保持原设置。仅符合[续接恢复条件](protocol.md#总输出预算与自动续接)的无生成数据 HTTP 403 可以补试，次数增大不保证恢复，也可能增加等待和未知消耗。
 
 | 字段 | 默认值 | 生效方式 | 说明 |
 |---|---|---|---|
 | `request_bytes` | 33554432（32 MiB） | 热更新 | 单个 HTTP 请求体及媒体展开后的累计上限。 |
-| `object_bytes` | 67108864（64 MiB） | 重启 | 非流式响应、内联媒体等单个对象的聚合上限。 |
-| `relay_bytes` | 1048576（1 MiB） | 重启 | 浏览器到服务的转发窗口，不能大于 `object_bytes`。 |
+| `object_bytes` | 67108864（64 MiB） | 热更新 | 非流式响应、内联媒体等单个对象的聚合上限。 |
+| `relay_bytes` | 1048576（1 MiB） | 热更新 | 浏览器到服务的转发窗口，不能大于 `object_bytes`。 |
 | `queue_size` | 8（1–4096） | 热更新 | 等待中的生成请求数上限，超出返回 `429 queue_full`。 |
 | `queue_seconds` | 30 | 热更新 | 请求最多排队多少秒，超时返回 `504 queue_timeout`。 |
 | `response_header_seconds` | 120（1–4294967295） | 热更新 | 等待上游 `GenerateContent` 返回响应头的最长时间（秒），对 SpiderMonkey 与 Camoufox 均生效，超时返回 `504 upstream_timeout`；保存后对下一次生成请求立即生效。 |
-| `generation_seconds` | 240 | 重启 | 非流式生成的总时限（秒），从首轮收到上游响应头后开始计时（后续续接轮次的响应头等待也受此总时限约束），自动续接与补试不重置，不受 `stream_idle_seconds` 截断；超时返回 `504 generation_timeout`。 |
-| `stream_idle_seconds` | 240 | 重启 | 仅对流式请求生效：收到上游响应头后，两次收到流数据之间的最长间隔（秒）；只要数据持续到达，流式请求可以超过 `response_header_seconds` 与 `generation_seconds`；超时返回 `504 stream_idle_timeout`。 |
+| `generation_seconds` | 240 | 热更新 | 非流式生成的总时限（秒），从首轮收到上游响应头后开始计时（后续续接轮次的响应头等待也受此总时限约束），自动续接与补试不重置，不受 `stream_idle_seconds` 截断；超时返回 `504 generation_timeout`。 |
+| `stream_idle_seconds` | 240 | 热更新 | 仅对流式请求生效：收到上游响应头后，两次收到流数据之间的最长间隔（秒）；只要数据持续到达，流式请求可以超过 `response_header_seconds` 与 `generation_seconds`；超时返回 `504 stream_idle_timeout`。 |
 | `max_attempts` | 3（1–16） | 热更新 | 单个请求在没有输出任何内容前的最大尝试次数。 |
-| `max_continuation_retries` | 1（1–16） | 热更新 | 整条回答共用的续接额外补试次数，由 `continuation_retry_enabled` 控制是否启用。 |
+| `max_continuation_retries` | 1（0–16） | 热更新 | 整条回答共用的续接额外补试次数（`0` 表示禁用），同时受 `continuation_retry_enabled` 控制。 |
+| `max_connections` | 32（1–1024） | 热更新 | HTTP 服务允许的最大并发连接数上限。 |
+| `http_read_seconds` | 30（1–3600） | 热更新 | 读取单个客户端 HTTP 请求头与请求体的超时时间（秒）。 |
+| `admission_memory_bytes` | 268435456（256 MiB，1 MiB–4294967295） | 热更新 | 全服务并发请求与媒体展开的准入总内存预算（字节），不得小于 `request_bytes`。 |
+| `tool_registry_size` | 4096（64–65536） | 热更新 | 工具调用 ID 映射注册表的最大缓存条目数上限。 |
 
 ### 账号冷却 `cooldown`
 
@@ -92,6 +110,7 @@
 | `daily_reset_cooldown_enabled` | 布尔，`true` | 热更新 | 收到每日额度 429 且本地日用量估算也已耗尽时，是否直接冷却至下一次太平洋时间零点重置。 |
 | `permission_seconds` | 0–86400，`300` | 热更新 | 重建会话（及 `auto` 后端切换）后仍遇 403 时的模型冷却时长（秒）；`0` 表示不冷却。 |
 | `auth_seconds` | 0–86400，`300` | 热更新 | 重建会话后仍遇 401 / 身份未确认或 `identity_mismatch` 时的全账号 `auth` 冷却时长（秒）；`0` 表示不冷却。 |
+| `terms_seconds` | 0–86400，`3600` | 热更新 | 账号遇到需同意 AI Studio 服务条款（`terms_required`）时的冷却时长（秒）；`0` 表示不冷却。 |
 | `respect_retry_after` | 布尔，`true` | 热更新 | 是否采纳上游 HTTP `Retry-After`（整数秒与 HTTP-date）及 RPC `google.rpc.RetryInfo.retryDelay`。开启时，短提示可把 `rate_limit_minute` / `rate_limit_model` 缩短至最低 5 秒（最长 1 天），其余类型仅延长不缩短；5xx / `upstream_capacity` 重试按 `0.5–15` 秒钳位采用。 |
 | `probe_interval_seconds` | 0–3600，`20` | 热更新 | 全员处于临时冷却（`rate_limit_model`、`rate_limit_minute`、`permission_temporary`）时的受控探针间隔（秒）；`0` 表示关闭。到期后按最早到期优先放行 1 个账号自愈，绝不绕过 `rate_limit_day`、`terms_required`、`expired` 或 `disabled`。 |
 | `congestion_window_seconds` | 0–300，`30` | 热更新 | 检测 503/429 混出及多账号模糊 429 拥塞的模型级滑动窗口（秒）；`0` 表示关闭。命中拥塞时跳过或撤销待定模糊冷却，并在多账号拥塞时短路停止连坐切号。 |
@@ -103,11 +122,17 @@
 | 配置文件 | — | `--config PATH` |
 | `bind` | `AIS2API_BIND` | `--bind ADDRESS` |
 | `port` | `AIS2API_PORT` | `--port PORT` |
+| `api_key` | `AIS2API_API_KEY` | — |
 | `admin_key` | `AIS2API_ADMIN_KEY` | — |
 | `admin_origins` | `AIS2API_ADMIN_ORIGINS`（JSON 数组） | — |
+| `api_origins` | `AIS2API_API_ORIGINS`（JSON 数组） | — |
+| `cookie_import_key` | `AIS2API_COOKIE_IMPORT_KEY` | — |
+| `cookie_import_max_accounts` | `AIS2API_COOKIE_IMPORT_MAX_ACCOUNTS` | — |
+| `cookie_import_timeout_seconds` | `AIS2API_COOKIE_IMPORT_TIMEOUT_SECONDS` | — |
 | `data_dir` | `AIS2API_DATA_DIR` | `--data-dir PATH` |
 | `browser_executable` | `AIS2API_BROWSER_EXECUTABLE` | `--browser PATH` |
-| `browser_backend` | `AIS2API_BROWSER_BACKEND` | — |
+| `default_account_backend` | `AIS2API_DEFAULT_ACCOUNT_BACKEND`（兼容旧别名 `AIS2API_BROWSER_BACKEND`） | — |
+| `backend_failover_seconds` | `AIS2API_BACKEND_FAILOVER_SECONDS` | — |
 | `headless` | `AIS2API_HEADLESS` | `--headless=true\|false` |
 | `proxy` | `AIS2API_PROXY` | `--proxy URL` |
 | `browser_proxy_relay` | `AIS2API_BROWSER_PROXY_RELAY` | `--browser-proxy-relay=true\|false` |
@@ -116,29 +141,34 @@
 | `ignore_unsupported_parameters` | `AIS2API_IGNORE_UNSUPPORTED_PARAMETERS` | — |
 | `nonstream_keepalive_seconds` | `AIS2API_NONSTREAM_KEEPALIVE_SECONDS` | — |
 | `search_model_drop_functions` | `AIS2API_SEARCH_MODEL_DROP_FUNCTIONS` | — |
+| `expose_search_variants` | `AIS2API_EXPOSE_SEARCH_VARIANTS` | — |
+| `default_safety_threshold` | `AIS2API_DEFAULT_SAFETY_THRESHOLD` | — |
 | `continuation_retry_enabled` | `AIS2API_CONTINUATION_RETRY_ENABLED` | — |
 | `limits.max_continuation_retries` | `AIS2API_MAX_CONTINUATION_RETRIES` | — |
 | `model_aliases` | `AIS2API_MODEL_ALIASES`（JSON，或 `别名:模型,别名:模型`） | — |
 | `model_defaults` | `AIS2API_MODEL_DEFAULTS`（JSON） | — |
 | `tier_quotas` | `AIS2API_TIER_QUOTAS`（JSON） | — |
 | `configured_models` | `AIS2API_CONFIGURED_MODELS`（JSON） | — |
+| `downloads` | `AIS2API_DOWNLOADS`（JSON 对象）、`AIS2API_GITHUB_MIRROR` | — |
+| `catalogs` | `AIS2API_CATALOGS`（JSON 对象）、`AIS2API_PRICING_URL`、`AIS2API_QUOTA_URL` | — |
 | `limits` | `AIS2API_LIMITS`（JSON 对象） | — |
-| `limits.*` 各项 | `AIS2API_REQUEST_BYTES`、`AIS2API_OBJECT_BYTES`、`AIS2API_RELAY_BYTES`、`AIS2API_QUEUE_SIZE`、`AIS2API_QUEUE_SECONDS`、`AIS2API_RESPONSE_HEADER_SECONDS`、`AIS2API_GENERATION_SECONDS`、`AIS2API_STREAM_IDLE_SECONDS`、`AIS2API_MAX_ATTEMPTS` | `--request-bytes`、`--object-bytes`、`--relay-bytes`、`--queue-size`、`--queue-seconds`、`--response-header-seconds`、`--generation-seconds`、`--stream-idle-seconds`、`--max-attempts` |
+| `limits.*` 各项 | `AIS2API_REQUEST_BYTES`、`AIS2API_OBJECT_BYTES`、`AIS2API_RELAY_BYTES`、`AIS2API_QUEUE_SIZE`、`AIS2API_QUEUE_SECONDS`、`AIS2API_RESPONSE_HEADER_SECONDS`、`AIS2API_GENERATION_SECONDS`、`AIS2API_STREAM_IDLE_SECONDS`、`AIS2API_MAX_ATTEMPTS`、`AIS2API_MAX_CONNECTIONS`、`AIS2API_HTTP_READ_SECONDS`、`AIS2API_ADMISSION_MEMORY_BYTES`、`AIS2API_TOOL_REGISTRY_SIZE` | `--request-bytes`、`--object-bytes`、`--relay-bytes`、`--queue-size`、`--queue-seconds`、`--response-header-seconds`、`--generation-seconds`、`--stream-idle-seconds`、`--max-attempts` |
 | `cooldown` | `AIS2API_COOLDOWN`（JSON 对象） | — |
-| `cooldown.*` 各项 | `AIS2API_COOLDOWN_ENABLED`、`AIS2API_COOLDOWN_MINUTE_SECONDS`、`AIS2API_COOLDOWN_MODEL_SECONDS`、`AIS2API_COOLDOWN_DAY_SECONDS`、`AIS2API_COOLDOWN_DAILY_RESET_ENABLED`、`AIS2API_COOLDOWN_PERMISSION_SECONDS`、`AIS2API_COOLDOWN_AUTH_SECONDS`、`AIS2API_COOLDOWN_RESPECT_RETRY_AFTER`、`AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS`、`AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS` | — |
+| `cooldown.*` 各项 | `AIS2API_COOLDOWN_ENABLED`、`AIS2API_COOLDOWN_MINUTE_SECONDS`、`AIS2API_COOLDOWN_MODEL_SECONDS`、`AIS2API_COOLDOWN_DAY_SECONDS`、`AIS2API_COOLDOWN_DAILY_RESET_ENABLED`、`AIS2API_COOLDOWN_PERMISSION_SECONDS`、`AIS2API_COOLDOWN_AUTH_SECONDS`、`AIS2API_COOLDOWN_TERMS_SECONDS`、`AIS2API_COOLDOWN_RESPECT_RETRY_AFTER`、`AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS`、`AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS` | — |
 
 说明：
 
 - 布尔与数字类环境变量按 JSON 解析，例如 `AIS2API_HEADLESS=false`、`AIS2API_PORT=18452`。
-- 单个 `AIS2API_COOLDOWN_*` 标量环境变量的优先级高于整块 `AIS2API_COOLDOWN` JSON 对象（与 `AIS2API_LIMITS` 一致）。
+- 单个标量环境变量（如 `AIS2API_COOLDOWN_*`、`AIS2API_GITHUB_MIRROR`、`AIS2API_PRICING_URL`、`AIS2API_QUOTA_URL`、`AIS2API_MAX_CONNECTIONS` 等）的优先级高于对应的整块 JSON 对象环境变量（`AIS2API_COOLDOWN`、`AIS2API_DOWNLOADS`、`AIS2API_CATALOGS`、`AIS2API_LIMITS`）。
+- 旧环境变量 `AIS2API_BROWSER_BACKEND` 仍作为 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 的兼容别名读取（其中 `cloakbrowser` 自动映射为 `auto`）；两者同时存在时以 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 为准。
 - `AIS2API_MODEL_ALIASES` 不以 `{` 开头时，按参考项目 `MODEL_MAPPING` 的写法解析：逗号分隔，每项按最后一个 `:` 分成别名与模型，例如 `fast:gemini-4-argon(low),web:gemini-3.8-flash-search`；同一别名写了多次时以第一项为准。
-- `api_key` 与 `cookie_import_key` 没有对应的环境变量或命令行参数，只能写在配置文件中（或通过管理 API / WebUI 修改）。
+- `AIS2API_API_KEY` 与 `AIS2API_COOKIE_IMPORT_KEY` 支持通过环境变量注入（适合容器与无状态部署），但与所有环境变量一样只影响本次运行，不会写回 `config.json`。
 - 控制台输出格式另由 `AIS2API_CONSOLE_FORMAT`（`auto` / `text` / `json`）和 `NO_COLOR` 控制，见 [命令行](cli.md#输出格式)。
 
 ## 热更新与重启
 
-- **需要重启**的字段：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`、`limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes`。
-- 其余字段都可热更新。热更新前会校验完整配置；校验失败时保留原配置。旧版配置中的 `browser_remote_allow_origins`、`browser_site_isolation` 会在加载时自动移除。
+- **需要重启**的字段（仅 7 项）：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`。
+- 其余全部字段（包括 `limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及所有新增的 `limits.*`、`cooldown.*`、`downloads.*`、`catalogs.*`、`api_origins`、`default_account_backend`、`default_safety_threshold`、`expose_search_variants`、`backend_failover_seconds`）均支持**热更新**。热更新前会校验完整配置；校验失败时保留原配置。旧版配置中的 `browser_backend`、`browser_remote_allow_origins`、`browser_site_isolation` 会在加载时自动迁移或移除。
 - `ais2api config reload` 重新读取配置文件和环境变量。存在需要重启的差异时返回 `restart_required`，不会只应用其中一部分。
 - 通过管理 API 或 WebUI 保存时，如果修改中包含需要重启的字段，整份配置会作为“待重启配置”保存到磁盘，当前进程继续使用原配置；之后的修改以待重启配置为基础叠加。详见 [管理 API](management-api.md#配置保存与重启)。
 
@@ -192,6 +222,9 @@
 {
   "model_aliases": { "fast": "gemini-3.1-flash-lite", "deep": "gemini-4-hydrogen(xhigh)" },
   "model_defaults": {
+    "*": {
+      "generationConfig": { "temperature": 0.7 }
+    },
     "gemini-3.1-flash-lite": {
       "generationConfig": { "temperature": 0.5, "maxOutputTokens": 4096 }
     }
@@ -199,9 +232,9 @@
 }
 ```
 
-请求 `deep` 时使用 `gemini-4-hydrogen` 和 `XHIGH` 思考等级；请求 `deep(low)` 时改用 `LOW`。`model_defaults` 的键是实际模型 id，不带后缀。
+请求 `deep` 时使用 `gemini-4-hydrogen` 和 `XHIGH` 思考等级；请求 `deep(low)` 时改用 `LOW`。`model_defaults` 的键为实际模型 id（不带后缀）或全局通配符 `"*"`，保存时会校验结构与字段类型。
 
-通过管理 API 修改时，`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models` 与 `admin_origins` 会整体替换；要删除某个别名，提交不含它的完整对象即可。`limits` 与 `cooldown` 则按子项合并。
+通过管理 API 修改时，`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models`、`admin_origins` 与 `api_origins` 会整体替换；要删除某个别名，提交不含它的完整对象即可。`limits`、`cooldown`、`downloads` 与 `catalogs` 则按子项合并。
 
 ### 调整或关闭账号冷却
 

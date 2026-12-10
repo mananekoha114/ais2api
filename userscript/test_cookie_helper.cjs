@@ -55,7 +55,10 @@ function setup(options = {}) {
     setInterval: (fn, ms) => { const id = ++serial; timers.set(id, { fn, ms, repeat: true }); return id; },
     clearInterval: id => timers.delete(id),
     addEventListener: (event, fn) => (events[event] ||= []).push(fn),
-    navigator: { clipboard: { async writeText(value) { if (options.clipboardFail) throw new Error('blocked'); copied.push(value); } } },
+    navigator: {
+      ...(options.language !== undefined ? { language: options.language } : {}),
+      clipboard: { async writeText(value) { if (options.clipboardFail) throw new Error('blocked'); copied.push(value); } }
+    },
     GM_getValue: (name, fallback) => {
       if (options.readFail) throw new Error('blocked');
       return storage.has(name) ? structuredClone(storage.get(name)) : fallback;
@@ -195,7 +198,7 @@ async function scenario(name, fn) {
     assert.equal(env.get('import').disabled,false); assert.equal(env.timers.size,0);
   });
   await scenario('URL and input validation before reading credentials', async () => {
-    for (const invalid of ['http://example.com','https://user:pass@example.com','https://example.com/a','https://example.com/?x=1','https://example.com/#x','file:///','example.com']) {
+    for (const invalid of ['http://example.com','https://user:pass@example.com','https://example.com/a/../b','https://example.com/a/%2e%2e/b','https://example.com/a\\b','https://example.com/?x=1','https://example.com/#x','file:///','example.com']) {
       const env=setup({records}); await env.set('service',invalid); env.get('key').value='synthetic-key';
       await env.click('import'); assert.equal(env.requests.length,0); assert.equal(env.reads().gm,0);
     }
@@ -406,18 +409,290 @@ async function scenario(name, fn) {
           if (all) await env.set('mode','all');
           env.get('key').value = 'synthetic-key';
           const done = env.click(action); await flush();
-          for (const id of ['service','key','remember','forget','mode','import','check','auth','email'])
+          for (const id of ['service','key','remember','forget','mode','import','check','auth','email','prefix','timeout','headers','send-cookies'])
             assert.equal(env.get(id).disabled,true,id);
+          assert.equal(env.get('cancel').hidden,false); assert.equal(env.get('cancel').disabled,false);
           if (fail) env.requests[0].onerror();
           else respond(env,action === 'check' ? {status:'alive'} : success());
           await done;
-          for (const id of ['service','key','remember','forget','mode','import','check'])
+          for (const id of ['service','key','remember','forget','mode','import','check','prefix','timeout','headers'])
             assert.equal(env.get(id).disabled,false,id);
           for (const id of ['auth','email']) assert.equal(env.get(id).disabled,all,id);
+          assert.equal(env.get('send-cookies').disabled,true);
+          assert.equal(env.get('cancel').hidden,true); assert.equal(env.get('cancel').disabled,true);
           assert.equal(env.timers.size,0);
         }
       }
     }
+  });
+  await scenario('subpath reverse-proxy URLs and per-baseURL credential isolation', async () => {
+    const storage = new Map([['importKey:https://proxy.example', 'root-legacy-key']]);
+    const env = setup({records, storage});
+    await env.set('service', 'https://proxy.example/ais2api///');
+    assert.equal(env.get('service').value, 'https://proxy.example/ais2api');
+    assert.equal(env.get('config-link').href, 'https://proxy.example/ais2api/config');
+    assert.equal(env.get('accounts-link').href, 'https://proxy.example/ais2api/accounts');
+    // Root origin key must NOT leak into subpath scope.
+    assert.equal(env.get('key').value, '');
+    assert.equal(env.get('remember').checked, false);
+    // Health and import target normalized baseURL + endpoint path.
+    let done = env.click('check'); await flush();
+    assert.equal(env.requests.at(-1).url, 'https://proxy.example/ais2api/health');
+    respond(env, {status: 'alive'}); await done;
+    env.get('key').value = 'subpath-key';
+    env.get('remember').checked = true; await env.fire(env.get('remember'), 'change');
+    assert.equal(storage.get('importKey:https://proxy.example/ais2api'), 'subpath-key');
+    ({done} = await pendingImport(env));
+    assert.equal(env.requests.at(-1).url, 'https://proxy.example/ais2api/api/accounts/probe-import');
+    respond(env, success()); await done;
+    // Different subpath is isolated.
+    await env.set('service', 'https://proxy.example/other/');
+    assert.equal(env.get('key').value, '');
+    // Root origin (no subpath) retains backward read compatibility.
+    await env.set('service', 'https://proxy.example/');
+    assert.equal(env.get('key').value, 'root-legacy-key');
+    assert.equal(env.get('remember').checked, true);
+    // Path traversal segments rejected.
+    for (const bad of ['https://proxy.example/a/../b', 'https://proxy.example/..', 'https://proxy.example/%2e%2e/b', 'https://proxy.example/a/%2E./b']) {
+      await env.set('service', bad); env.get('key').value = 'k';
+      const before = env.requests.length;
+      await env.click('import');
+      assert.equal(env.requests.length, before, bad);
+    }
+  });
+  await scenario('LAN, private-network, and Tailscale HTTP allowed while public HTTP rejected', async () => {
+    const allowed = [
+      ['localhost:18451/sub/', 'http://localhost:18451/sub'],
+      ['127.0.0.2:18451', 'http://127.0.0.2:18451'],
+      ['10.0.0.5:18451', 'http://10.0.0.5:18451'],
+      ['172.16.0.1:18451', 'http://172.16.0.1:18451'],
+      ['172.31.255.254:18451', 'http://172.31.255.254:18451'],
+      ['192.168.1.50:18451/ais2api/', 'http://192.168.1.50:18451/ais2api'],
+      ['169.254.1.2:18451', 'http://169.254.1.2:18451'],
+      ['100.64.0.1:18451', 'http://100.64.0.1:18451'],
+      ['100.127.255.254:18451/ts', 'http://100.127.255.254:18451/ts'],
+      ['[::1]:18451', 'http://[::1]:18451'],
+      ['[fe80::1]:18451', 'http://[fe80::1]:18451'],
+      ['[fc00::1]:18451', 'http://[fc00::1]:18451'],
+      ['[fd12:3456::1]:18451', 'http://[fd12:3456::1]:18451'],
+      ['http://[::ffff:192.168.1.5]:18451', 'http://[::ffff:c0a8:105]:18451']
+    ];
+    for (const [input, expected] of allowed) {
+      const env = setup({records});
+      await env.set('service', input);
+      assert.equal(env.get('service').value, expected, input);
+      const done = env.click('check'); await flush();
+      assert.equal(env.requests.length, 1, input);
+      assert.equal(env.requests[0].url, expected + '/health', input);
+      respond(env, {status: 'alive'}); await done;
+    }
+    const rejected = [
+      'http://example.com', 'example.com', 'http://8.8.8.8:18451', '8.8.8.8:18451',
+      'http://172.15.255.255:18451', 'http://172.32.0.1:18451',
+      'http://100.63.255.255:18451', 'http://100.128.0.1:18451',
+      'http://[2001:db8::1]:18451', 'http://[fec0::1]:18451', 'http://[::ffff:8.8.8.8]:18451'
+    ];
+    for (const bad of rejected) {
+      const env = setup({records});
+      await env.set('service', bad);
+      await env.click('check');
+      assert.equal(env.requests.length, 0, bad);
+    }
+  });
+  await scenario('custom reverse-proxy headers, forbidden blocking, persistence, and redaction', async () => {
+    const storage = new Map();
+    const env = setup({records, storage});
+    await env.set('service', 'https://proxy.example/ais');
+    env.get('key').value = 'synthetic-key';
+    env.get('headers').value = 'CF-Access-Client-Id: id-secret-1\nCF-Access-Client-Secret: sec-secret-2';
+    env.get('remember').checked = true; await env.fire(env.get('remember'), 'change');
+    assert.equal(storage.get('proxyHeaders:https://proxy.example/ais'), 'CF-Access-Client-Id: id-secret-1\nCF-Access-Client-Secret: sec-secret-2');
+    // Sent on /health without Authorization.
+    let done = env.click('check'); await flush();
+    assert.deepEqual({...env.requests.at(-1).headers}, {
+      'CF-Access-Client-Id': 'id-secret-1',
+      'CF-Access-Client-Secret': 'sec-secret-2'
+    });
+    respond(env, {status: 'alive'}); await done;
+    // Sent on /api/accounts/probe-import alongside Content-Type and Authorization.
+    ({done} = await pendingImport(env));
+    assert.deepEqual({...env.requests.at(-1).headers}, {
+      'CF-Access-Client-Id': 'id-secret-1',
+      'CF-Access-Client-Secret': 'sec-secret-2',
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer synthetic-key'
+    });
+    respond(env, success()); await done;
+    // Diagnostic summary must never leak custom headers.
+    await env.click('copy');
+    assert(!/CF-Access|id-secret-1|sec-secret-2/.test(env.copied.at(-1)));
+    assert.equal(JSON.parse(env.copied.at(-1)).script_version, '1.2.0');
+    // Reload restores remembered headers; forget clears them.
+    const reloaded = setup({records, storage});
+    assert.equal(reloaded.get('headers').value, 'CF-Access-Client-Id: id-secret-1\nCF-Access-Client-Secret: sec-secret-2');
+    await reloaded.click('forget');
+    assert.equal(reloaded.get('headers').value, '');
+    assert.equal(storage.has('proxyHeaders:https://proxy.example/ais'), false);
+    // Forbidden & malformed headers rejected before reading cookies or sending.
+    const badHeaders = [
+      'Authorization: Bearer evil',
+      'authorization: basic x',
+      'Content-Type: text/plain',
+      'Cookie: a=1',
+      'Host: evil.example',
+      'Origin: https://evil.example',
+      'Referer: https://evil.example',
+      'Content-Length: 10',
+      'Connection: close',
+      'Transfer-Encoding: chunked',
+      'Sec-Fetch-Site: same-origin',
+      'Proxy-Authorization: basic x',
+      'X-Bad-Name With Space: val',
+      'NoColonLine',
+      'X-Empty:',
+      'X-Test: ok\r\nX-Injected: bad'
+    ];
+    for (const bad of badHeaders) {
+      const checkEnv = setup({records});
+      checkEnv.get('key').value = 'synthetic-key';
+      checkEnv.get('headers').value = bad;
+      await checkEnv.click('check');
+      assert.equal(checkEnv.requests.length, 0, 'check should block: ' + bad);
+      await checkEnv.click('import');
+      assert.equal(checkEnv.requests.length, 0, 'import should block: ' + bad);
+      assert.equal(checkEnv.reads().gm, 0, 'should not read cookies: ' + bad);
+    }
+  });
+  await scenario('optional reverse-proxy cookies only allowed on HTTPS targets', async () => {
+    const env = setup({records});
+    // Default HTTP loopback: checkbox disabled, anonymous forced true even if toggled in code.
+    assert.equal(env.get('send-cookies').disabled, true);
+    env.get('send-cookies').checked = true;
+    let {done} = await pendingImport(env);
+    assert.equal(env.requests.at(-1).anonymous, true);
+    respond(env, success()); await done;
+    // Switch to HTTPS: checkbox enabled, default anonymous true, opt-in sets anonymous false.
+    await env.set('service', 'https://proxy.example/ais2api');
+    assert.equal(env.get('send-cookies').disabled, false);
+    assert.equal(env.get('send-cookies').checked, false);
+    ({done} = await pendingImport(env));
+    assert.equal(env.requests.at(-1).anonymous, true);
+    respond(env, success()); await done;
+    env.get('send-cookies').checked = true;
+    const healthDone = env.click('check'); await flush();
+    assert.equal(env.requests.at(-1).anonymous, false);
+    respond(env, {status: 'alive'}); await healthDone;
+    ({done} = await pendingImport(env));
+    assert.equal(env.requests.at(-1).anonymous, false);
+    respond(env, success()); await done;
+    // Switching back to LAN HTTP resets and disables checkbox.
+    await env.set('service', 'http://192.168.1.50:18451');
+    assert.equal(env.get('send-cookies').disabled, true);
+    assert.equal(env.get('send-cookies').checked, false);
+  });
+  await scenario('name_prefix payload and configurable timeout', async () => {
+    const env = setup({records});
+    env.get('prefix').value = 'work-';
+    env.get('timeout').value = '45';
+    let {done} = await pendingImport(env);
+    assert.equal(JSON.parse(env.requests[0].data).name_prefix, 'work-');
+    assert.equal(env.requests[0].timeout, 45000);
+    env.tick(45000); assert.equal(env.aborts(), 1); await done;
+    assert.match(env.get('status').textContent, /未能确认/);
+    // Also included in bulk mode when non-empty.
+    await env.set('mode', 'all');
+    env.get('prefix').value = 'team-';
+    env.get('timeout').value = '120';
+    ({done} = await pendingImport(env));
+    assert.deepEqual(Object.keys(JSON.parse(env.requests[1].data)).sort(), ['cookies', 'name_prefix']);
+    assert.equal(JSON.parse(env.requests[1].data).name_prefix, 'team-');
+    assert.equal(env.requests[1].timeout, 120000);
+    respond(env, success()); await done;
+    // Invalid prefix & timeout rejected before reading cookies.
+    for (const badTimeout of ['29', '901', '0', '-5', 'abc', '45.5', '']) {
+      const badEnv = setup({records}); badEnv.get('key').value = 'k'; badEnv.get('timeout').value = badTimeout;
+      await badEnv.click('import');
+      assert.equal(badEnv.requests.length, 0, badTimeout);
+      assert.equal(badEnv.reads().gm, 0, badTimeout);
+    }
+    const longPrefixEnv = setup({records}); longPrefixEnv.get('key').value = 'k';
+    longPrefixEnv.get('prefix').value = 'a'.repeat(129);
+    await longPrefixEnv.click('import');
+    assert.equal(longPrefixEnv.requests.length, 0);
+    assert.equal(longPrefixEnv.reads().gm, 0);
+  });
+  await scenario('cancel button aborts active import, cookie read, and health check cleanly', async () => {
+    // 1. Cancel after import request dispatched.
+    const env = setup({records});
+    const {done} = await pendingImport(env);
+    assert.equal(env.get('cancel').hidden, false); assert.equal(env.get('cancel').disabled, false);
+    await env.click('cancel');
+    await done;
+    assert.equal(env.aborts(), 1);
+    assert.match(env.get('status').textContent, /已取消.*账号列表/);
+    assert.equal(env.get('status').getAttribute('data-kind'), 'unconfirmed');
+    assert.equal(env.get('cancel').hidden, true); assert.equal(env.timers.size, 0);
+    await env.click('copy');
+    const report = JSON.parse(env.copied[0]);
+    assert.equal(report.phase, 'cancelled'); assert.equal(report.code, 'cancelled');
+    // 2. Cancel during hanging GM_cookie read (before dispatch).
+    const preEnv = setup({hang: true});
+    const {done: preDone} = await pendingImport(preEnv);
+    assert.equal(preEnv.requests.length, 0);
+    await preEnv.click('cancel');
+    await preDone;
+    assert.equal(preEnv.requests.length, 0);
+    assert.match(preEnv.get('status').textContent, /已取消.*尚未发送/);
+    assert.equal(preEnv.timers.size, 0);
+    // 3. Cancel during health check.
+    const healthEnv = setup({records});
+    const healthDone = healthEnv.click('check'); await flush();
+    await healthEnv.click('cancel');
+    await healthDone;
+    assert.equal(healthEnv.aborts(), 1);
+    assert.match(healthEnv.get('status').textContent, /已取消/);
+    assert.equal(healthEnv.timers.size, 0);
+  });
+  await scenario('cookie_terms_required friendly rejection message in zh-CN and en', async () => {
+    const zhEnv = setup({records});
+    let {done} = await pendingImport(zhEnv);
+    respond(zhEnv, {error: {reason: 'cookie_terms_required', message: 'PRIVATE'}}, 409); await done;
+    assert.match(zhEnv.get('status').textContent, /服务条款/);
+    assert(!zhEnv.get('status').textContent.includes('PRIVATE'));
+    assert.equal(zhEnv.get('status').getAttribute('data-kind'), 'error');
+    await zhEnv.click('copy');
+    assert.equal(JSON.parse(zhEnv.copied[0]).code, 'cookie_terms_required');
+    assert.equal(JSON.parse(zhEnv.copied[0]).http_status, 409);
+    const enEnv = setup({records, language: 'en-US'});
+    ({done} = await pendingImport(enEnv));
+    respond(enEnv, {error: {reason: 'cookie_terms_required', message: 'PRIVATE'}}, 409); await done;
+    assert.match(enEnv.get('status').textContent, /terms of service/i);
+  });
+  await scenario('bilingual UI auto-detection, header toggle, and persistence', async () => {
+    // Missing or zh-* defaults to zh-CN.
+    assert.equal(setup({records}).get('lang').textContent, 'EN');
+    assert.equal(setup({records, language: 'zh-TW'}).get('lang').textContent, 'EN');
+    // Non-zh defaults to English.
+    const autoEn = setup({records, language: 'en-US'});
+    assert.equal(autoEn.get('lang').textContent, '中文');
+    assert.match(autoEn.get('import').textContent, /Read & Import Current Account/);
+    // Clicking #ais2-lang toggles and persists.
+    const storage = new Map();
+    const env = setup({records, storage, language: 'zh-CN'});
+    assert.equal(env.get('lang').textContent, 'EN');
+    await env.click('lang');
+    assert.equal(storage.get('lang'), 'en');
+    assert.equal(env.get('lang').textContent, '中文');
+    assert.match(env.get('import').textContent, /Read & Import Current Account/);
+    assert.match(env.get('status').textContent, /Ready/);
+    // Persisted language overrides navigator.language on reload.
+    const reloaded = setup({records, storage, language: 'zh-CN'});
+    assert.equal(reloaded.get('lang').textContent, '中文');
+    assert.match(reloaded.get('import').textContent, /Read & Import Current Account/);
+    await reloaded.click('lang');
+    assert.equal(storage.get('lang'), 'zh-CN');
+    assert.equal(reloaded.get('lang').textContent, 'EN');
+    assert.match(reloaded.get('import').textContent, /读取并导入当前账号/);
   });
   assert(!source.includes('innerHTML')); assert(!source.includes('console.')); assert(!source.includes('eval('));
   console.log('Cookie helper VM tests passed (' + scenarios + ' scenarios)');

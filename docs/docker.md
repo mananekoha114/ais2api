@@ -126,18 +126,41 @@ docker run --rm ais2api:local id
 |---|---|
 | `AIS2API_BIND` | 监听地址，镜像默认为 `0.0.0.0` |
 | `AIS2API_PORT` | 监听端口，默认 `18451` |
+| `AIS2API_API_KEY` | 生成与模型接口的 API 密钥（可选，通过环境变量注入时仅本次运行生效，不写回 `config.json`） |
 | `AIS2API_ADMIN_KEY` | 管理控制台密码；首次启动未设置时随机生成，见[管理密码](#管理密码) |
+| `AIS2API_COOKIE_IMPORT_KEY` | userscript Cookie 导入使用的独立密钥（可选，仅本次运行生效） |
+| `AIS2API_DEFAULT_ACCOUNT_BACKEND` | 新账号与默认路由的浏览器后端（`auto` / `camoufox` / `spidermonkey`，默认 `auto`） |
 | `AIS2API_BROWSER_EXECUTABLE` | 浏览器可执行文件 |
 | `AIS2API_PROXY` | 上游代理 |
 | `AIS2API_HEADLESS` | 是否无界面运行，默认 `true` |
+| `AIS2API_GITHUB_MIRROR` | GitHub 下载镜像（前缀或 `{url}` 模板），用于加速 `setup` 下载运行时与目录更新，保持 SHA-256 校验 |
+| `AIS2API_PRICING_URL` | 参考价格目录 URL；设为空字符串 `""` 启用**离线模式**（仅使用内嵌快照，不发外网请求） |
+| `AIS2API_QUOTA_URL` | 每日额度表 URL；设为空字符串 `""` 启用**离线模式**（仅使用内嵌快照，不发外网请求） |
 | `AIS2API_SKIP_SETUP` | 设为 `1`/`true`/`yes`/`on`（不区分大小写）时跳过首次启动的自动 `setup`（适合已预置运行时或快速启动验证） |
 | `AIS2API_SETUP_BACKEND` | 指定首次自动 `setup` 准备的后端，可选 `camoufox` 或 `spidermonkey`（设为 `spidermonkey` 仅下载轻量的 `fpgen` 模型并跳过约 1.3 GB 的 Camoufox；非法值会直接报错退出） |
 | `AIS2API_CONFIG_FILE` | 容器入口使用的配置文件路径，默认 `$AIS2API_DATA_DIR/config.json`，程序本身没有这个变量 |
 
-`api_key` 和 `cookie_import_key` 只从配置文件读取。修改后重启容器，或在服务运行时执行：
+`api_key` 和 `cookie_import_key` 既可通过上述环境变量注入，也可直接写入 `/data/config.json`。完整环境变量列表见 [配置参考](configuration.md#环境变量与命令行参数)。修改配置文件后可重启容器，或在服务运行时执行热加载：
 
 ```sh
 docker exec ais2api /app/bin/ais2api config reload --config /data/config.json
+```
+
+示例：使用环境变量注入密钥、指定 SpiderMonkey 后端、配置 GitHub 镜像并开启目录离线模式：
+
+```sh
+docker run -d --name ais2api \
+  -p 127.0.0.1:18451:18451 \
+  -v "$PWD/data:/data" \
+  -e AIS2API_API_KEY="replace-with-strong-api-key" \
+  -e AIS2API_COOKIE_IMPORT_KEY="replace-with-strong-import-key" \
+  -e AIS2API_DEFAULT_ACCOUNT_BACKEND="spidermonkey" \
+  -e AIS2API_SETUP_BACKEND="spidermonkey" \
+  -e AIS2API_GITHUB_MIRROR="https://mirror.example/" \
+  -e AIS2API_PRICING_URL="" \
+  -e AIS2API_QUOTA_URL="" \
+  --shm-size=1g \
+  ais2api:local
 ```
 
 健康检查每 30 秒通过 `curl --noproxy '127.0.0.1,localhost'` 请求本地 `/health`（不受容器代理环境变量干扰），并提供 300 秒启动宽限期（`--start-period=300s`）以容纳首次下载 Camoufox。通过 `AIS2API_PORT` 修改容器内端口时，健康检查会跟随；只修改配置文件中的端口时，需要同时覆盖镜像的健康检查。
