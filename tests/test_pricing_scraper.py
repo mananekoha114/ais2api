@@ -54,6 +54,39 @@ def markdoc_section(name, ids, rows, tier='Standard'):
             f'  {{% tab title="Batch" %}}\n  {batch}\n\n  {{% /tab %}}\n{{% /tabs %}}\n\n')
 
 
+def html_cell(cell):
+    """A cell of the December 2026 HTML table layout."""
+    cell = cell.replace('\\<', '<').replace('\\>', '>')
+    cell = cell.replace('^\\*\\*^', '**').replace('^\\*^', '*')
+    return '   \n'.join(part.strip() for part in re.split(r'(?=\$[0-9])', cell) if part.strip())
+
+
+def html_table(rows):
+    body = []
+    for index, (label, cell) in enumerate(rows):
+        tag = 'th' if index == 0 else 'td'
+        body.append(
+            f'<tr>\n<{tag}>\n\n{label}\n\n</{tag}>\n<{tag}>\n\nFree of charge\n\n</{tag}>\n'
+            f'<{tag}>\n\n{html_cell(cell)}\n\n</{tag}>\n</tr>'
+        )
+    return (
+        '<table>\n<thead>\n<tr>\n<th>Feature</th>\n<th>Free Tier</th>\n'
+        '<th>Paid Tier, per 1M tokens in USD</th>\n</tr>\n</thead>\n<tbody>\n'
+        + '\n'.join(body) + '\n</tbody>\n</table>'
+    )
+
+
+def html_section(name, ids, rows, tier='Standard'):
+    """The December 2026 layout: {#slug} heading anchor, plain tier labels and
+    HTML <table> blocks; tier=None gives the single table a Live model has."""
+    links = ' and '.join(f'[`{value}`](/docs/models/{value})' for value in ids)
+    header = f'## {name} {{#{ids[0]}}}\n\n*{links}*\n\nDescription.\n\n'
+    if tier is None:
+        return header + html_table(rows) + '\n\n'
+    batch = html_table([('Input price', '$0.01'), ('Output price', '$0.02')])
+    return header + f'{tier}\n\n{html_table(rows)}\n\nBatch\n\n{batch}\n\n'
+
+
 def filler(count, layout=section):
     return ''.join(layout(f'Filler {n}', [f'gemini-filler-{n}'],
                           [('Input price', '$1.00'), ('Output price', '$2.00')]) for n in range(count))
@@ -93,6 +126,10 @@ PAGE_MARKDOC = ''.join([
     '{% /card-grid %}\n\n',
     *(markdoc_section(*item, tier=None if item[0] == 'Gemini Live' else 'Standard') for item in SECTIONS),
     filler(4, markdoc_section), TOOLS])
+PAGE_HTML = ''.join([
+    '# Gemini Developer API pricing\n\nFree\n\n* Free tier\n\n',
+    *(html_section(*item, tier=None if item[0] == 'Gemini Live' else 'Standard') for item in SECTIONS),
+    filler(4, html_section), TOOLS])
 
 
 class ScraperTest(unittest.TestCase):
@@ -117,6 +154,26 @@ class ScraperTest(unittest.TestCase):
         self.assertIn('{% sup %}*{% /sup %}', PAGE_MARKDOC)
         self.assertIn('prompts <= 200k tokens    \n  $2.50', PAGE_MARKDOC)
         self.assertEqual(scraper.parse(PAGE_MARKDOC), scraper.parse(PAGE))
+
+    def test_html_table_layout_gives_the_same_catalog(self):
+        self.assertIn('{#gemini-2.5-pro}', PAGE_HTML)
+        self.assertIn('<table>', PAGE_HTML)
+        self.assertEqual(scraper.parse(PAGE_HTML), scraper.parse(PAGE))
+
+    def test_html_table_layouts_that_must_not_be_published(self):
+        # Batch prices alone are not the Standard tier's.
+        with self.assertRaises(scraper.PricingError):
+            scraper.parse(PAGE_HTML.replace('\nStandard\n', '\nPaid\n'))
+        doubled = PAGE_HTML.replace(
+            '</table>\n\nBatch\n',
+            '</table>\n\n<table><tbody><tr><td>Input price</td><td>Free</td><td>$9.00</td></tr></tbody></table>\n\nBatch\n',
+            1,
+        )
+        with self.assertRaises(scraper.PricingError):
+            scraper.parse(doubled)
+        _, skipped = scraper.parse(doubled.replace('`gemini-2.5-pro`', '`gemini-2.5-pro-twice`') + html_section(
+            'Gemini 2.5 Pro', ['gemini-2.5-pro'], [('Input price', '$1.00'), ('Output price', '$2.00')]))
+        self.assertEqual(skipped['gemini-2.5-pro-twice'], 'more than one Standard price table')
 
     def test_markdoc_layouts_that_must_not_be_published(self):
         # Batch prices alone are not the Standard tier's.
