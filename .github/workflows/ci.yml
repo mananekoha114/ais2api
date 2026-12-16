@@ -233,7 +233,8 @@ jobs:
           CXX: g++
           BUILD_TYPE: Release
         run: sh scripts/build.sh linux --webui --jobs "$(nproc)" --package
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -305,7 +306,8 @@ jobs:
           CXX: clang++
           BUILD_TYPE: RelWithDebInfo
         run: sh scripts/build.sh linux --webui --jobs "$(nproc)" --sanitizers --fuzzer
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -368,7 +370,8 @@ jobs:
       - name: Build, test, install, and package
         shell: pwsh
         run: ./scripts/build.ps1 -Triplet $env:VCPKG_TRIPLET -Jobs $env:NUMBER_OF_PROCESSORS -Package -WebUI
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -451,7 +454,8 @@ jobs:
           scope: ${{ steps.scopes.outputs.sccache }}
       - name: Build, test, install, and package
         run: sh scripts/build.sh linux --webui --package --jobs "$(nproc)"
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -511,7 +515,8 @@ jobs:
           scope: ${{ steps.scopes.outputs.sccache }}
       - name: Build, test, install, and package
         run: sh scripts/build.sh linux --webui --package --jobs "$(nproc)"
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -575,7 +580,8 @@ jobs:
             '-DAIS2API_SPIDERMONKEY=OFF', '-DAIS2API_CURL_IMPERSONATE=OFF', '-DAIS2API_BUILD_WEBUI=OFF')
           Invoke-Checked cmake.exe @('--build', 'build/minimal', '--target', 'ais2api_tests', '--parallel', "$env:NUMBER_OF_PROCESSORS")
           Invoke-Checked ctest.exe @('--test-dir', 'build/minimal', '--parallel', "$env:NUMBER_OF_PROCESSORS", '--output-on-failure')
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}

@@ -92,7 +92,8 @@ jobs:
           CC: gcc
           CXX: g++
         run: sh scripts/build.sh linux --jobs "$(nproc)"
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}

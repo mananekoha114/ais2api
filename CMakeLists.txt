@@ -8,6 +8,9 @@ cmake_minimum_required(VERSION 3.25)
 if(POLICY CMP0154)
   cmake_policy(SET CMP0154 NEW)
 endif()
+if(POLICY CMP0141)
+  cmake_policy(SET CMP0141 NEW)
+endif()
 # Prebuilt static SpiderMonkey 158.0.1 and static curl-impersonate are provided
 # for windows-x64, linux-x64, linux-arm64 and android-arm64; detect before
 # project() so vcpkg manifest features match the chosen options.
@@ -57,8 +60,9 @@ if(NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER AND DEFINED ENV{CMAKE_CXX_COMPILER_LA
   set(CMAKE_CXX_COMPILER_LAUNCHER "$ENV{CMAKE_CXX_COMPILER_LAUNCHER}" CACHE STRING "C++ compiler launcher")
 endif()
 if(CMAKE_CXX_COMPILER_LAUNCHER MATCHES "(sccache|ccache)")
-  # Embedded debug info (/Z7) keeps MSVC object compilations cacheable by sccache.
-  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded" CACHE STRING "MSVC debug info format")
+  # Embedded debug info (/Z7) keeps Debug/RelWithDebInfo MSVC compilations
+  # cacheable by sccache without emitting debug sections in Release builds.
+  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>" CACHE STRING "MSVC debug info format")
 endif()
 project(ais2api VERSION 0.3.0 LANGUAGES CXX)
 if(MSVC)
@@ -224,7 +228,9 @@ target_link_libraries(ais2api_core PRIVATE ais2api_webui_assets)
 if(WIN32)
   target_link_libraries(ais2api_core PUBLIC ws2_32 mswsock userenv bcrypt)
 endif()
-if(NOT MSVC)
+if(MSVC)
+  target_compile_options(ais2api_core PRIVATE /bigobj)
+else()
   target_compile_options(ais2api_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_executable(ais2api src/main.cpp)

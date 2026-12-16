@@ -101,7 +101,8 @@ jobs:
           )
           Invoke-Checked cmake.exe @('--build', 'build/windows', '--target', 'ais2api', '--parallel', "$env:NUMBER_OF_PROCESSORS")
           Invoke-Checked cmake.exe @('--install', 'build/windows', '--prefix', 'build/windows/install')
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -225,7 +226,8 @@ jobs:
             -DAIS2API_FPGEN_MODEL_DIR="$fpgen_dir"
           cmake --build build/linux --target ais2api --parallel "$(nproc)"
           cmake --install build/linux --prefix build/linux/install
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json') }}
@@ -370,7 +372,8 @@ jobs:
           fi
           python3 scripts/build-client.py --platform android-arm64 "${extra[@]}"
           python3 scripts/check-client-package.py build/client-pkg/packages/*.apk
-      - uses: ./.github/actions/save-vcpkg
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
           scope: ${{ steps.scopes.outputs.vcpkg }}
           manifest-hash: ${{ hashFiles('vcpkg.json', 'scripts/triplets/arm64-android-static-release.cmake') }}
