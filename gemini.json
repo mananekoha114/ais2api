@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "https://aistudio.google.com/docs/pricing",
-  "published_at": "2026-12-10T22:36:33Z",
+  "published_at": "2026-12-16T15:42:03Z",
   "currency": "USD",
   "unit": "USD per 1M tokens",
   "service_tier": "standard",
@@ -275,22 +275,6 @@
               "input": 0.75,
               "output": 4.5,
               "cache_read": null
-            }
-          ]
-        }
-      ]
-    },
-    "gemini-4-argon": {
-      "name": "Gemini 4 Argon",
-      "periods": [
-        {
-          "from": null,
-          "tiers": [
-            {
-              "above_tokens": 0,
-              "input": 4.0,
-              "output": 20.0,
-              "cache_read": 0.2
             }
           ]
         }
