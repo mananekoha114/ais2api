@@ -26,7 +26,15 @@ export LD_PRELOAD="$PREFIX/lib/libtermux-exec-ld-preload.so"
 test -f "$LD_PRELOAD"
 apt-get update
 apt-get upgrade -y -o Dpkg::Options::=--force-confnew
-pkg install -y clang cmake ninja git curl pkg-config boost boost-headers libnghttp2 openssl libarchive libsqlite zlib zstd xz-utils python tar
+pkg install -y clang cmake ninja git curl pkg-config boost boost-headers libnghttp2 openssl libarchive libsqlite zlib zstd xz-utils python tar ccache
+if [ -d /cache ] && [ -w /cache ]; then
+  mkdir -p /cache/deps /cache/ccache
+  export AIS2API_TERMUX_DEPS_DIR=/cache/deps
+  export CCACHE_DIR=/cache/ccache
+  export CCACHE_MAXSIZE=400M
+  export CMAKE_C_COMPILER_LAUNCHER=ccache
+  export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+fi
 # libc++ supplies syncstream declarations through its experimental feature gate.
 CC=clang CXX=clang++ CXXFLAGS=-fexperimental-library sh scripts/build.sh termux --jobs "$(nproc)"
 
