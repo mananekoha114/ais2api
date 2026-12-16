@@ -26,6 +26,8 @@ python -m unittest discover -s tests -p test_portable_smoke.py
 # Persist compiled third-party deps (ada-url, Catch2) and ccache objects when CI mounts /cache.
 if [ -d /cache ] && [ -w /cache ]; then
   mkdir -p /cache/deps /cache/ccache /cache/npm
+  # Termux runs with umask 0077; make cached files readable by the CI host before saving.
+  trap 'chmod -R a+rX /cache 2>/dev/null || true' EXIT
   export AIS2API_TERMUX_DEPS_DIR=/cache/deps
   export CCACHE_DIR=/cache/ccache
   export CCACHE_MAXSIZE=400M

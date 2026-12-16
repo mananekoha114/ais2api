@@ -44,6 +44,7 @@ run() { AIS2API_DATA_DIR="$data" build/termux/ais2api "$@" --config "$config"; }
 keep_logs() {
   mkdir -p /out/logs
   cp -R "$data/logs/." /out/logs/ 2>/dev/null || true
+  chmod -R a+rX /cache 2>/dev/null || true
 }
 trap keep_logs EXIT
 # A native build with SpiderMonkey runs "auto" accounts in-process, so setup
