@@ -16,11 +16,11 @@
 
 ## 持续集成
 
-每次推送和 PR 都会运行 `.github/workflows/build.yml`（Windows、Ubuntu GCC/Clang sanitizer、Debian、bridge）与 `.github/workflows/termux.yml`。发布前确认对应提交的远端任务实际通过；未运行或失败的 CI 不能写成通过。各任务内容见 [构建与打包](platforms.md#持续集成)。
+`.github/workflows/ci.yml` 按变更域对 PR 执行快速核心门禁（为 PR 添加 `ci:full` 标签可提前运行完整兼容矩阵），并在推送到 `main`、每周定时与手动触发时运行全部平台（Windows、Ubuntu x64/ARM64、Debian 13、Termux 与客户端快检）并上传独立网关运行包。四端客户端安装包由 `.github/workflows/client.yml` 在 `v*` 标签、每周定时或手动触发时构建。发布前确认对应提交的远端任务实际通过；未运行或失败的 CI 不能写成通过。各任务内容见 [构建与打包](platforms.md#持续集成)。
 
 ## 容器镜像
 
-`.github/workflows/docker.yml` 在 amd64 与 arm64 原生 runner 上构建镜像并运行冒烟测试，推送到 `main`、标签或手动触发时发布 `linux/amd64` 与 `linux/arm64` 的 multi-arch manifest 到 `ghcr.io/mananekoha114/ais2api`。运行时浏览器（Camoufox）在第一次启动时下载到数据卷，不打入公共镜像，见 [Docker 部署](docker.md)。
+`.github/workflows/docker.yml` 在 amd64 与 arm64 原生 runner 上构建镜像并运行冒烟测试（PR 按网关/容器路径过滤且只构建不推送，使用 GHCR registry cache 复用构建层），推送到 `main`、标签或手动触发时发布 `linux/amd64` 与 `linux/arm64` 的 multi-arch manifest 到 `ghcr.io/mananekoha114/ais2api`。运行时浏览器（Camoufox）在第一次启动时下载到数据卷，不打入公共镜像，见 [Docker 部署](docker.md)。
 
 ## 发布二进制
 

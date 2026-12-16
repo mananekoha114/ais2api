@@ -180,7 +180,7 @@ docker run -d --name ais2api \
 
 ## 发布镜像
 
-`.github/workflows/docker.yml` 在 amd64 与 arm64 原生 runner 上分别构建并运行冒烟测试，PR 只构建不推送。推送到 `main`、标签或手动触发时，先把各架构镜像推送到 `ghcr.io/mananekoha114/ais2api`，再合并为 multi-arch manifest。
+`.github/workflows/docker.yml` 在 amd64 与 arm64 原生 runner 上分别构建并运行冒烟测试：PR 仅在容器或网关/WebUI 相关路径变更时触发且只构建不推送，并通过 GHCR registry cache（`buildcache-amd64` / `buildcache-arm64`）复用构建层。推送到 `main`、标签或手动触发时，先把各架构镜像推送到 `ghcr.io/mananekoha114/ais2api`，再合并为 multi-arch manifest。
 
 首次推送后，在 GitHub 的 Packages 设置中把镜像可见性改为 public，否则匿名用户需要先 `docker login ghcr.io`。
 

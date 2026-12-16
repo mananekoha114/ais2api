@@ -191,9 +191,9 @@ proot-distro login example-browser --bind /absolute/host/path:/absolute/guest/pa
 
 ### GitHub Actions 的 Termux 运行包
 
-`.github/workflows/termux.yml` 在 `ubuntu-24.04-arm` 上、官方 Termux ARM64 容器内构建当前提交（包括 PR 的合并预览）。镜像按摘要固定；滚动更新的 apt 依赖会一起升级，并记录实际版本——这是有记录的构建环境，而不是完整的依赖快照。它复用 `scripts/build.sh termux --webui` 和 CMake 安装清单，运行 CTest 以及隔离的 CLI / 便携目录冒烟测试（不访问 Google）。便携目录检查显式启用 `--require-webui`，在原位置和移动到含空格目录后验证首页、登录路由及页面引用的 JS/CSS，缺失网页或资源时失败。参见 [Termux 官方容器](https://github.com/termux/termux-docker/blob/master/README.md)。
+`.github/workflows/ci.yml` 中的 `termux` 作业在 `ubuntu-24.04-arm` 上、官方 Termux ARM64 容器内构建当前提交。镜像按摘要固定；滚动更新的 apt 依赖会一起升级，并记录实际版本——这是有记录的构建环境，而不是完整的依赖快照。它挂载持久化缓存卷复用 `ada-url`、`Catch2` 与 `ccache`，以全部可用核心调用 `scripts/build.sh termux --webui`，并行运行 CTest 分片以及隔离的 CLI / 便携目录冒烟测试（不访问 Google）。便携目录检查显式启用 `--require-webui`，在原位置和移动到含空格目录后验证首页、登录路由及页面引用的 JS/CSS，缺失网页或资源时失败。参见 [Termux 官方容器](https://github.com/termux/termux-docker/blob/master/README.md)。
 
-该工作流与桌面工作流一样在 push 与 PR 时运行，也可以在 Actions 中选择 **Termux ARM64** 手动运行（GitHub 要求工作流文件已存在于默认分支，见 [手动运行工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)）。
+该作业在推送到 `main`、每周定时巡检、带 `ci:full` 标签的 PR 以及手动触发 **CI** 工作流时运行（GitHub 要求工作流文件已存在于默认分支，见 [手动运行工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)）。
 
 产物 `termux-aarch64-COMMIT` 包含 `.tar.gz` 运行包（内嵌网页管理界面）及其 `.sha256`，保留 28 天。请解压到 Termux 私有存储中的新目录（Android 共享存储不能作为可执行安装目录），使用前先校验：
 
@@ -272,25 +272,27 @@ Camoufox 位于运行包的 `bin/camoufox-runtime/<版本>-<平台>/`。`doctor`
 
 ## 持续集成
 
-`.github/workflows/build.yml` 在 PR、推送到 `main` 和手动触发时运行：
+`.github/workflows/ci.yml` 按变更域分层运行：普通 PR 只执行与改动相关的快速门禁（为 PR 加上 `ci:full` 标签可提前触发完整兼容矩阵）；推送到 `main`、每周定时巡检与手动触发时运行全部扩展矩阵并上传独立网关运行包：
 
-| 任务 | 内容 |
-|---|---|
-| bridge | 脚本语法检查、WebUI 类型检查（`vue-tsc`）与 Vitest 测试、全量 Python 单元测试（含启动器、打包校验器、容器入口与仓库一致性）、页面桥接与 userscript 的 Node 测试 |
-| Ubuntu 24.04 / gcc | Release 构建（含 WebUI）、CTest、CLI 与便携目录冒烟、一键脚本冒烟、运行包校验与上传 |
-| Ubuntu 24.04 / clang + sanitizer | ASan/UBSan 构建与测试、短时线路解析器模糊测试 |
-| Debian 13 / GCC | 容器内构建（含 WebUI）、测试、冒烟与运行包上传 |
-| Ubuntu 24.04 / GCC ARM64 | ARM64 runner 上的 Release 构建（含 WebUI）、测试、冒烟与运行包上传 |
-| Windows / MSVC x64 | 在 Visual Studio 2026 镜像（`windows-2025-vs2026`）上做 `x64-windows-static-release` 构建（含 WebUI）、测试、冒烟与运行包上传 |
-| Windows / fallback without SpiderMonkey | 在 Visual Studio 2022 镜像上关闭 SpiderMonkey 与 curl-impersonate 后构建并运行 CTest |
+| 任务 | 触发范围 | 内容 |
+|---|---|---|
+| `changes` | 全部 | 识别改动域（网关 / WebUI / 客户端 / 文档），避免无关改动触发重型构建 |
+| `checks` | 全部 | 脚本语法检查、全量 Python 单元测试（含启动器、验包器、容器入口与仓库一致性）、页面桥接与 userscript 的 Node 测试；改动网关或 WebUI 时追加 `vue-tsc` 与 Vitest |
+| `client-fast` | 客户端或完整矩阵 | `.NET 10` Release 单元测试、`linux-x64` NativeAOT `--headless-smoke` 与客户端打包脚本自检 |
+| `linux-gcc` | 网关 / WebUI 或完整矩阵 | Ubuntu 24.04 GCC Release（含 WebUI、`sccache`）、4 分片并行 CTest、离线 CLI/便携/一键脚本冒烟与运行包校验 |
+| `linux-clang-san` | 网关或完整矩阵 | Ubuntu 24.04 Clang ASan/UBSan（含 `sccache`）、4 分片并行 CTest、冒烟与 15 秒线路解析器模糊测试 |
+| `windows-msvc` | 网关 / WebUI 或完整矩阵 | Visual Studio 2026（`windows-2025-vs2026`）`x64-windows-static-release`（含 WebUI、`sccache`）、4 分片并行 CTest、冒烟与运行包校验 |
+| `debian-gcc` / `linux-arm64` / `windows-minimal` / `termux` | `main`、每周定时、手动或 `ci:full` PR | Debian 13 GCC x64、Ubuntu 24.04 ARM64 GCC、Visual Studio 2022 无 SpiderMonkey 回退构建与 Termux ARM64 容器构建 |
+
+`.github/workflows/client.yml` 负责四端（Windows `.7z`/`.msi`、Linux x64/ARM64 `.tar.gz`/`.deb`/`.AppImage`、macOS `.dmg`、Android `.apk`）10 种客户端安装包，在 `v*` 标签、每周定时巡检及手动触发（支持按单平台选跑）时运行，通过 `sccache`、多线程 `pigz` 与并发格式打包/校验缩短重包耗时。
 
 `.github/workflows/camoufox-runtime.yml` 只在 Camoufox 相关文件改动的 PR 中运行，也可以手动运行。每次运行要多次下载约 1.3 GB 的 Camoufox。它在 Ubuntu 24.04 x64 与 ARM64 上依次：
 
-1. 构建并运行 CTest；
+1. 构建并并行运行 CTest；
 2. 用 `setup` 安装 Camoufox 及其系统包：先确认缺包时没有 `--yes` 会拒绝，装好后再运行一次，确认不再安装任何东西；
 3. 在 Xvfb 下运行隐藏测试 `[.camoufox-runtime]`、`[.camoufox-fonts]`（与 `camoufox-dev.py fetch` 取得的完整版比较）和 `[.fpgen-model]`；
 4. 用 camoufox Python 包的 `check-identities` 检查生成的身份；
-5. 构建容器镜像，确认第一次启动时会安装并验证 Camoufox。
+5. 构建容器镜像（复用 GHCR BuildKit 缓存），确认第一次启动时会安装并验证 Camoufox。
 
 另有一个任务在 Termux ARM64 容器（termux-docker）内构建，然后：
 
@@ -303,6 +305,6 @@ Camoufox 位于运行包的 `bin/camoufox-runtime/<版本>-<平台>/`。`doctor`
 
 全程只打开本地页面，不使用账号，也不访问 Google。
 
-非 sanitizer 任务上传的运行包为 `ubuntu24-gcc-runtime`、`ubuntu24-arm64-gcc-runtime`、`debian13-gcc-runtime` 与 `windows-msvc-x64-runtime`，保留 28 天。vcpkg 二进制缓存按运行器镜像（或 Debian 工具链包）划分，因为 vcpkg 的 ABI 哈希包含编译器；有新构建的包时才保存缓存。工作流没有路径过滤，脚本或文档的改动也会触发完整检查。
+完整矩阵运行上传的独立网关运行包为 `ubuntu24-gcc-runtime`、`ubuntu24-arm64-gcc-runtime`、`debian13-gcc-runtime`、`windows-msvc-x64-runtime` 与 `termux-aarch64-<commit>`，保留 28 天。vcpkg 二进制缓存与 `sccache` 编译缓存按运行器镜像与工具链作用域切分，并由 `.github/actions/` 复用组件统一维护。
 
 工作流定义本身不等于远端运行成功。真实的 Google 登录、私有 RPC 兼容性、浏览器下载和 Android 进程生命周期仍需单独验收。Debian 容器任务不是 WSL 安装测试，本机 WSL 的结果另见 [验证记录](validation.md)。
