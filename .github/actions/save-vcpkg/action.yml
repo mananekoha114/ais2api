@@ -1,0 +1,41 @@
+# Copyright (c) 2026 ais2api contributors
+# SPDX-License-Identifier: MPL-2.0
+name: Save vcpkg binary cache
+description: Save vcpkg binary cache only when new dependency archives were produced.
+inputs:
+  scope:
+    description: Toolchain-scoped cache prefix matching setup-vcpkg
+    required: true
+  manifest-hash:
+    description: Hash of vcpkg.json (and any custom triplet files)
+    required: true
+  restored-count:
+    description: Archive count reported by setup-vcpkg
+    required: true
+  cache-dir:
+    description: Directory for vcpkg binary cache archives
+    required: false
+    default: build/vcpkg-cache
+runs:
+  using: composite
+  steps:
+    - name: Check for newly built vcpkg archives
+      id: built
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        VCPKG_REL_CACHE: ${{ inputs.cache-dir }}
+        RESTORED_COUNT: ${{ inputs.restored-count }}
+      run: |
+        set -eu
+        now=0
+        if [ -d "$VCPKG_REL_CACHE" ]; then
+          now=$(find "$VCPKG_REL_CACHE" -name '*.zip' | wc -l | tr -d ' ')
+        fi
+        echo "changed=$(( now > ${RESTORED_COUNT:-0} ))" >> "$GITHUB_OUTPUT"
+    - name: Save vcpkg binary cache
+      if: ${{ !cancelled() && steps.built.outputs.changed == '1' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cache-dir }}
+        key: ${{ inputs.scope }}-${{ inputs.manifest-hash }}-${{ github.run_id }}

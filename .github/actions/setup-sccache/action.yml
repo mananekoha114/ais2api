@@ -1,0 +1,53 @@
+# Copyright (c) 2026 ais2api contributors
+# SPDX-License-Identifier: MPL-2.0
+name: Setup sccache compiler cache
+description: Install sccache with a bounded local disk cache restored from a single Actions cache entry.
+inputs:
+  scope:
+    description: Compiler/platform scope (e.g. ubuntu24-gcc-x64)
+    required: true
+  max-size:
+    description: Maximum on-disk sccache size
+    required: false
+    default: 400M
+  version:
+    description: Pinned sccache release tag
+    required: false
+    default: v0.21.0
+outputs:
+  matched-key:
+    description: Restored cache key (empty on complete cold miss)
+    value: ${{ steps.restore.outputs.cache-matched-key }}
+runs:
+  using: composite
+  steps:
+    - name: Install sccache
+      uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: ${{ inputs.version }}
+        disable_annotations: 'true'
+    - name: Restore sccache local disk cache
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          sccache-${{ inputs.scope }}-
+    - name: Configure sccache environment
+      shell: bash
+      env:
+        SCCACHE_MAX: ${{ inputs.max-size }}
+      run: |
+        set -eu
+        cache_dir="$RUNNER_TEMP/sccache"
+        mkdir -p "$cache_dir"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          cache_dir=$(cygpath -w "$cache_dir")
+        fi
+        echo "SCCACHE_DIR=$cache_dir" >> "$GITHUB_ENV"
+        echo "SCCACHE_CACHE_SIZE=$SCCACHE_MAX" >> "$GITHUB_ENV"
+        echo "SCCACHE_IDLE_TIMEOUT=0" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+        SCCACHE_DIR="$cache_dir" SCCACHE_CACHE_SIZE="$SCCACHE_MAX" sccache --zero-stats || true

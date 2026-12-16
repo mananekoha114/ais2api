@@ -1,0 +1,53 @@
+# Copyright (c) 2026 ais2api contributors
+# SPDX-License-Identifier: MPL-2.0
+name: Setup vcpkg binary cache
+description: Restore scoped vcpkg binary cache and export VCPKG_ROOT / VCPKG_DEFAULT_BINARY_CACHE.
+inputs:
+  scope:
+    description: Toolchain-scoped cache prefix (e.g. ubuntu24-gcc-x64-linux-ubuntu24-...)
+    required: true
+  manifest-hash:
+    description: Hash of vcpkg.json (and any custom triplet files)
+    required: true
+  vcpkg-root:
+    description: Directory where vcpkg checkout will live
+    required: false
+    default: build/deps/vcpkg
+  cache-dir:
+    description: Directory for vcpkg binary cache archives
+    required: false
+    default: build/vcpkg-cache
+outputs:
+  restored-count:
+    description: Number of cached vcpkg .zip archives present after restore
+    value: ${{ steps.count.outputs.count }}
+runs:
+  using: composite
+  steps:
+    - name: Restore vcpkg binary cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cache-dir }}
+        key: ${{ inputs.scope }}-${{ inputs.manifest-hash }}-${{ github.run_id }}
+        restore-keys: |
+          ${{ inputs.scope }}-${{ inputs.manifest-hash }}-
+          ${{ inputs.scope }}-
+    - name: Export vcpkg environment and count restored archives
+      id: count
+      shell: bash
+      env:
+        VCPKG_REL_ROOT: ${{ inputs.vcpkg-root }}
+        VCPKG_REL_CACHE: ${{ inputs.cache-dir }}
+      run: |
+        set -eu
+        mkdir -p "$VCPKG_REL_CACHE"
+        count=$(find "$VCPKG_REL_CACHE" -name '*.zip' | wc -l | tr -d ' ')
+        echo "count=$count" >> "$GITHUB_OUTPUT"
+        root_abs="$GITHUB_WORKSPACE/$VCPKG_REL_ROOT"
+        cache_abs="$GITHUB_WORKSPACE/$VCPKG_REL_CACHE"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          root_abs=$(cygpath -w "$root_abs")
+          cache_abs=$(cygpath -w "$cache_abs")
+        fi
+        echo "VCPKG_ROOT=$root_abs" >> "$GITHUB_ENV"
+        echo "VCPKG_DEFAULT_BINARY_CACHE=$cache_abs" >> "$GITHUB_ENV"
