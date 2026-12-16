@@ -65,6 +65,7 @@ struct PushServer {
         config.api_key = "generation-key"; config.cookie_import_key = enabled ? "import-key" : "";
         config.cookie_import_timeout_seconds = timeout; config.limits.queue_size = capacity;
         config.configured_models = {"synthetic"};
+        config.catalogs.pricing_url.clear(); config.catalogs.quota_url.clear();
         fs::create_directories(directory);
         atomic_write(config.config_file, json::serialize(config.to_json()), true);
         thread = std::jthread([this] { try { serve_with_backend(config, std::make_unique<PushBackend>(state)); }

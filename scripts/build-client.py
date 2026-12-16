@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -515,9 +516,11 @@ def build_windows(version: str, formats: list[str], client_publish_dir: Path,
         without_camoufox=without_camoufox, camoufox_dir=camoufox_dir,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    artifacts: list[Path] = []
+    portable_flag = base_stage / 'portable.flag'
+    if portable_flag.exists():
+        portable_flag.unlink()
 
-    if '7z' in formats:
+    def _build_7z() -> Path:
         seven_zip = find_7z()
         root_name = f'ais2api-client-{version}-Windows-AMD64'
         pkg_wrap = stage_root / 'windows-x64-7z'
@@ -533,13 +536,10 @@ def build_windows(version: str, formats: list[str], client_publish_dir: Path,
             out_7z.unlink()
         run_cmd([seven_zip, 'a', '-t7z', '-mx=7', '-mmt=on', str(out_7z), root_name], cwd=pkg_wrap)
         write_sha256(out_7z)
-        artifacts.append(out_7z)
+        return out_7z
 
-    if 'msi' in formats:
+    def _build_msi() -> Path:
         wix_exe = find_wix()
-        portable_flag = base_stage / 'portable.flag'
-        if portable_flag.exists():
-            portable_flag.unlink()
         out_msi = output_dir / f'ais2api-client-{version}-Windows-AMD64.msi'
         if out_msi.exists():
             out_msi.unlink()
@@ -554,7 +554,23 @@ def build_windows(version: str, formats: list[str], client_publish_dir: Path,
             '-o', str(out_msi.resolve()),
         ])
         write_sha256(out_msi)
-        artifacts.append(out_msi)
+        return out_msi
+
+    builders: list[tuple[str, object]] = []
+    if '7z' in formats:
+        builders.append(('7z', _build_7z))
+    if 'msi' in formats:
+        builders.append(('msi', _build_msi))
+
+    artifacts: list[Path] = []
+    if len(builders) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(builders)) as pool:
+            futures = [pool.submit(fn) for _, fn in builders]
+            for fut in futures:
+                artifacts.append(fut.result())
+    else:
+        for _, fn in builders:
+            artifacts.append(fn())
 
     return artifacts
 
@@ -594,10 +610,9 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
     launcher_dst.chmod(0o755)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    artifacts: list[Path] = []
     prefix = f'ais2api-client-{version}-Linux-{arch_label}'
 
-    if 'targz' in formats:
+    def _build_targz() -> Path:
         tar_wrap = stage_root / f'{platform}-targz'
         if tar_wrap.exists():
             shutil.rmtree(tar_wrap)
@@ -610,13 +625,21 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
             b'# Rename this file to portable.flag to store config.json and data/ next to ais2api-client.\n'
         )
         out_tgz = output_dir / f'{prefix}.tar.gz'
-        with tarfile.open(out_tgz, 'w:gz') as tar:
-            tar.add(pkg_dir, arcname=prefix, filter=normalize_tar_info)
+        tar_exe = shutil.which('tar')
+        pigz_exe = shutil.which('pigz')
+        if tar_exe and pigz_exe:
+            run_cmd([
+                tar_exe, '--owner=0', '--group=0', '--numeric-owner',
+                '-I', 'pigz -6', '-cf', str(out_tgz), '-C', str(tar_wrap), prefix,
+            ])
+        else:
+            with tarfile.open(out_tgz, 'w:gz', compresslevel=6) as tar:
+                tar.add(pkg_dir, arcname=prefix, filter=normalize_tar_info)
         write_sha256(out_tgz)
-        artifacts.append(out_tgz)
         shutil.rmtree(tar_wrap)
+        return out_tgz
 
-    if 'deb' in formats:
+    def _build_deb() -> Path:
         dpkg_deb = shutil.which('dpkg-deb')
         if not dpkg_deb:
             raise RuntimeError('dpkg-deb not found in PATH')
@@ -647,12 +670,12 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         (debian_dir / 'control').write_bytes(control_text.encode('utf-8'))
 
         out_deb = output_dir / f'{prefix}.deb'
-        run_cmd([dpkg_deb, '--root-owner-group', '-Zxz', '--build', str(deb_stage), str(out_deb)])
+        run_cmd([dpkg_deb, '--root-owner-group', '-Zxz', '-z3', '--build', str(deb_stage), str(out_deb)])
         write_sha256(out_deb)
-        artifacts.append(out_deb)
         shutil.rmtree(deb_stage)
+        return out_deb
 
-    if 'appimage' in formats:
+    def _build_appimage() -> Path:
         appimagetool = os.environ.get('APPIMAGETOOL') or shutil.which('appimagetool')
         if not appimagetool:
             raise RuntimeError('appimagetool not found in PATH or APPIMAGETOOL env var')
@@ -676,8 +699,26 @@ def build_linux(platform: str, version: str, formats: list[str], client_publish_
         run_cmd([appimagetool, '--no-appstream', str(appdir), str(out_appimage)], env=env)
         out_appimage.chmod(out_appimage.stat().st_mode | 0o755)
         write_sha256(out_appimage)
-        artifacts.append(out_appimage)
         shutil.rmtree(appdir)
+        return out_appimage
+
+    builders: list[tuple[str, object]] = []
+    if 'targz' in formats:
+        builders.append(('targz', _build_targz))
+    if 'deb' in formats:
+        builders.append(('deb', _build_deb))
+    if 'appimage' in formats:
+        builders.append(('appimage', _build_appimage))
+
+    artifacts: list[Path] = []
+    if len(builders) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(builders)) as pool:
+            futures = [pool.submit(fn) for _, fn in builders]
+            for fut in futures:
+                artifacts.append(fut.result())
+    else:
+        for _, fn in builders:
+            artifacts.append(fn())
 
     return artifacts
 

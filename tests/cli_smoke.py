@@ -55,6 +55,9 @@ class Smoke:
             key: value for key, value in os.environ.items()
             if not key.upper().startswith("AIS2API_")
         }
+        # Keep offline smoke isolated from live GitHub pricing/quota refreshes.
+        self.environment["AIS2API_PRICING_URL"] = ""
+        self.environment["AIS2API_QUOTA_URL"] = ""
         self.checks: list[str] = []
         self.current = "initialize"
         self.secrets: list[str] = []

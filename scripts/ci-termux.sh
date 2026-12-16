@@ -21,10 +21,23 @@ test -f "$LD_PRELOAD"
 # A fresh container must have a coherent package set from the rolling repository.
 apt-get update
 apt-get upgrade -y -o Dpkg::Options::=--force-confnew
-pkg install -y clang cmake ninja git curl pkg-config boost boost-headers libnghttp2 openssl libarchive libsqlite zlib zstd xz-utils python tar nodejs npm
+pkg install -y clang cmake ninja git curl pkg-config boost boost-headers libnghttp2 openssl libarchive libsqlite zlib zstd xz-utils python tar nodejs npm ccache
 python -m unittest discover -s tests -p test_portable_smoke.py
+# Persist compiled third-party deps (ada-url, Catch2) and ccache objects when CI mounts /cache.
+if [ -d /cache ] && [ -w /cache ]; then
+  mkdir -p /cache/deps /cache/ccache /cache/npm
+  export AIS2API_TERMUX_DEPS_DIR=/cache/deps
+  export CCACHE_DIR=/cache/ccache
+  export CCACHE_MAXSIZE=400M
+  export CMAKE_C_COMPILER_LAUNCHER=ccache
+  export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+  export npm_config_cache=/cache/npm
+fi
 # libc++ supplies syncstream declarations through its experimental feature gate.
-CC=clang CXX=clang++ CXXFLAGS=-fexperimental-library sh scripts/build.sh termux --webui --jobs 2
+CC=clang CXX=clang++ CXXFLAGS=-fexperimental-library sh scripts/build.sh termux --webui --jobs "$(nproc)"
+if command -v ccache >/dev/null 2>&1; then
+  ccache -s || true
+fi
 python tests/cli_smoke.py --exe build/termux/install/bin/ais2api
 python tests/portable_smoke.py --exe build/termux/install/bin/ais2api --require-webui
 # The archive is packed from the install tree, so the launcher runs in a copy.
@@ -38,6 +51,7 @@ python - "$SOURCE_COMMIT" "$TERMUX_CI_IMAGE" <<'PY'
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -128,8 +142,9 @@ static_components = {'libc++experimental.a': {
 }}
 cache = cmake_cache(Path('build/termux/CMakeCache.txt'))
 if cache.get('AIS2API_SPIDERMONKEY') == 'ON':
-    ada_tarball = Path('build/deps/ada-4.0.0.tar.gz')
-    ada_archive = Path('build/deps/ada-install/lib/libada.a')
+    deps_root = Path(os.environ.get('AIS2API_TERMUX_DEPS_DIR') or 'build/deps')
+    ada_tarball = deps_root / 'ada-4.0.0.tar.gz'
+    ada_archive = deps_root / 'ada-install/lib/libada.a'
     static_components['ada-url'] = {
         'provider': 'source-archive',
         'version': '4.0.0',

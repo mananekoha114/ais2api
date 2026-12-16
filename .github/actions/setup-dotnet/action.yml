@@ -1,0 +1,30 @@
+# Copyright (c) 2026 ais2api contributors
+# SPDX-License-Identifier: MPL-2.0
+name: Setup .NET 10 SDK and NuGet cache
+description: Install .NET 10 SDK and configure scoped NuGet package cache.
+inputs:
+  scope:
+    description: Cache scope separating desktop and android package sets
+    required: false
+    default: desktop
+  dotnet-version:
+    description: .NET SDK version selector
+    required: false
+    default: 10.0.x
+  nuget-hash:
+    description: Hash of client project/package files
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install .NET SDK
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+    - name: Cache NuGet packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.os == 'Windows' && format('{0}\.nuget\packages', env.USERPROFILE) || '~/.nuget/packages' }}
+        key: nuget-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.nuget-hash }}
+        restore-keys: |
+          nuget-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-

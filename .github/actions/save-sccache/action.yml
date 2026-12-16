@@ -1,0 +1,27 @@
+# Copyright (c) 2026 ais2api contributors
+# SPDX-License-Identifier: MPL-2.0
+name: Save sccache compiler cache
+description: Print sccache stats, flush server state, and save cache on main or cold misses.
+inputs:
+  scope:
+    description: Compiler/platform scope matching setup-sccache
+    required: true
+  matched-key:
+    description: cache-matched-key output from setup-sccache
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Flush sccache stats and stop server
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        sccache --show-stats || true
+        sccache --stop-server || true
+    - name: Save sccache local disk cache
+      if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.matched-key == '') }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}

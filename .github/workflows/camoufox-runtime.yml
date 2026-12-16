@@ -44,7 +44,7 @@ jobs:
   runtime:
     name: Camoufox / Ubuntu 24.04 ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -53,15 +53,14 @@ jobs:
             runner: ubuntu-24.04
             triplet: x64-linux
             platform: linux/amd64
+            docker_arch: amd64
           - arch: arm64
             runner: ubuntu-24.04-arm
             triplet: arm64-linux
             platform: linux/arm64
-    env:
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/build/vcpkg-cache
-      VCPKG_ROOT: ${{ github.workspace }}/build/deps/vcpkg
+            docker_arch: arm64
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Three Camoufox installs and an image need more room than the runner leaves.
@@ -72,39 +71,37 @@ jobs:
       - name: Install development tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git curl zip unzip tar pkg-config autoconf automake libtool python3 python3-venv
-      # The native workflow's GCC cache on x64; its own on ARM64.
-      - name: Compute dependency cache key
-        id: deps
-        run: echo "scope=ubuntu24-gcc-${{ matrix.triplet }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Restore dependency cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-
-            ${{ steps.deps.outputs.scope }}-
-      - name: Count restored dependency archives
-        id: restored
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git curl zip unzip tar xz-utils pkg-config autoconf automake libtool python3 python3-venv
+      - name: Compute cache scopes
+        id: scopes
         run: |
-          mkdir -p build/vcpkg-cache
-          echo "count=$(find build/vcpkg-cache -name '*.zip' | wc -l)" >> "$GITHUB_OUTPUT"
+          echo "vcpkg=ubuntu24-gcc-${{ matrix.triplet }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=ubuntu24-gcc-${{ matrix.arch }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
       - name: Build and test
         env:
           CC: gcc
           CXX: g++
         run: sh scripts/build.sh linux --jobs "$(nproc)"
-      - name: Check for newly built dependencies
-        id: built
-        if: ${{ !cancelled() }}
-        run: echo "changed=$(( $(find build/vcpkg-cache -name '*.zip' | wc -l) > ${{ steps.restored.outputs.count || 0 }} ))" >> "$GITHUB_OUTPUT"
-      - name: Save dependency cache
-        if: ${{ !cancelled() && steps.built.outputs.changed == '1' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
       - name: Install Camoufox with setup
         run: |
           set -eu
@@ -160,7 +157,7 @@ jobs:
           push: false
           load: true
           tags: ais2api:camoufox-${{ matrix.arch }}
-          cache-from: type=gha,scope=ais2api-${{ matrix.arch }}
+          cache-from: type=registry,ref=${{ steps.scopes.outputs.image }}:buildcache-${{ matrix.docker_arch }}
       - name: The image installs Camoufox on its first start
         env:
           IMAGE: ais2api:camoufox-${{ matrix.arch }}
@@ -168,7 +165,10 @@ jobs:
           set -eu
           data="$RUNNER_TEMP/image-data"
           mkdir -p "$data"
-          docker run -d --name ais2api-camoufox --shm-size=1g -e AIS2API_BROWSER_BACKEND=camoufox \
+          docker run -d --name ais2api-camoufox --shm-size=1g \
+            -e AIS2API_BROWSER_BACKEND=camoufox \
+            -e AIS2API_PRICING_URL= \
+            -e AIS2API_QUOTA_URL= \
             -p 18453:18451 -v "$data:/data" "$IMAGE"
           trap 'docker logs ais2api-camoufox 2>&1 | tail -n 100; docker rm -f ais2api-camoufox' EXIT
           # Download, extraction and the verification launch come before the service.
@@ -188,28 +188,37 @@ jobs:
   termux:
     name: Camoufox / Termux ARM64 (proot)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
+    timeout-minutes: 120
     env:
       TERMUX_CI_IMAGE: termux/termux-docker@sha256:3a0a340fca9947f7139a0d695f1234edf0172daed6a2f1e0b1413ef91453c9ce
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore Termux dependency and ccache volume
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termux-cache
+          key: termux-arm64-cache-${{ hashFiles('scripts/build.sh') }}-${{ github.run_id }}
+          restore-keys: |
+            termux-arm64-cache-${{ hashFiles('scripts/build.sh') }}-
+            termux-arm64-cache-
       - name: Prepare isolated container inputs
         run: |
           set -eu
-          mkdir -p "$RUNNER_TEMP/termux-ci/input" "$RUNNER_TEMP/termux-ci/output"
+          mkdir -p "$RUNNER_TEMP/termux-ci/input" "$RUNNER_TEMP/termux-ci/output" "$RUNNER_TEMP/termux-cache"
           git archive --format=tar HEAD > "$RUNNER_TEMP/termux-ci/input/source.tar"
           chmod 0644 "$RUNNER_TEMP/termux-ci/input/source.tar"
-          sudo chown 1000:1000 "$RUNNER_TEMP/termux-ci/output"
+          sudo chown -R 1000:1000 "$RUNNER_TEMP/termux-ci/output" "$RUNNER_TEMP/termux-cache"
           docker pull "$TERMUX_CI_IMAGE"
       - name: Install Camoufox with setup and run it through proot
         run: |
           # proot traces the browser with ptrace. The image's root entry point
-          # clears custom environment variables, as in termux.yml.
+          # clears custom environment variables, as in ci.yml.
           docker run --rm --user 1000:1000 --security-opt seccomp=unconfined --shm-size=1g \
             --mount "type=bind,source=$RUNNER_TEMP/termux-ci/input/source.tar,target=/input/source.tar,readonly" \
             --mount "type=bind,source=$RUNNER_TEMP/termux-ci/output,target=/out" \
+            --mount "type=bind,source=$RUNNER_TEMP/termux-cache,target=/cache" \
             --env AIS2API_TERMUX_CI=1 \
             "$TERMUX_CI_IMAGE" bash -lc '
               set -eu
@@ -218,7 +227,7 @@ jobs:
               cd "$HOME/ais2api-source"
               sh scripts/ci-termux-camoufox.sh
             '
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: termux-camoufox-${{ github.sha }}

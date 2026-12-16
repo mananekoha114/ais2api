@@ -43,6 +43,8 @@ struct LimitsServer {
         config.limits.relay_bytes = 1024;
         key = "limits-test-" + random_hex(24);
         config.api_key = key;
+        config.catalogs.pricing_url.clear();
+        config.catalogs.quota_url.clear();
         atomic_write(config.config_file, json::serialize(config.to_json()), true);
         running = std::async(std::launch::async, [this] { return serve(config); });
         // Sanitizer builds on shared runners can take seconds to start.

@@ -1,0 +1,655 @@
+# Copyright (c) 2026 Mana Nekoha (mananekoha114)
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Unified CI gate:
+# - Pull requests run only the fast checks matching changed paths (add label
+#   `ci:full` to opt a PR into the full cross-distro / ARM64 / Termux matrix).
+# - Pushes to main, weekly schedules, and manual runs execute the full matrix
+#   and upload the 5 standalone gateway runtime packages.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Weekly full-matrix health check to catch upstream toolchain/distro changes.
+    - cron: '37 18 * * 0'
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: 'Run extended matrix (Debian 13, Ubuntu ARM64, MSVC 14.44 fallback, Termux)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect changed domains
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.filter.outputs.full }}
+      gateway: ${{ steps.filter.outputs.gateway }}
+      webui: ${{ steps.filter.outputs.webui }}
+      client: ${{ steps.filter.outputs.client }}
+      run_webui_tests: ${{ steps.filter.outputs.run_webui_tests }}
+    steps:
+      - name: Classify repository changes
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          INPUT_FULL: ${{ inputs.full_matrix || 'true' }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          event = os.environ["EVENT_NAME"]
+          labels = json.loads(os.environ.get("PR_LABELS") or "[]") or []
+          full = (
+              event in ("push", "schedule")
+              or (event == "workflow_dispatch" and os.environ.get("INPUT_FULL", "true") == "true")
+              or ("ci:full" in labels)
+          )
+
+          def write_outputs(is_full, gw, webui, client, run_webui):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"full={'true' if is_full else 'false'}\n")
+                  fh.write(f"gateway={'true' if gw else 'false'}\n")
+                  fh.write(f"webui={'true' if webui else 'false'}\n")
+                  fh.write(f"client={'true' if client else 'false'}\n")
+                  fh.write(f"run_webui_tests={'true' if run_webui else 'false'}\n")
+              print(f"domains: full={is_full} gateway={gw} webui={webui} client={client} run_webui_tests={run_webui}")
+
+          if full:
+              write_outputs(True, True, True, True, True)
+              raise SystemExit(0)
+
+          pr_number = os.environ.get("PR_NUMBER", "").strip()
+          if not pr_number:
+              write_outputs(True, True, True, True, True)
+              raise SystemExit(0)
+
+          try:
+              raw = subprocess.check_output(
+                  ["gh", "api", "--paginate", f"repos/{os.environ['REPO']}/pulls/{pr_number}/files", "--jq", ".[].filename"],
+                  text=True,
+              )
+              files = [line.strip() for line in raw.splitlines() if line.strip()]
+          except Exception as exc:
+              print(f"warning: failed to list PR files ({exc}); failing safe to full matrix")
+              write_outputs(True, True, True, True, True)
+              raise SystemExit(0)
+
+          if not files or len(files) >= 3000:
+              write_outputs(True, True, True, True, True)
+              raise SystemExit(0)
+
+          gw_re = re.compile(
+              r"^(?:CMakeLists\.txt|vcpkg\.json|runtime-manifest\.json|"
+              r"include/|src/|waa/|pricing/|quotas/|schemas/|launcher/|third_party/|browser/|"
+              r"tests/(?:test_.*\.cpp|.*\.hpp|cli_smoke\.py|portable_smoke\.py)|"
+              r"scripts/(?:.*\.cmake|build.*|ci-termux.*|check-package\.py)|"
+              r"\.github/(?:workflows/ci\.yml|actions/(?:setup-vcpkg|save-vcpkg|setup-sccache|save-sccache)/))"
+          )
+          webui_re = re.compile(r"^webui/")
+          client_re = re.compile(
+              r"^(?:client/|src/acp_|src/vault|src/download\.cpp|src/setup\.cpp|"
+              r"schemas/acp-v2\.schema\.json|"
+              r"scripts/(?:build-client\.py|check-client-package\.py|camoufox-bundle\.cmake|"
+              r"gen-client-icons\.py|triplets/arm64-android-static-release\.cmake)|"
+              r"tests/(?:test_check_client_package\.py|test_client_desktop_smoke\.py|client_desktop_smoke\.py)|"
+              r"licenses/client/|SOURCE_OFFER\.md|docs/client\.md|"
+              r"\.github/(?:workflows/ci\.yml|actions/setup-dotnet/))"
+          )
+
+          gw = any(gw_re.search(f) for f in files)
+          webui = any(webui_re.search(f) for f in files)
+          client = any(client_re.search(f) for f in files)
+          write_outputs(False, gw, webui, client, webui or gw)
+          PY
+
+  checks:
+    name: Scripts, Python, Bridge & WebUI
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Check scripts, Python suites, bridge, and userscript
+        run: |
+          sh -n scripts/build.sh
+          sh -n scripts/build-dev.sh
+          sh -n scripts/ci-termux.sh
+          sh -n scripts/ci-termux-camoufox.sh
+          sh -n docker/entrypoint.sh
+          sh -n launcher/start.sh
+          sh -n client/installer/linux/ais2api-client-launch.sh
+          sh -n client/installer/linux/install-desktop.sh
+          sh -n client/installer/linux/AppRun
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          node --check browser/bridge.js
+          node --test browser/test_bridge.cjs
+          node --check userscript/ais2api-cookie.user.js
+          node userscript/test_cookie_helper.cjs
+      - name: Typecheck and test WebUI
+        if: needs.changes.outputs.run_webui_tests == 'true'
+        working-directory: webui
+        run: |
+          npm ci --no-audit --no-fund
+          npx vue-tsc --noEmit
+          npx vitest run
+
+  client-fast:
+    name: Client fast gate (.NET tests + NativeAOT smoke)
+    needs: changes
+    if: needs.changes.outputs.client == 'true' || needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install NativeAOT linker and Python tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev p7zip-full python3
+      - uses: ./.github/actions/setup-dotnet
+        with:
+          scope: desktop
+          nuget-hash: ${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
+      - name: Check client packaging scripts and self-tests
+        run: |
+          python3 tests/client_desktop_smoke.py --selftest
+          python3 scripts/gen-client-icons.py --selftest
+      - name: Run .NET 10 unit tests
+        run: dotnet test client/Ais2Api.Client.slnx -c Release
+      - name: Publish linux-x64 NativeAOT and run headless smoke
+        run: |
+          dotnet publish client/src/Ais2Api.Client.Desktop/Ais2Api.Client.Desktop.csproj -c Release -r linux-x64 --self-contained true
+          ./build/client/publish/Ais2Api.Client.Desktop/release_linux-x64/ais2api-client --headless-smoke
+
+  linux-gcc:
+    name: Ubuntu 24.04 / GCC x64
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.webui == 'true' || needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Install development tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git curl zip unzip tar xz-utils pkg-config autoconf automake libtool python3
+      - name: Compute cache scopes
+        id: scopes
+        run: |
+          echo "vcpkg=ubuntu24-gcc-x64-linux-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=ubuntu24-gcc-x64-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+      - name: Build, test, and package native runtime
+        env:
+          CC: gcc
+          CXX: g++
+          BUILD_TYPE: Release
+        run: sh scripts/build.sh linux --webui --jobs "$(nproc)" --package
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+      - name: CLI, portable, and launcher smoke without Google credentials
+        run: |
+          python3 tests/cli_smoke.py --exe build/linux/install/bin/ais2api
+          python3 tests/portable_smoke.py --exe build/linux/install/bin/ais2api
+          AIS2API_PRICING_URL="" AIS2API_QUOTA_URL="" sh build/linux/install/start.sh --background --skip-setup --port 18460 < /dev/null
+          build/linux/install/bin/ais2api stop
+      - name: Verify runtime archive contents and checksum
+        run: python3 scripts/check-package.py build/linux/packages/*.tar.gz
+      - if: needs.changes.outputs.full == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu24-gcc-runtime
+          path: build/linux/packages/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 28
+          compression-level: 0
+
+  linux-clang-san:
+    name: Ubuntu 24.04 / Clang ASan+UBSan
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The prebuilt SpiderMonkey shim frees std::string buffers through
+      # mozalloc's inline operator delete, which calls free(), while the linker
+      # may keep our libstdc++ code that allocated them with operator new. Both
+      # reach the same allocator, and Firefox's ASan builds disable the check too.
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:allow_user_segv_handler=1:alloc_dealloc_mismatch=0
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Install development tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build git curl zip unzip tar xz-utils pkg-config autoconf automake libtool python3
+      - name: Compute cache scopes
+        id: scopes
+        run: |
+          echo "vcpkg=ubuntu24-clang-x64-linux-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=ubuntu24-clang-san-x64-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+      - name: Build and test with sanitizers and wire fuzzer
+        env:
+          CC: clang
+          CXX: clang++
+          BUILD_TYPE: RelWithDebInfo
+        run: sh scripts/build.sh linux --webui --jobs "$(nproc)" --sanitizers --fuzzer
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+      - name: CLI, portable, launcher, and fuzz smoke
+        run: |
+          python3 tests/cli_smoke.py --exe build/linux/install/bin/ais2api
+          python3 tests/portable_smoke.py --exe build/linux/install/bin/ais2api
+          AIS2API_PRICING_URL="" AIS2API_QUOTA_URL="" sh build/linux/install/start.sh --background --skip-setup --port 18460 < /dev/null
+          build/linux/install/bin/ais2api stop
+          build/linux/ais2api_fuzz_wire -max_total_time=15 -max_len=65536
+
+  windows-msvc:
+    name: Windows / MSVC x64
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.webui == 'true' || needs.changes.outputs.full == 'true'
+    # The prebuilt SpiderMonkey was compiled against the MSVC 14.51 STL, and
+    # MSVC links it only with that toolset or newer: Visual Studio 2026.
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    env:
+      # Release-only dependencies halve cold vcpkg builds; CI never builds Debug.
+      VCPKG_TRIPLET: x64-windows-static-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Compute cache scopes
+        id: scopes
+        shell: bash
+        run: |
+          echo "vcpkg=windows-msvc-$VCPKG_TRIPLET-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=windows-msvc-x64-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+      - name: Parse PowerShell build scripts
+        shell: pwsh
+        run: |
+          Get-ChildItem scripts/*.ps1 | ForEach-Object {
+            $parseErrors = $null
+            [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count) { throw "PowerShell syntax check failed: $($_.Name)" }
+          }
+      - name: Build, test, install, and package
+        shell: pwsh
+        run: ./scripts/build.ps1 -Triplet $env:VCPKG_TRIPLET -Jobs $env:NUMBER_OF_PROCESSORS -Package -WebUI
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+      - name: CLI and IPC smoke without Google credentials
+        shell: pwsh
+        run: |
+          python tests/cli_smoke.py --exe build/windows/install/bin/ais2api.exe
+          if ($LASTEXITCODE -ne 0) { throw 'CLI smoke failed' }
+          python tests/portable_smoke.py --exe build/windows/install/bin/ais2api.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Portable smoke failed' }
+      - name: One-click launcher smoke without a browser download
+        shell: cmd
+        run: |
+          set AIS2API_PRICING_URL=
+          set AIS2API_QUOTA_URL=
+          call build\windows\install\start.cmd --background --skip-setup --port 18460 < NUL || exit /b 1
+          build\windows\install\bin\ais2api.exe stop
+      - name: Verify runtime archive contents and checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem build/windows/packages/*.zip | ForEach-Object {
+            python scripts/check-package.py $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Runtime archive validation failed' }
+          }
+      - if: needs.changes.outputs.full == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-msvc-x64-runtime
+          path: build/windows/packages/*.zip*
+          if-no-files-found: error
+          retention-days: 28
+          compression-level: 0
+
+  # ---------------------------------------------------------------------------
+  # Extended compatibility matrix (main push, weekly schedule, manual, ci:full)
+  # ---------------------------------------------------------------------------
+
+  debian-gcc:
+    name: Debian 13 / GCC x64
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Debian development tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build git curl zip unzip tar xz-utils zstd pkg-config autoconf automake libtool python3 ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Compute cache scopes
+        id: scopes
+        run: |
+          toolchain=$(dpkg-query -W -f='${Package}=${Version}\n' gcc g++ cmake ninja-build binutils libc6-dev | sha256sum | cut -c1-16)
+          echo "vcpkg=debian13-gcc-x64-linux-$toolchain" >> "$GITHUB_OUTPUT"
+          echo "sccache=debian13-gcc-x64-$toolchain" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+      - name: Build, test, install, and package
+        run: sh scripts/build.sh linux --webui --package --jobs "$(nproc)"
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+      - name: CLI, portable, and launcher smoke without Google credentials
+        run: |
+          python3 tests/cli_smoke.py --exe build/linux/install/bin/ais2api
+          python3 tests/portable_smoke.py --exe build/linux/install/bin/ais2api
+          AIS2API_PRICING_URL="" AIS2API_QUOTA_URL="" sh build/linux/install/start.sh --background --skip-setup --port 18460 < /dev/null
+          build/linux/install/bin/ais2api stop
+      - name: Verify runtime archive contents and checksum
+        run: python3 scripts/check-package.py build/linux/packages/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian13-gcc-runtime
+          path: build/linux/packages/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 28
+          compression-level: 0
+
+  linux-arm64:
+    name: Ubuntu 24.04 / GCC ARM64
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: 'npm'
+          cache-dependency-path: webui/package-lock.json
+      - name: Install development tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git curl zip unzip tar xz-utils pkg-config autoconf automake libtool python3
+      - name: Compute cache scopes
+        id: scopes
+        run: |
+          echo "vcpkg=ubuntu24-gcc-arm64-linux-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=ubuntu24-gcc-arm64-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+      - name: Build, test, install, and package
+        run: sh scripts/build.sh linux --webui --package --jobs "$(nproc)"
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+      - name: CLI, portable, and launcher smoke without Google credentials
+        run: |
+          python3 tests/cli_smoke.py --exe build/linux/install/bin/ais2api
+          python3 tests/portable_smoke.py --exe build/linux/install/bin/ais2api
+          AIS2API_PRICING_URL="" AIS2API_QUOTA_URL="" sh build/linux/install/start.sh --background --skip-setup --port 18460 < /dev/null
+          build/linux/install/bin/ais2api stop
+      - name: Verify runtime archive contents and checksum
+        run: python3 scripts/check-package.py build/linux/packages/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu24-arm64-gcc-runtime
+          path: build/linux/packages/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 28
+          compression-level: 0
+
+  windows-minimal:
+    name: Windows / fallback without SpiderMonkey
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VCPKG_TRIPLET: x64-windows-static-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compute cache scopes
+        id: scopes
+        shell: bash
+        run: |
+          echo "vcpkg=windows-msvc-minimal-$VCPKG_TRIPLET-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=windows-msvc-minimal-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+      - name: Build and run fallback tests
+        shell: pwsh
+        run: |
+          $vcpkg = $env:VCPKG_ROOT
+          . ./scripts/build-common.ps1
+          Enter-BuildTools
+          Initialize-Vcpkg $PWD.Path $vcpkg
+          Invoke-Checked cmake.exe @('-S', '.', '-B', 'build/minimal', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+            "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake", "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TRIPLET",
+            '-DAIS2API_SPIDERMONKEY=OFF', '-DAIS2API_CURL_IMPERSONATE=OFF', '-DAIS2API_BUILD_WEBUI=OFF')
+          Invoke-Checked cmake.exe @('--build', 'build/minimal', '--target', 'ais2api_tests', '--parallel', "$env:NUMBER_OF_PROCESSORS")
+          Invoke-Checked ctest.exe @('--test-dir', 'build/minimal', '--parallel', "$env:NUMBER_OF_PROCESSORS", '--output-on-failure')
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+
+  termux:
+    name: Termux ARM64
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      TERMUX_CI_IMAGE: termux/termux-docker@sha256:3a0a340fca9947f7139a0d695f1234edf0172daed6a2f1e0b1413ef91453c9ce
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore Termux dependency and ccache volume
+        id: termux-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termux-cache
+          key: termux-arm64-cache-${{ hashFiles('scripts/build.sh') }}-${{ github.run_id }}
+          restore-keys: |
+            termux-arm64-cache-${{ hashFiles('scripts/build.sh') }}-
+            termux-arm64-cache-
+      - name: Prepare isolated container inputs
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/termux-ci/input" "$RUNNER_TEMP/termux-ci/output" "$RUNNER_TEMP/termux-cache"
+          git archive --format=tar HEAD > "$RUNNER_TEMP/termux-ci/input/source.tar"
+          chmod 0644 "$RUNNER_TEMP/termux-ci/input/source.tar"
+          sudo chown -R 1000:1000 "$RUNNER_TEMP/termux-ci/output" "$RUNNER_TEMP/termux-cache"
+          docker pull "$TERMUX_CI_IMAGE"
+      - name: Build and test inside native Termux ARM64
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          # The image's root entry point clears custom environment variables.
+          # https://github.com/termux/termux-docker/blob/master/entrypoint.sh
+          docker run --rm --user 1000:1000 \
+            --mount "type=bind,source=$RUNNER_TEMP/termux-ci/input/source.tar,target=/input/source.tar,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/termux-ci/output,target=/out" \
+            --mount "type=bind,source=$RUNNER_TEMP/termux-cache,target=/cache" \
+            --env SOURCE_COMMIT --env TERMUX_CI_IMAGE --env AIS2API_TERMUX_CI=1 \
+            "$TERMUX_CI_IMAGE" bash -lc '
+              set -eu
+              mkdir "$HOME/ais2api-source"
+              tar -xf /input/source.tar -C "$HOME/ais2api-source"
+              cd "$HOME/ais2api-source"
+              sh scripts/ci-termux.sh
+            '
+      - name: Save Termux dependency and ccache volume
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || steps.termux-cache.outputs.cache-matched-key == '') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termux-cache
+          key: termux-arm64-cache-${{ hashFiles('scripts/build.sh') }}-${{ github.run_id }}
+      - name: Independently verify the uploaded archive
+        run: python3 scripts/check-package.py --target termux-aarch64 "$RUNNER_TEMP"/termux-ci/output/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: termux-aarch64-${{ github.sha }}
+          path: ${{ runner.temp }}/termux-ci/output/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 28
+          compression-level: 0

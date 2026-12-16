@@ -4,32 +4,30 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+# Cross-platform client heavy packaging pipeline (4 platforms, 10 artifacts).
+# PR fast gates live in ci.yml (`client-fast`). This workflow runs on release
+# tags (`v*`), manual dispatch (with per-platform selection), and a weekly
+# Sunday sweep so routine main merges do not rebuild 1.5 GB desktop bundles.
 name: Cross-platform client
+
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-    paths:
-      - 'client/**'
-      - 'src/acp_*'
-      - 'src/vault*'
-      - 'src/download.cpp'
-      - 'src/setup.cpp'
-      - 'schemas/acp-v2.schema.json'
-      - 'scripts/build-client.py'
-      - 'scripts/check-client-package.py'
-      - 'scripts/camoufox-bundle.cmake'
-      - 'scripts/triplets/arm64-android-static-release.cmake'
-      - 'tests/test_check_client_package.py'
-      - 'tests/test_client_desktop_smoke.py'
-      - 'tests/client_desktop_smoke.py'
-      - 'licenses/client/**'
-      - 'SOURCE_OFFER.md'
-      - 'docs/client.md'
-      - '.github/workflows/client.yml'
+  schedule:
+    - cron: '17 19 * * 0'
   workflow_dispatch:
     inputs:
+      platform:
+        description: 'Target platform to package'
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-x64
+          - linux-x64
+          - linux-arm64
+          - macos-arm64
+          - android-arm64
       without_camoufox:
         description: 'Dev-only: omit bundled Camoufox runtime on desktop runners'
         type: boolean
@@ -39,98 +37,48 @@ permissions:
   contents: read
 
 concurrency:
-  group: client-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: client-pkg-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  client-fast:
-    name: Client fast gate (.NET tests + NativeAOT smoke + validator)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Install NativeAOT linker and Python tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang zlib1g-dev p7zip-full python3
-      - name: Install .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.x'
-      - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-${{ runner.arch }}-
-      - name: Check Linux installer scripts and package validator unit tests
-        run: |
-          sh -n client/installer/linux/ais2api-client-launch.sh
-          sh -n client/installer/linux/install-desktop.sh
-          sh -n client/installer/linux/AppRun
-          python3 -m unittest -v tests/test_check_package.py tests/test_check_client_package.py
-          python3 tests/client_desktop_smoke.py --selftest
-          python3 scripts/gen-client-icons.py --selftest
-      - name: Run .NET 10 unit tests
-        run: dotnet test client/Ais2Api.Client.slnx -c Release
-      - name: Publish linux-x64 NativeAOT and run headless smoke
-        run: |
-          dotnet publish client/src/Ais2Api.Client.Desktop/Ais2Api.Client.Desktop.csproj -c Release -r linux-x64 --self-contained true
-          ./build/client/publish/Ais2Api.Client.Desktop/release_linux-x64/ais2api-client --headless-smoke
-
   package-windows-x64:
     name: Package Windows x64 (.7z + WiX v5 .msi)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows-x64' }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
     env:
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\build\vcpkg-cache
-      VCPKG_ROOT: ${{ github.workspace }}\build\deps\vcpkg
       VCPKG_TRIPLET: x64-windows-static-release
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
           cache: 'npm'
           cache-dependency-path: webui/package-lock.json
-      - name: Install .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - uses: ./.github/actions/setup-dotnet
         with:
-          dotnet-version: '10.0.x'
-      - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ env.USERPROFILE }}\.nuget\packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-${{ runner.arch }}-
+          scope: desktop
+          nuget-hash: ${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
       - name: Install WiX 5.0.2
         shell: pwsh
         run: dotnet tool install --tool-path .tools/wix wix --version 5.0.2
-      - name: Compute dependency cache key
-        id: deps
-        shell: bash
-        run: echo "scope=windows-msvc-$VCPKG_TRIPLET-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Restore dependency cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-
-            ${{ steps.deps.outputs.scope }}-
-      - name: Count restored dependency archives
-        id: restored
+      - name: Compute cache scopes
+        id: scopes
         shell: bash
         run: |
-          mkdir -p build/vcpkg-cache
-          echo "count=$(find build/vcpkg-cache -name '*.zip' | wc -l)" >> "$GITHUB_OUTPUT"
+          echo "vcpkg=windows-msvc-$VCPKG_TRIPLET-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=windows-msvc-x64-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
       - name: Build C++ dual-engine gateway with embedded fpgen
         shell: pwsh
         run: |
@@ -153,17 +101,16 @@ jobs:
           )
           Invoke-Checked cmake.exe @('--build', 'build/windows', '--target', 'ais2api', '--parallel', "$env:NUMBER_OF_PROCESSORS")
           Invoke-Checked cmake.exe @('--install', 'build/windows', '--prefix', 'build/windows/install')
-      - name: Check for newly built dependencies
-        id: built
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: echo "changed=$(( $(find build/vcpkg-cache -name '*.zip' | wc -l) > ${{ steps.restored.outputs.count || 0 }} ))" >> "$GITHUB_OUTPUT"
-      - name: Save dependency cache
-        if: ${{ !cancelled() && steps.built.outputs.changed == '1' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
       - name: Package Windows .7z and .msi
         shell: pwsh
         run: |
@@ -174,6 +121,8 @@ jobs:
       - name: Run desktop E2E smoke and validate packages
         shell: pwsh
         run: |
+          $env:AIS2API_PRICING_URL = ''
+          $env:AIS2API_QUOTA_URL = ''
           python tests/client_desktop_smoke.py --client build/client/publish/Ais2Api.Client.Desktop/release_win-x64/ais2api-client.exe --server build/windows/install/bin/ais2api.exe
           if ($LASTEXITCODE -ne 0) { throw 'client_desktop_smoke failed' }
           $extra = @()
@@ -182,7 +131,7 @@ jobs:
             python scripts/check-client-package.py @extra $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "Package validation failed: $($_.Name)" }
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ais2api-client-windows-x64
           path: |
@@ -190,10 +139,11 @@ jobs:
             build/client-pkg/packages/*.msi*
           if-no-files-found: error
           retention-days: 28
+          compression-level: 0
 
   package-linux:
     name: Package Linux ${{ matrix.platform }} (.tar.gz + .deb + .AppImage)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -204,22 +154,21 @@ jobs:
             runner: ubuntu-24.04
             rid: linux-x64
             triplet: x64-linux
+            sccache_arch: x64
             appimage_arch: x86_64
             appimage_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             rid: linux-arm64
             triplet: arm64-linux
+            sccache_arch: arm64
             appimage_arch: aarch64
             appimage_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
-    env:
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/build/vcpkg-cache
-      VCPKG_ROOT: ${{ github.workspace }}/build/deps/vcpkg
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
           cache: 'npm'
@@ -227,19 +176,12 @@ jobs:
       - name: Install build, NativeAOT, and packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake ninja-build git curl zip unzip tar xz-utils \
-            pkg-config autoconf automake libtool python3 zlib1g-dev squashfs-tools libgtk-3-0t64 xvfb xauth
-      - name: Install .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build git curl zip unzip tar xz-utils \
+            pigz pkg-config autoconf automake libtool python3 zlib1g-dev squashfs-tools libgtk-3-0t64 xvfb xauth
+      - uses: ./.github/actions/setup-dotnet
         with:
-          dotnet-version: '10.0.x'
-      - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-${{ runner.arch }}-
+          scope: desktop
+          nuget-hash: ${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
       - name: Install pinned appimagetool 1.9.1
         run: |
           mkdir -p "$HOME/.local/bin"
@@ -249,22 +191,20 @@ jobs:
           echo "${{ matrix.appimage_sha256 }}  $HOME/.local/bin/appimagetool" | sha256sum -c -
           chmod +x "$HOME/.local/bin/appimagetool"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Compute dependency cache key
-        id: deps
-        run: echo "scope=ubuntu24-gcc-${{ matrix.triplet }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Restore dependency cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-
-            ${{ steps.deps.outputs.scope }}-
-      - name: Count restored dependency archives
-        id: restored
+      - name: Compute cache scopes
+        id: scopes
         run: |
-          mkdir -p build/vcpkg-cache
-          echo "count=$(find build/vcpkg-cache -name '*.zip' | wc -l)" >> "$GITHUB_OUTPUT"
+          echo "vcpkg=ubuntu24-gcc-${{ matrix.triplet }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=ubuntu24-gcc-${{ matrix.sccache_arch }}-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
       - name: Build C++ dual-engine gateway with embedded fpgen
         run: |
           baseline=$(cmake -DAIS2API_MANIFEST=vcpkg.json -P scripts/read-baseline.cmake)
@@ -286,34 +226,42 @@ jobs:
             -DAIS2API_FPGEN_MODEL_DIR="$fpgen_dir"
           cmake --build build/linux --target ais2api --parallel "$(nproc)"
           cmake --install build/linux --prefix build/linux/install
-      - name: Check for newly built dependencies
-        id: built
-        if: ${{ !cancelled() }}
-        run: echo "changed=$(( $(find build/vcpkg-cache -name '*.zip' | wc -l) > ${{ steps.restored.outputs.count || 0 }} ))" >> "$GITHUB_OUTPUT"
-      - name: Save dependency cache
-        if: ${{ !cancelled() && steps.built.outputs.changed == '1' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
       - name: Package Linux .tar.gz, .deb, and .AppImage
         shell: bash
         run: |
           extra=()
           if [[ '${{ inputs.without_camoufox }}' == 'true' ]]; then extra+=(--without-camoufox); fi
           python3 scripts/build-client.py --platform "${{ matrix.platform }}" --core-install-dir build/linux/install "${extra[@]}"
-      - name: Run desktop E2E smoke and validate all 3 Linux formats
+      - name: Run desktop E2E smoke and validate all 3 Linux formats in parallel
         shell: bash
         run: |
-          python3 tests/client_desktop_smoke.py \
+          set -eu
+          AIS2API_PRICING_URL="" AIS2API_QUOTA_URL="" python3 tests/client_desktop_smoke.py \
             --client "build/client/publish/Ais2Api.Client.Desktop/release_${{ matrix.rid }}/ais2api-client" \
             --server build/linux/install/bin/ais2api
           extra=()
           if [[ '${{ inputs.without_camoufox }}' == 'true' ]]; then extra+=(--without-camoufox); fi
+          pids=()
           for pkg in build/client-pkg/packages/*.tar.gz build/client-pkg/packages/*.deb build/client-pkg/packages/*.AppImage; do
-            python3 scripts/check-client-package.py "${extra[@]}" "$pkg"
+            python3 scripts/check-client-package.py "${extra[@]}" "$pkg" &
+            pids+=("$!")
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          failed=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then failed=1; fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ais2api-client-${{ matrix.platform }}
           path: |
@@ -322,27 +270,21 @@ jobs:
             build/client-pkg/packages/*.AppImage*
           if-no-files-found: error
           retention-days: 28
+          compression-level: 0
 
   package-macos-arm64:
     name: Package macOS ARM64 (Ad-hoc .dmg)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos-arm64' }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - uses: ./.github/actions/setup-dotnet
         with:
-          dotnet-version: '10.0.x'
-      - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-${{ runner.arch }}-
+          scope: desktop
+          nuget-hash: ${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
       - name: Publish osx-arm64 NativeAOT and run headless smoke
         run: |
           dotnet publish client/src/Ais2Api.Client.Desktop/Ais2Api.Client.Desktop.csproj -c Release -r osx-arm64 --self-contained true
@@ -352,26 +294,24 @@ jobs:
           python3 scripts/build-client.py --platform macos-arm64 \
             --client-publish-dir build/client/publish/Ais2Api.Client.Desktop/release_osx-arm64
           python3 scripts/check-client-package.py build/client-pkg/packages/*.dmg
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ais2api-client-macos-arm64
           path: build/client-pkg/packages/*.dmg*
           if-no-files-found: error
           retention-days: 28
+          compression-level: 0
 
   package-android-arm64:
     name: Package Android ARM64 (.apk)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'android-arm64' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/build/vcpkg-cache
-      VCPKG_ROOT: ${{ github.workspace }}/build/deps/vcpkg
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
           cache: 'npm'
@@ -379,7 +319,7 @@ jobs:
       - name: Install native build tools and Android NDK r27c
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git curl zip unzip tar xz-utils pkg-config python3
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git curl zip unzip tar xz-utils pkg-config python3
           echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
           echo "${JAVA_HOME_21_X64}/bin" >> "$GITHUB_PATH"
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
@@ -390,43 +330,34 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
-      - name: Install .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - uses: ./.github/actions/setup-dotnet
         with:
-          dotnet-version: '10.0.x'
-      - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-${{ runner.arch }}-
+          scope: android
+          nuget-hash: ${{ hashFiles('client/Directory.Packages.props', 'client/Directory.Build.props', 'client/**/*.csproj') }}
       - name: Install .NET android workload
         run: dotnet workload install android
-      - name: Compute dependency cache key
-        id: deps
-        run: echo "scope=android-ndk27c-arm64-static-release-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Restore dependency cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json', 'scripts/triplets/arm64-android-static-release.cmake') }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json', 'scripts/triplets/arm64-android-static-release.cmake') }}-
-            ${{ steps.deps.outputs.scope }}-
-      - name: Count restored dependency archives
-        id: restored
+      - name: Compute cache scopes
+        id: scopes
         run: |
-          mkdir -p build/vcpkg-cache
-          echo "count=$(find build/vcpkg-cache -name '*.zip' | wc -l)" >> "$GITHUB_OUTPUT"
+          echo "vcpkg=android-ndk27c-arm64-static-release-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "sccache=android-ndk27c-arm64-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json', 'scripts/triplets/arm64-android-static-release.cmake') }}
+      - id: sccache
+        uses: ./.github/actions/setup-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
       - name: Bootstrap vcpkg matching baseline
         run: |
           baseline=$(python3 -c "import json; print(json.load(open('vcpkg.json'))['builtin-baseline'])")
           if [ ! -d "$VCPKG_ROOT/.git" ]; then
-            git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           fi
-          git -C "$VCPKG_ROOT" checkout "$baseline"
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          git -C "$VCPKG_ROOT" checkout --detach "$baseline"
+          [ -f "$VCPKG_ROOT/vcpkg" ] || "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
       - name: Cross-compile libais2api_exec.so and package signed APK
         shell: bash
         env:
@@ -441,19 +372,20 @@ jobs:
           fi
           python3 scripts/build-client.py --platform android-arm64 "${extra[@]}"
           python3 scripts/check-client-package.py build/client-pkg/packages/*.apk
-      - name: Check for newly built dependencies
-        id: built
-        if: ${{ !cancelled() }}
-        run: echo "changed=$(( $(find build/vcpkg-cache -name '*.zip' | wc -l) > ${{ steps.restored.outputs.count || 0 }} ))" >> "$GITHUB_OUTPUT"
-      - name: Save dependency cache
-        if: ${{ !cancelled() && steps.built.outputs.changed == '1' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/save-vcpkg
         with:
-          path: build/vcpkg-cache
-          key: ${{ steps.deps.outputs.scope }}-${{ hashFiles('vcpkg.json', 'scripts/triplets/arm64-android-static-release.cmake') }}-${{ github.run_id }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          scope: ${{ steps.scopes.outputs.vcpkg }}
+          manifest-hash: ${{ hashFiles('vcpkg.json', 'scripts/triplets/arm64-android-static-release.cmake') }}
+          restored-count: ${{ steps.vcpkg.outputs.restored-count }}
+      - uses: ./.github/actions/save-sccache
+        with:
+          scope: ${{ steps.scopes.outputs.sccache }}
+          matched-key: ${{ steps.sccache.outputs.matched-key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ais2api-client-android-arm64
           path: build/client-pkg/packages/*.apk*
           if-no-files-found: error
           retention-days: 28
+          compression-level: 0
