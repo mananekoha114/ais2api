@@ -503,6 +503,8 @@ struct GenerationServer {
         config.limits.stream_idle_seconds = generation_seconds;
         config.limits.max_attempts = 3;
         config.browser_idle_seconds = browser_idle_seconds;
+        config.catalogs.pricing_url.clear();
+        config.catalogs.quota_url.clear();
         if (customize) customize(config);
         fs::create_directories(directory);
         key = "generation-test-" + random_hex(24);

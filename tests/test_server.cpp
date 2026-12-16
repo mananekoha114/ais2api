@@ -31,6 +31,7 @@ struct LiveServer {
     explicit LiveServer(bool configured_key=true,json::array models={"test-explicit-model"}){
         net::io_context io;tcp::acceptor port(io,{tcp::v4(),0});auto free_port=port.local_endpoint().port();port.close();
         config.data_dir=directory/"data";config.config_file=directory/"config.json";config.port=free_port;config.configured_models=std::move(models);config.limits.request_bytes=4096;config.limits.object_bytes=8192;config.limits.relay_bytes=1024;
+        config.catalogs.pricing_url.clear();config.catalogs.quota_url.clear();
         key="http-test-"+random_hex(24);config.api_key=configured_key?key:"";
         fs::create_directories(directory);atomic_write(config.config_file,json::serialize(config.to_json()),true);
         thread=std::jthread([this]{try{serve(config);}catch(...){failure=std::current_exception();}});
@@ -370,6 +371,8 @@ TEST_CASE("HTTP listener reports an occupied port with actionable diagnostics","
     config.config_file=directory.path/"config.json";
     config.bind="127.0.0.1";
     config.port=occupied.local_endpoint().port();
+    config.catalogs.pricing_url.clear();
+    config.catalogs.quota_url.clear();
     fs::create_directories(directory.path);
     try {
         serve(config);
@@ -444,6 +447,8 @@ TEST_CASE("SSE streams survive gaps longer than the socket write timeout without
     config.api_key = "slow-sse-" + random_hex(16);
     config.limits.generation_seconds = 60;
     config.limits.stream_idle_seconds = 60;
+    config.catalogs.pricing_url.clear();
+    config.catalogs.quota_url.clear();
     atomic_write(config.config_file, json::serialize(config.to_json()), true);
     {
         Store store(config.data_dir);
@@ -605,6 +610,8 @@ TEST_CASE("Gemini model routes extract names containing colons and streaming usa
     config.config_file = directory / "config.json";
     config.configured_models = {"gemini-2.5-flash", "a:b"};
     config.api_key = "audit-a1-" + random_hex(12);
+    config.catalogs.pricing_url.clear();
+    config.catalogs.quota_url.clear();
     atomic_write(config.config_file, json::serialize(config.to_json()), true);
     {
         Store store(config.data_dir);
@@ -729,6 +736,8 @@ TEST_CASE("Batch B: /ready cache invalidates immediately, prepare_media fast-pat
     config.admin_http_enabled = true;
     config.browser_executable = dummy_browser;
     config.configured_models = {"gemini-2.5-flash"};
+    config.catalogs.pricing_url.clear();
+    config.catalogs.quota_url.clear();
     atomic_write(config.config_file, json::serialize(config.to_json()), true);
 
     std::exception_ptr failure;

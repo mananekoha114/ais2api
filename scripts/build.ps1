@@ -41,6 +41,6 @@ $testing = if ($SkipTests) { 'OFF' } else { 'ON' }
 $webUiBuild = if ($WebUI) { 'ON' } else { 'OFF' }
 Invoke-Checked cmake.exe @('-S', $project, '-B', $BuildDirectory, '-G', 'Ninja', "-DCMAKE_BUILD_TYPE=$Configuration", "-DBUILD_TESTING=$testing", "-DCMAKE_TOOLCHAIN_FILE=$VcpkgRoot/scripts/buildsystems/vcpkg.cmake", "-DVCPKG_TARGET_TRIPLET=$Triplet", "-DCMAKE_INSTALL_PREFIX=$BuildDirectory/install", '-DAIS2API_DEV_BUNDLE=OFF', "-DAIS2API_BUILD_WEBUI=$webUiBuild")
 Invoke-Checked cmake.exe @('--build', $BuildDirectory, '--parallel', "$Jobs")
-if (-not $SkipTests) { Invoke-Checked ctest.exe @('--test-dir', $BuildDirectory, '--output-on-failure') }
+if (-not $SkipTests) { Invoke-Checked ctest.exe @('--test-dir', $BuildDirectory, '--parallel', "$Jobs", '--output-on-failure') }
 Invoke-Checked cmake.exe @('--install', $BuildDirectory)
 if ($Package) { Invoke-Checked cmake.exe @('--build', $BuildDirectory, '--target', 'package', '--parallel', "$Jobs") }

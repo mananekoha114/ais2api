@@ -185,6 +185,8 @@ struct FailoverServer {
         config.limits.stream_idle_seconds = 5;
         config.api_key = key;
         config.admin_key = key;
+        config.catalogs.pricing_url.clear();
+        config.catalogs.quota_url.clear();
         atomic_write(config.config_file, json::serialize(config.to_json()), true);
 
         router_store = std::make_unique<Store>(config.data_dir);

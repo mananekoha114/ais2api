@@ -39,6 +39,7 @@ struct AdminServer {
         config.api_key = api; config.admin_key = enabled ? admin : "";
         config.cookie_import_key = importer; config.configured_models = {"synthetic"};
         config.admin_origins = {"https://allowed.example"};
+        config.catalogs.pricing_url.clear(); config.catalogs.quota_url.clear();
         fs::create_directories(directory);
         atomic_write(config.config_file, json::serialize(config.to_json(true)), true);
         thread = std::jthread([this] {

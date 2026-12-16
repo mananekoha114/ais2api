@@ -85,6 +85,9 @@ class PortableSmoke:
         self.cwd.mkdir()
         self.environment = {key: value for key, value in os.environ.items()
                             if not key.upper().startswith("AIS2API_")}
+        # Keep offline portable smoke isolated from live GitHub pricing/quota refreshes.
+        self.environment["AIS2API_PRICING_URL"] = ""
+        self.environment["AIS2API_QUOTA_URL"] = ""
         self.user_roots = []
         for name in ("HOME", "LOCALAPPDATA", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
             root = self.directory / "fake user" / name.lower()

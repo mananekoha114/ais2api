@@ -97,6 +97,8 @@ struct ModelServer {
         config.admin_key = "synthetic-model-admin";
         config.api_key = "synthetic-model-api";
         config.configured_models = {"explicit-backup"};
+        config.catalogs.pricing_url.clear();
+        config.catalogs.quota_url.clear();
         fs::create_directories(directory.path);
         atomic_write(config.config_file, json::serialize(config.to_json(true)), true);
     }

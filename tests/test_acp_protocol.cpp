@@ -132,6 +132,8 @@ struct AcpTestServer {
         config.admin_http_enabled = admin_http_enabled;
         config.configured_models = {"gemini-2.5-flash"};
         config.limits.queue_size = 8;
+        config.catalogs.pricing_url.clear();
+        config.catalogs.quota_url.clear();
         fs::create_directories(directory);
         atomic_write(config.config_file, json::serialize(config.to_json(true)), true);
 
