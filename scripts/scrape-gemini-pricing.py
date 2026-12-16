@@ -15,6 +15,7 @@ prices are not token prices for text and are left out.
 """
 import argparse
 import datetime
+from html.parser import HTMLParser
 import json
 import re
 import sys
@@ -35,11 +36,16 @@ MODEL_ID = re.compile(r"`([a-z0-9][a-z0-9.\-]*)`")
 # The model ids: an emphasized run of code links, possibly over several
 # lines, between the heading and the first price table.
 ID_LINE = re.compile(r"^[ \t]*\*(\[`[^*]*)\*[ \t]*$", re.M)
-HEADER_END = re.compile(r"^[ \t]*(?:\{%\s*(?:tabs|table)\s*%\}|### |\|)", re.M)
-# Markdoc tags ({% id="..." %}, {% sup %}*{% /sup %}) carry no price.
+HEADER_END = re.compile(r"^[ \t]*(?:\{%\s*(?:tabs|table)\s*%\}|### |\||<table\b|Standard[ \t]*\r?\n\s*<table\b)", re.M | re.I)
+# Markdoc tags ({% id="..." %}, {% sup %}*{% /sup %}) and heading anchors ({#...}) carry no price.
 MARKDOC_TAG = re.compile(r"\{%.*?%\}", re.S)
+HEADING_ATTR = re.compile(r"\s*\{#[^}]*\}\s*$")
 MARKDOC_TABLE = re.compile(r"\{%\s*table\s*%\}(.*?)\{%\s*/table\s*%\}", re.S)
 MARKDOC_STANDARD = re.compile(r"\{%\s*tab\s+title=\"Standard\"\s*%\}(.*?)\{%\s*/tab\s*%\}", re.S)
+HTML_TABLE = re.compile(r"<table\b[^>]*>(.*?)</table>", re.S | re.I)
+HTML_STANDARD_BLOCK = re.compile(
+    r"^[ \t]*Standard[ \t]*\r?\n(.*?)(?=^[ \t]*(?:Batch|Flex|Priority)[ \t]*\r?\n|\Z)", re.M | re.S)
+HTML_OTHER_TIER = re.compile(r"^[ \t]*(?:Batch|Flex|Priority)[ \t]*\r?\n\s*<table\b", re.M | re.I)
 PRICE = re.compile(r"\$\s*([0-9]+(?:\.[0-9]+)?)")
 # "$3.00 or $0.005/min (audio)": the per-minute alternative is not a token price.
 PER_MINUTE = re.compile(r"\s+or\s+\$[0-9.]+\s*/\s*min\S*")
@@ -130,26 +136,80 @@ def markdoc_rows(table):
         yield cells
 
 
+class HtmlTableParser(HTMLParser):
+    """Extract cell text from each <tr> of an HTML pricing table."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self._row = None
+        self._cell = None
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+        elif tag in ("br", "p", "div", "li") and self._cell is not None:
+            self._cell.append(" ")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in ("td", "th") and self._cell is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def html_rows(table):
+    """The cells of each row of an HTML table (December 2026 layout)."""
+    parser = HtmlTableParser()
+    parser.feed(table)
+    parser.close()
+    return parser.rows
+
+
 def standard_table(section):
-    """The Standard paid tier's rows: its Markdoc tab's table, the one table of
-    a section without tabs (Live models have no other tier), or the pipe table
-    under "### Standard" of the earlier layout."""
-    tab = MARKDOC_STANDARD.search(section)
-    if tab:
-        tables = MARKDOC_TABLE.findall(tab.group(1))
-    elif re.search(r"\{%\s*tabs\s*%\}", section):
-        tables = []  # Other tiers only.
-    else:
-        tables = MARKDOC_TABLE.findall(section)
-    if len(tables) > 1:
-        raise PricingError("more than one Standard price table")
-    if tables:
-        lines = markdoc_rows(tables[0])
-    else:
-        match = re.search(r"^### Standard\s*\n(.*?)(?=^#{2,3} |\Z)", section, re.M | re.S)
-        if not match:
+    """The Standard paid tier's rows: its HTML table under a "Standard" label
+    (or sole HTML table without tier tabs), its Markdoc tab's table, the one
+    Markdoc table of a section without tabs (Live models have no other tier),
+    or the pipe table under "### Standard" of the earlier layout."""
+    html_block = HTML_STANDARD_BLOCK.search(section)
+    html_tables = None
+    if html_block:
+        html_tables = HTML_TABLE.findall(html_block.group(1))
+    elif HTML_TABLE.search(section):
+        html_tables = [] if HTML_OTHER_TIER.search(section) else HTML_TABLE.findall(section)
+    if html_tables is not None:
+        if len(html_tables) > 1:
+            raise PricingError("more than one Standard price table")
+        if not html_tables:
             return None
-        lines = pipe_rows(match.group(1))
+        lines = html_rows(html_tables[0])
+    else:
+        tab = MARKDOC_STANDARD.search(section)
+        if tab:
+            tables = MARKDOC_TABLE.findall(tab.group(1))
+        elif re.search(r"\{%\s*tabs\s*%\}", section):
+            tables = []  # Other tiers only.
+        else:
+            tables = MARKDOC_TABLE.findall(section)
+        if len(tables) > 1:
+            raise PricingError("more than one Standard price table")
+        if tables:
+            lines = markdoc_rows(tables[0])
+        else:
+            match = re.search(r"^### Standard\s*\n(.*?)(?=^#{2,3} |\Z)", section, re.M | re.S)
+            if not match:
+                return None
+            lines = pipe_rows(match.group(1))
     rows = {}
     for cells in lines:
         cells = [" ".join(MARKDOC_TAG.sub("", cell).split()) for cell in cells]
@@ -217,7 +277,7 @@ def parse(markdown):
                if value.startswith(("gemini-", "gemma-"))]
         if not ids:
             continue
-        heading = MARKDOC_TAG.sub("", heading)
+        heading = HEADING_ATTR.sub("", MARKDOC_TAG.sub("", heading))
         name = re.sub(r"[^\x20-\x7e]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading)).strip()
         try:
             rows = standard_table(body)

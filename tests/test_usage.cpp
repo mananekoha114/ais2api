@@ -575,12 +575,12 @@ TEST_CASE("Background price refresh keeps the newest catalog usable", "[pricing]
     auto status = service.status().at("sources").at(0).as_object();
     CHECK(bool_or(status, "embedded"));
     CHECK(status.at("models").to_number<std::int64_t>() > 0);
-    CHECK_FALSE(store.price_quote("gemini-2.5-pro").empty());
+    CHECK_FALSE(store.price_quote("gemini-3.1-pro-preview").empty());
     refresh();
     REQUIRE(calls == 1);
     CHECK(requested == price_catalog_url);
     CHECK_FALSE(store.price_quote("example").empty());
-    CHECK(store.price_quote("gemini-2.5-pro").empty());
+    CHECK(store.price_quote("gemini-3.1-pro-preview").empty());
     status = service.status().at("sources").at(0).as_object();
     CHECK_FALSE(bool_or(status, "embedded"));
     CHECK(string_or(status, "published_at") == "2099-01-01T00:00:00Z");
@@ -905,8 +905,8 @@ TEST_CASE("Usage data stays out of the state database and backups include both",
 }
 TEST_CASE("The embedded official price snapshot matches the supported schema", "[pricing]") {
     auto catalog = parse_price_catalog(json::parse(embedded_price_catalog()), 0);
-    REQUIRE(catalog.contains("gemini-2.5-pro"));
-    auto quote = effective_quote(catalog.at("gemini-2.5-pro").as_object(), utc_date());
+    REQUIRE(catalog.contains("gemini-3.1-pro-preview"));
+    auto quote = effective_quote(catalog.at("gemini-3.1-pro-preview").as_object(), utc_date());
     REQUIRE(quote.at("tiers").as_array().size() >= 2);
     REQUIRE_FALSE(price_catalog_published(catalog).empty());
 }
