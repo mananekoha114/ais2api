@@ -32,9 +32,12 @@ inline SelfSigned self_signed_localhost() {
     X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60);
     X509_gmtime_adj(X509_getm_notAfter(cert.get()), 3600);
     X509_set_pubkey(cert.get(), key.get());
-    auto *name = X509_get_subject_name(cert.get());
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("localhost"), -1, -1, 0);
-    X509_set_issuer_name(cert.get(), name);
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
+    if (!name ||
+        !X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
+                                    reinterpret_cast<const unsigned char *>("localhost"), -1, -1, 0) ||
+        !X509_set_subject_name(cert.get(), name.get()) || !X509_set_issuer_name(cert.get(), name.get()))
+        throw std::runtime_error("fixture subject failed");
     const auto extension = [&](int nid, const char *value) {
         auto *ext = X509V3_EXT_conf_nid(nullptr, nullptr, nid, const_cast<char *>(value));
         if (!ext) throw std::runtime_error("fixture extension failed");
