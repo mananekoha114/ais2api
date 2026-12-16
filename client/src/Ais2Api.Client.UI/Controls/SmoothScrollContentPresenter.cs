@@ -48,13 +48,60 @@ public class SmoothScrollContentPresenter : ScrollContentPresenter
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
-        if (!CanGlide(e.Delta))
+        double speed = MotionPreferences.SmoothScrollSpeed;
+        bool canGlide = CanGlide(e.Delta);
+        if (!canGlide)
         {
             _animator.Stop();
             base.OnPointerWheelChanged(e);
             return;
         }
 
+        if (!MotionPreferences.EffectiveSmoothScrollEnabled)
+        {
+            _animator.Stop();
+            if (Math.Abs(speed - 1.0) < 1e-6)
+            {
+                base.OnPointerWheelChanged(e);
+                return;
+            }
+
+            Vector instantDelta = NormalizeWheelDelta(e);
+            Vector max = Maximum();
+            Size instantExtent = Extent;
+            Size instantViewport = Viewport;
+            double instantStep = WheelStep * speed;
+            var target = new Vector(
+                Math.Clamp(Offset.X + (instantExtent.Width > instantViewport.Width ? -instantDelta.X * instantStep : 0), 0, Math.Max(0, max.X)),
+                Math.Clamp(Offset.Y + (instantExtent.Height > instantViewport.Height ? -instantDelta.Y * instantStep : 0), 0, Math.Max(0, max.Y)));
+            bool moved = target != Offset;
+            if (moved)
+            {
+                WriteOffset(target);
+            }
+
+            e.Handled = !IsScrollChainingEnabled || moved;
+            return;
+        }
+
+        Vector delta = NormalizeWheelDelta(e);
+        Size extent = Extent;
+        Size viewport = Viewport;
+        double wheelStep = WheelStep * speed;
+        var step = new Vector(
+            extent.Width > viewport.Width ? -delta.X * wheelStep : 0,
+            extent.Height > viewport.Height ? -delta.Y * wheelStep : 0);
+        bool changed = _animator.AddStep(Offset, step, Maximum());
+        if (_animator.IsActive)
+        {
+            RequestFrame();
+        }
+
+        e.Handled = !IsScrollChainingEnabled || changed || _animator.IsActive;
+    }
+
+    private Vector NormalizeWheelDelta(PointerWheelEventArgs e)
+    {
         // As in ScrollContentPresenter: Shift turns a vertical wheel horizontal; right to left flips X.
         Vector delta = e.Delta;
         if (e.KeyModifiers == KeyModifiers.Shift && Math.Abs(delta.X) < 10 * double.Epsilon)
@@ -66,18 +113,7 @@ public class SmoothScrollContentPresenter : ScrollContentPresenter
             delta = delta.WithX(-delta.X);
         }
 
-        Size extent = Extent;
-        Size viewport = Viewport;
-        var step = new Vector(
-            extent.Width > viewport.Width ? -delta.X * WheelStep : 0,
-            extent.Height > viewport.Height ? -delta.Y * WheelStep : 0);
-        bool changed = _animator.AddStep(Offset, step, Maximum());
-        if (_animator.IsActive)
-        {
-            RequestFrame();
-        }
-
-        e.Handled = !IsScrollChainingEnabled || changed || _animator.IsActive;
+        return delta;
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

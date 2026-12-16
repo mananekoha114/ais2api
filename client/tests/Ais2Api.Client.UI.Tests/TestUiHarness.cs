@@ -137,6 +137,7 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
     public bool IsIgnoringBatteryOptimizations { get; set; } = true;
     public bool ThrowPlatformNotSupportedOnOpenDirectory { get; set; }
     public bool AutoStartValue { get; set; }
+    public bool LastAutoStartMinimized { get; private set; }
 
     /// <summary>When set, changing auto-start fails the way a refusing platform does.</summary>
     public bool FailAutoStartChanges { get; set; }
@@ -149,7 +150,10 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
     public ValueTask<bool> GetAutoStartEnabledAsync(CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(AutoStartValue);
 
-    public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    public ValueTask SetAutoStartEnabledAsync(bool enabled, CancellationToken cancellationToken = default) =>
+        SetAutoStartEnabledAsync(enabled, startMinimized: false, cancellationToken);
+
+    public ValueTask SetAutoStartEnabledAsync(bool enabled, bool startMinimized, CancellationToken cancellationToken = default)
     {
         AutoStartChangeCount++;
         if (FailAutoStartChanges)
@@ -158,6 +162,7 @@ internal sealed class FakeSystemIntegration : ISystemIntegration
         }
 
         AutoStartValue = enabled;
+        LastAutoStartMinimized = startMinimized;
         return ValueTask.CompletedTask;
     }
 
@@ -223,6 +228,8 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
     public GatewayHostState CurrentState { get; private set; } = new() { Running = false };
     public int RestartCount { get; private set; }
     public int StartOrAttachCount { get; private set; }
+    public int TryAttachCount { get; private set; }
+    public bool TryAttachSucceeds { get; set; }
     public Exception? StartOrAttachError { get; set; }
     public Exception? RestartError { get; set; }
     public string? LastSetupBackend { get; private set; } = "unset";
@@ -280,6 +287,24 @@ internal sealed class FakeGatewayProcessHost : IGatewayProcessHost
         {
             LocalBaseUrl = "http://127.0.0.1:18451",
             DataDir = Paths.DataDir,
+        });
+    }
+
+    public Task<GatewayBootstrapResult?> TryAttachAsync(CancellationToken cancellationToken = default)
+    {
+        TryAttachCount++;
+        if (!TryAttachSucceeds)
+        {
+            return Task.FromResult<GatewayBootstrapResult?>(null);
+        }
+
+        CurrentState = new GatewayHostState { Running = true, AttachedExternal = true };
+        StateChanged?.Invoke(CurrentState);
+        return Task.FromResult<GatewayBootstrapResult?>(new GatewayBootstrapResult
+        {
+            LocalBaseUrl = "http://127.0.0.1:18451",
+            DataDir = Paths.DataDir,
+            AttachedExternal = true,
         });
     }
 

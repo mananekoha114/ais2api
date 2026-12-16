@@ -342,4 +342,154 @@ public sealed class AndroidPlatformAndMobileUiTests
             return ValueTask.CompletedTask;
         }
     }
+
+    [Fact]
+    public void WakeLockLeaseController_AutoRenews_SwitchesModesLive_AndReleasesOnStop()
+    {
+        var clock = new TestManualTimeProvider();
+        var acquisitions = new List<TimeSpan>();
+        int releases = 0;
+
+        using var controller = new Ais2Api.Client.Core.Settings.WakeLockLeaseController(
+            duration => acquisitions.Add(duration),
+            () => releases++,
+            clock);
+
+        // Default auto_renew: acquires 60m lease immediately and renews every 45m (past 6h without dropping).
+        controller.Start(Ais2Api.Client.Core.Settings.ClientSettingValues.WakeLockAutoRenew);
+        Assert.Single(acquisitions);
+        Assert.Equal(TimeSpan.FromMinutes(60), acquisitions[0]);
+        Assert.Equal(0, releases);
+
+        clock.Advance(TimeSpan.FromMinutes(44));
+        Assert.Single(acquisitions);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(2, acquisitions.Count);
+        Assert.Equal(TimeSpan.FromMinutes(60), acquisitions[1]);
+
+        // Advance across 7 hours (10 renewals total) to prove no 6h truncation occurs.
+        for (int i = 0; i < 8; i++)
+        {
+            clock.Advance(TimeSpan.FromMinutes(45));
+        }
+
+        Assert.Equal(10, acquisitions.Count);
+
+        // Live switch to timed_6h: single 6h lease, no further periodic renewals.
+        controller.SetMode(Ais2Api.Client.Core.Settings.ClientSettingValues.WakeLockTimed6h);
+        Assert.Equal(11, acquisitions.Count);
+        Assert.Equal(TimeSpan.FromHours(6), acquisitions[10]);
+
+        clock.Advance(TimeSpan.FromHours(2));
+        Assert.Equal(11, acquisitions.Count);
+
+        // Live switch to off: immediately releases WakeLock and stays idle.
+        controller.SetMode(Ais2Api.Client.Core.Settings.ClientSettingValues.WakeLockOff);
+        Assert.Equal(1, releases);
+        clock.Advance(TimeSpan.FromHours(2));
+        Assert.Equal(11, acquisitions.Count);
+
+        // Live switch back to auto_renew: re-acquires and resumes 45m renewals.
+        controller.SetMode(Ais2Api.Client.Core.Settings.ClientSettingValues.WakeLockAutoRenew);
+        Assert.Equal(12, acquisitions.Count);
+        Assert.Equal(TimeSpan.FromMinutes(60), acquisitions[11]);
+
+        clock.Advance(TimeSpan.FromMinutes(45));
+        Assert.Equal(13, acquisitions.Count);
+
+        // Stop releases and halts all future renewals.
+        controller.Stop();
+        Assert.Equal(2, releases);
+        clock.Advance(TimeSpan.FromHours(3));
+        Assert.Equal(13, acquisitions.Count);
+    }
+
+    private sealed class TestManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _utcNow = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
+        private readonly List<ManualTimer> _timers = [];
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(this, callback, state, dueTime, period);
+            _timers.Add(timer);
+            return timer;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            DateTimeOffset target = _utcNow + delta;
+            while (true)
+            {
+                ManualTimer? next = null;
+                foreach (ManualTimer timer in _timers)
+                {
+                    if (!timer.Disposed && timer.NextFireAt <= target && (next is null || timer.NextFireAt < next.NextFireAt))
+                    {
+                        next = timer;
+                    }
+                }
+
+                if (next is null)
+                {
+                    break;
+                }
+
+                _utcNow = next.NextFireAt;
+                next.Fire();
+            }
+
+            _utcNow = target;
+        }
+
+        private sealed class ManualTimer : ITimer
+        {
+            private readonly TestManualTimeProvider _owner;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+            private TimeSpan _period;
+
+            public ManualTimer(TestManualTimeProvider owner, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                _owner = owner;
+                _callback = callback;
+                _state = state;
+                _period = period;
+                NextFireAt = dueTime == Timeout.InfiniteTimeSpan ? DateTimeOffset.MaxValue : owner._utcNow + dueTime;
+            }
+
+            public DateTimeOffset NextFireAt { get; private set; }
+            public bool Disposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (Disposed)
+                {
+                    return false;
+                }
+
+                _period = period;
+                NextFireAt = dueTime == Timeout.InfiniteTimeSpan ? DateTimeOffset.MaxValue : _owner._utcNow + dueTime;
+                return true;
+            }
+
+            public void Fire()
+            {
+                NextFireAt = _period == Timeout.InfiniteTimeSpan || _period <= TimeSpan.Zero
+                    ? DateTimeOffset.MaxValue
+                    : NextFireAt + _period;
+                _callback(_state);
+            }
+
+            public void Dispose() => Disposed = true;
+            public ValueTask DisposeAsync()
+            {
+                Disposed = true;
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
 }

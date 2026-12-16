@@ -54,6 +54,19 @@ public sealed class ConfigTests
         Assert.True(config.CooldownRespectRetryAfter);
         Assert.Equal(20, config.CooldownProbeIntervalSeconds);
         Assert.Equal(30, config.CooldownCongestionWindowSeconds);
+        Assert.Equal(3600, config.CooldownTermsSeconds);
+        Assert.Equal("auto", config.DefaultAccountBackend);
+        Assert.Equal(21600, config.BackendFailoverSeconds);
+        Assert.True(config.ExposeSearchVariants);
+        Assert.Equal("OFF", config.DefaultSafetyThreshold);
+        Assert.Equal(32, config.MaxConnections);
+        Assert.Equal(30, config.HttpReadSeconds);
+        Assert.Equal(256UL * 1024 * 1024, config.AdmissionMemoryBytes);
+        Assert.Equal(4096, config.ToolRegistrySize);
+        Assert.Equal(string.Empty, config.GithubMirror);
+        Assert.Equal(GatewayConfigDefaults.PricingUrl, config.PricingUrl);
+        Assert.Equal(GatewayConfigDefaults.QuotaUrl, config.QuotaUrl);
+        Assert.Equal("= 256.0 MiB", config.AdmissionMemoryBytesText);
 
         // A gateway leaving the fields out falls back to the same values.
         config.ApplyConfigView(new ConfigViewDto { Config = new GatewayConfigDto { DataDir = "/srv/demo" } });
@@ -117,11 +130,11 @@ public sealed class ConfigTests
         Assert.Equal(Tr.ConfigIssueCount(1), config.ValidationSummary);
 
         config.Port = 0;
-        config.ModelAliasesJson = "{";
-        Assert.StartsWith("JSON", config.FieldErrors["model_aliases"]);
+        config.ModelDefaultsJson = "{";
+        Assert.StartsWith("JSON", config.FieldErrors["model_defaults"]);
         Assert.Null(config.FieldErrors["port"]); // The rest waits until every JSON setting parses.
 
-        config.ModelAliasesJson = "{}";
+        config.ModelDefaultsJson = "{}";
         Assert.Equal("必须在 1–65535 之间。", config.FieldErrors["port"]);
         Assert.NotNull(config.FieldErrors["limits_relay_bytes"]);
 
@@ -357,6 +370,110 @@ public sealed class ConfigTests
         Assert.False(config.ClearCookieImportKey);
         Assert.False(config.HasConfiguredApiKey);
         Assert.False(config.HasConfiguredCookieImportKey);
+    }
+
+    [Fact]
+    public async Task BatchD4_NewFields_StructuredAliases_DirtyTracking_AndRevert_WorkEndToEnd()
+    {
+        await using Harness h = await Harness.StartAsync();
+        ConfigViewModel config = h.Shell.Config;
+        config.ApplyConfigView(new ConfigViewDto
+        {
+            Config = new GatewayConfigDto
+            {
+                DataDir = "/srv/demo",
+                DefaultAccountBackend = "auto",
+                BackendFailoverSeconds = 21600,
+                ExposeSearchVariants = true,
+                DefaultSafetyThreshold = "OFF",
+                ModelAliases = new Dictionary<string, string> { ["fast"] = "gemini-2.5-flash" },
+                Downloads = new DownloadsConfigDto { GithubMirror = string.Empty },
+                Catalogs = new CatalogsConfigDto
+                {
+                    PricingUrl = GatewayConfigDefaults.PricingUrl,
+                    QuotaUrl = GatewayConfigDefaults.QuotaUrl,
+                },
+            },
+            ConfigFile = "/srv/demo/config.json",
+        });
+
+        Assert.False(config.HasUnsavedChanges);
+        Assert.Equal(0, config.UnsavedChangeCount);
+        Assert.False(config.DraftRequiresRestart);
+        Assert.Single(config.ModelAliasRows);
+        Assert.Equal("fast", config.ModelAliasRows[0].Alias);
+
+        // Structured alias row validation (empty & duplicate).
+        config.AddModelAliasCommand.Execute(null);
+        Assert.True(config.HasUnsavedChanges);
+        Assert.True(config.HasValidationIssues);
+        Assert.NotNull(config.FieldErrors["model_aliases"]);
+        Assert.True(config.ModelAliasRows[1].HasError);
+
+        config.ModelAliasRows[1].Alias = "fast";
+        config.ModelAliasRows[1].Target = "gemini-2.5-pro";
+        Assert.True(config.HasValidationIssues);
+        Assert.True(config.ModelAliasRows[1].HasError);
+
+        config.ModelAliasRows[1].Alias = "pro";
+        Assert.False(config.ModelAliasRows[1].HasError);
+        Assert.False(config.HasValidationIssues);
+
+        // Edit new D1/D2 fields (hot-reloadable only => DraftRequiresRestart stays false).
+        config.DefaultAccountBackendIndex = 1; // spidermonkey
+        config.BackendFailoverSeconds = 0;
+        config.ApiOriginsText = "https://chat.example.com";
+        config.ExposeSearchVariants = false;
+        config.DefaultSafetyThresholdIndex = 5; // UNSET
+        config.MaxContinuationRetries = 0;
+        config.MaxConnections = 64;
+        config.HttpReadSeconds = 45;
+        config.AdmissionMemoryBytes = 128UL * 1024 * 1024;
+        config.ToolRegistrySize = 2048;
+        config.CooldownTermsSeconds = 1800;
+        config.GithubMirror = "https://mirror.example.com/";
+        config.PricingUrl = string.Empty; // offline mode
+        config.QuotaUrl = string.Empty;
+        config.ModelDefaultsJson = """{"*":{"generationConfig":{"temperature":0.4}}}""";
+
+        Assert.True(config.HasUnsavedChanges);
+        Assert.False(config.DraftRequiresRestart);
+        Assert.False(config.HasValidationIssues);
+        Assert.True(config.UnsavedChangeCount >= 15);
+
+        // Editing a restart-sensitive field lights DraftRequiresRestart; reverting clears everything.
+        config.Port = 19451;
+        Assert.True(config.DraftRequiresRestart);
+        config.RevertChangesCommand.Execute(null);
+        Assert.False(config.HasUnsavedChanges);
+        Assert.Equal(0, config.UnsavedChangeCount);
+        Assert.False(config.DraftRequiresRestart);
+        Assert.Equal(GatewayConfigDefaults.Port, config.Port);
+        Assert.Single(config.ModelAliasRows);
+
+        // Apply a subset of new settings and save sparse diff.
+        config.DefaultAccountBackend = "spidermonkey";
+        config.ApiOriginsText = "*";
+        config.PricingUrl = string.Empty;
+        config.MaxContinuationRetries = 0;
+        config.ModelDefaultsJson = """{"*":{"generationConfig":{"temperature":0.5}}}""";
+        config.AddModelAliasCommand.Execute(null);
+        config.ModelAliasRows[1].Alias = "smart";
+        config.ModelAliasRows[1].Target = "gemini-2.5-pro(high)";
+
+        await config.SaveAsync();
+        Assert.False(config.HasError, config.ErrorMessage);
+        Assert.False(config.HasUnsavedChanges);
+        Assert.Equal(0, config.UnsavedChangeCount);
+
+        GatewayConfigDto patch = Assert.Single(h.Patches);
+        Assert.Equal("spidermonkey", patch.DefaultAccountBackend);
+        Assert.Equal(["*"], patch.ApiOrigins);
+        Assert.Equal(string.Empty, patch.Catalogs!.PricingUrl);
+        Assert.Null(patch.Catalogs.QuotaUrl);
+        Assert.Equal(0, patch.Limits!.MaxContinuationRetries);
+        Assert.Equal("gemini-2.5-pro(high)", patch.ModelAliases!["smart"]);
+        Assert.True(patch.ModelDefaults!.ContainsKey("*"));
     }
 
     private static async Task WaitForAsync(Func<bool> condition)

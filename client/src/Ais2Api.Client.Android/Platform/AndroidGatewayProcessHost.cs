@@ -130,6 +130,34 @@ public sealed class AndroidGatewayProcessHost : IGatewayProcessHost
         }
     }
 
+    public async Task<GatewayBootstrapResult?> TryAttachAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            string effectiveDataDir = EffectiveDataDir();
+            StatusDto? status = await GatewayForegroundService
+                .TryProbeLocalIpcStatusAsync(effectiveDataDir, cancellationToken)
+                .ConfigureAwait(false);
+            if (status is not { Running: true })
+            {
+                return null;
+            }
+
+            return new GatewayBootstrapResult
+            {
+                LocalBaseUrl = GatewayForegroundService.ReadLocalBaseUrl(Paths.ConfigFile),
+                DataDir = effectiveDataDir,
+                InitializedNow = false,
+                AttachedExternal = CurrentState.AttachedExternal,
+            };
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private async Task<GatewayBootstrapResult> StartOrAttachLockedAsync(CancellationToken cancellationToken)
     {
         bool existedBefore = File.Exists(Paths.ConfigFile);

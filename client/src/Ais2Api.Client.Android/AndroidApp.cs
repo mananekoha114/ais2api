@@ -109,6 +109,7 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<Ais2ApiApp>
             WorkspaceState = workspaceState,
             Visibility = AndroidVisibilityTracker.Shared,
             Diagnostics = events,
+            NotifyAndroidWakeLockModeChanged = mode => GatewayForegroundService.NotifyWakeLockModeChanged(this, mode),
         };
 
         // The saved language and theme apply before the shell builds its texts and views.

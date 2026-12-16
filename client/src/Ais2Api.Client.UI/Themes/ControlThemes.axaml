@@ -554,11 +554,20 @@
                         Grid.Column="1"
                         VerticalAlignment="Center"
                         IsVisible="{TemplateBinding HeaderContent, Converter={x:Static ObjectConverters.IsNull}}">
-              <TextBlock Name="PART_Header"
-                         Text="{TemplateBinding Header}"
-                         LineHeight="20"
-                         TextWrapping="Wrap"
-                         IsVisible="{TemplateBinding Header, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <c:ShrinkFirstPanel Spacing="8"
+                                  IsVisible="{TemplateBinding Header, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                <TextBlock Name="PART_Header"
+                           Text="{TemplateBinding Header}"
+                           LineHeight="20"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+                <c:StatusBadge Name="PART_Badge"
+                               Appearance="Subtle"
+                               Tone="{TemplateBinding BadgeTone}"
+                               Text="{TemplateBinding BadgeText}"
+                               VerticalAlignment="Center"
+                               IsVisible="{TemplateBinding BadgeText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </c:ShrinkFirstPanel>
               <TextBlock Name="PART_Description"
                          Text="{TemplateBinding Description}"
                          Foreground="{DynamicResource Ais.TextSecondaryBrush}"

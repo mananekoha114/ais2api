@@ -38,13 +38,18 @@ public partial class MainWindow : Window
     /// <summary>Set to <c>1</c> to draw Avalonia's frame rate and layout/render time overlays.</summary>
     public const string RenderOverlayVariable = "AIS2API_CLIENT_RENDER_OVERLAY";
 
+    public const double DefaultWindowWidth = 1180;
+    public const double DefaultWindowHeight = 760;
+
     private readonly IThemeService? _theme;
     private readonly IClientSettingsService? _settings;
+    private readonly UiAppContext? _context;
     private readonly KeyModifiers _commandModifiers;
     private IDisposable? _solidBackground;
     private IDisposable? _solidShellBackground;
     private WindowPlacement? _normalBounds;
     private bool _trackingPlacement;
+    private bool _suppressPlacementPersist;
 
     public MainWindow()
     {
@@ -98,7 +103,9 @@ public partial class MainWindow : Window
         shell.SetCommandModifiers(_commandModifiers);
         _theme = shell.Context.Theme;
         _settings = shell.Context.Settings;
+        _context = shell.Context;
         _theme.Changed += OnThemeChanged;
+        _context.WindowPlacementResetRequested += OnWindowPlacementResetRequested;
         ApplyBackdrop();
 
         ApplySavedPlacement(screenWorkAreas ?? ReadScreenWorkAreas());
@@ -145,7 +152,7 @@ public partial class MainWindow : Window
         }
         else if (change.Property == ClientSizeProperty || change.Property == BoundsProperty)
         {
-            if (_trackingPlacement && IsVisible && WindowState == WindowState.Normal)
+            if (_trackingPlacement && !_suppressPlacementPersist && IsVisible && WindowState == WindowState.Normal)
             {
                 UpdateNormalBoundsAndPersist();
             }
@@ -153,6 +160,7 @@ public partial class MainWindow : Window
         else if (change.Property == WindowStateProperty)
         {
             if (_trackingPlacement &&
+                !_suppressPlacementPersist &&
                 change.NewValue is WindowState nextState &&
                 nextState is WindowState.Normal or WindowState.Maximized)
             {
@@ -190,14 +198,58 @@ public partial class MainWindow : Window
             _theme.Changed -= OnThemeChanged;
         }
 
+        if (_context is not null)
+        {
+            _context.WindowPlacementResetRequested -= OnWindowPlacementResetRequested;
+        }
+
         base.OnClosed(e);
     }
 
     private void OnThemeChanged() => ApplyBackdrop();
 
+    private void OnWindowPlacementResetRequested()
+    {
+        if (_context is null)
+        {
+            return;
+        }
+
+        _context.Dispatcher.Post(ResetPlacementToDefault);
+    }
+
+    /// <summary>Resets window bounds to default size, centers on screen if available, and clears persisted placement.</summary>
+    public void ResetPlacementToDefault()
+    {
+        _suppressPlacementPersist = true;
+        try
+        {
+            _normalBounds = null;
+            WindowState = WindowState.Normal;
+            Width = DefaultWindowWidth;
+            Height = DefaultWindowHeight;
+
+            IReadOnlyList<ScreenWorkArea> areas = ReadScreenWorkAreas();
+            if (areas.Count > 0)
+            {
+                ScreenWorkArea work = areas[0];
+                double scale = work.Scaling > 0 && double.IsFinite(work.Scaling) ? work.Scaling : 1.0;
+                int pixelW = (int)Math.Round(DefaultWindowWidth * scale);
+                int pixelH = (int)Math.Round(DefaultWindowHeight * scale);
+                int x = work.X + Math.Max(0, (work.Width - pixelW) / 2);
+                int y = work.Y + Math.Max(0, (work.Height - pixelH) / 2);
+                Position = new PixelPoint(x, y);
+            }
+        }
+        finally
+        {
+            _suppressPlacementPersist = false;
+        }
+    }
+
     private void OnPositionChanged(object? sender, PixelPointEventArgs e)
     {
-        if (_trackingPlacement && IsVisible && WindowState == WindowState.Normal)
+        if (_trackingPlacement && !_suppressPlacementPersist && IsVisible && WindowState == WindowState.Normal)
         {
             UpdateNormalBoundsAndPersist();
         }

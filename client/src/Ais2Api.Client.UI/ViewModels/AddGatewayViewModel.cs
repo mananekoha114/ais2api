@@ -13,8 +13,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 namespace Ais2Api.Client.UI.ViewModels;
 
 /// <summary>
-/// The "add gateway" dialog: a local gateway reached over IPC (not on macOS) or a remote one over WSS.
-/// Its primary button adds the profile and connects; on an error the dialog stays open and shows it.
+/// The "add gateway" / "edit remote gateway" dialog: adds a local gateway over IPC (not on macOS) or
+/// a remote one over WSS, or edits and re-authenticates an existing remote profile without losing it
+/// when verification fails.
 /// </summary>
 public sealed partial class AddGatewayViewModel : ObservableObject, IDialogContent
 {
@@ -32,9 +33,28 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
     /// <summary>Whether local gateways are offered; macOS only connects to remote ones.</summary>
     public bool SupportsLocal => _owner.SupportsLocalGateways;
 
+    /// <summary>Whether the kind selector is shown (hidden when editing an existing profile or on macOS).</summary>
+    public bool CanChooseKind => SupportsLocal && !IsEditMode;
+
     /// <summary>The two kinds, labeled in the current language.</summary>
     public IReadOnlyList<SegmentOption> Kinds =>
         [new SegmentOption(Tr.GatewayKindLocal, "server"), new SegmentOption(Tr.GatewayKindRemote, "cloud")];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(IsEditMode),
+        nameof(CanChooseKind),
+        nameof(Description),
+        nameof(SubmitText),
+        nameof(AdminKeyPlaceholder),
+        nameof(CanSubmit))]
+    private string? _editingProfileId;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AdminKeyPlaceholder), nameof(CanSubmit))]
+    private bool _hasSavedCredential;
+
+    public bool IsEditMode => !string.IsNullOrEmpty(EditingProfileId);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(KindIndex), nameof(IsLocal), nameof(Description), nameof(IsInsecureCleartextEndpoint), nameof(CanSubmit))]
@@ -45,10 +65,25 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
     public int KindIndex
     {
         get => IsRemote ? 1 : 0;
-        set => IsRemote = value == 1 || !SupportsLocal;
+        set
+        {
+            if (IsEditMode)
+            {
+                IsRemote = true;
+                return;
+            }
+
+            IsRemote = value == 1 || !SupportsLocal;
+        }
     }
 
-    public string Description => IsRemote ? Tr.RemoteGatewayHint : Tr.LocalGatewayHint;
+    public string Description => IsEditMode
+        ? Tr.EditRemoteGatewayHint
+        : (IsRemote ? Tr.RemoteGatewayHint : Tr.LocalGatewayHint);
+
+    public string AdminKeyPlaceholder => IsEditMode && HasSavedCredential
+        ? Tr.KeepRemoteAdminKeyPlaceholder
+        : string.Empty;
 
     [ObservableProperty]
     private string _localName = string.Empty;
@@ -99,14 +134,18 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
     public bool CanClose => !IsConnecting;
 
     public bool CanSubmit => !IsConnecting && (IsRemote
-        ? RemoteEndpoint.Trim().Length > 0 && RemoteAdminKey.Length > 0 && (!IsInsecureCleartextEndpoint || AllowInsecureCleartext)
+        ? RemoteEndpoint.Trim().Length > 0
+          && (RemoteAdminKey.Length > 0 || (IsEditMode && HasSavedCredential))
+          && (!IsInsecureCleartextEndpoint || AllowInsecureCleartext)
         : LocalDataDir.Trim().Length > 0);
 
-    public string? SubmitText => Tr.AddAndConnect;
+    public string? SubmitText => IsEditMode ? Tr.SaveAndReconnect : Tr.AddAndConnect;
 
-    /// <summary>Clears the form back to the suggested names and addresses.</summary>
+    /// <summary>Clears the form back to add mode with suggested names and addresses.</summary>
     public void Reset()
     {
+        EditingProfileId = null;
+        HasSavedCredential = false;
         IsRemote = !SupportsLocal;
         LocalName = Tr.DefaultLocalProfileName;
         LocalDataDir = _owner.DefaultLocalDataDir;
@@ -118,22 +157,47 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
         Error = string.Empty;
     }
 
+    /// <summary>Opens the form in edit mode for an existing remote gateway profile.</summary>
+    public void Edit(GatewayProfile profile, bool hasSavedCredential)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        if (profile.Kind != GatewayProfileKind.RemoteWss)
+        {
+            throw new InvalidOperationException("Only remote WSS profiles can be edited.");
+        }
+
+        EditingProfileId = profile.Id;
+        HasSavedCredential = hasSavedCredential;
+        IsRemote = true;
+        RemoteName = profile.Name;
+        RemoteEndpoint = profile.RemoteEndpoint ?? DefaultRemoteEndpoint;
+        RemoteAdminKey = string.Empty;
+        RememberCredential = true;
+        AllowInsecureCleartext = profile.AllowInsecureCleartext == true ||
+            (profile.AllowInsecureCleartext is null && GatewayEndpointPolicy.IsInsecureCleartextRemoteEndpoint(profile.RemoteEndpoint));
+        Error = string.Empty;
+    }
+
     /// <summary>Suggested names the user kept follow the language.</summary>
     public void ApplyLanguage()
     {
-        if (Tr.IsInAnyLanguage(LocalName, static () => Tr.DefaultLocalProfileName))
+        if (!IsEditMode)
         {
-            LocalName = Tr.DefaultLocalProfileName;
-        }
+            if (Tr.IsInAnyLanguage(LocalName, static () => Tr.DefaultLocalProfileName))
+            {
+                LocalName = Tr.DefaultLocalProfileName;
+            }
 
-        if (Tr.IsInAnyLanguage(RemoteName, static () => Tr.DefaultRemoteProfileName))
-        {
-            RemoteName = Tr.DefaultRemoteProfileName;
+            if (Tr.IsInAnyLanguage(RemoteName, static () => Tr.DefaultRemoteProfileName))
+            {
+                RemoteName = Tr.DefaultRemoteProfileName;
+            }
         }
 
         OnPropertyChanged(nameof(Kinds));
         OnPropertyChanged(nameof(Description));
         OnPropertyChanged(nameof(SubmitText));
+        OnPropertyChanged(nameof(AdminKeyPlaceholder));
     }
 
     public async Task<bool> SubmitAsync()
@@ -157,11 +221,39 @@ public sealed partial class AddGatewayViewModel : ObservableObject, IDialogConte
 
         try
         {
-            AcpSessionClient session = IsRemote
-                ? await _owner.AddRemoteGatewayAsync(RemoteName, RemoteEndpoint, RemoteAdminKey, RememberCredential, AllowInsecureCleartext).ConfigureAwait(false)
-                : await _owner.AddLocalGatewayAsync(LocalName, LocalDataDir).ConfigureAwait(false);
+            AcpSessionClient session;
+            string successTitle;
+            if (IsEditMode && EditingProfileId is { } editId)
+            {
+                session = await _owner.EditRemoteGatewayAsync(
+                        editId,
+                        RemoteName,
+                        RemoteEndpoint,
+                        RemoteAdminKey,
+                        RememberCredential,
+                        AllowInsecureCleartext)
+                    .ConfigureAwait(false);
+                successTitle = Tr.RemoteProfileUpdated;
+            }
+            else if (IsRemote)
+            {
+                session = await _owner.AddRemoteGatewayAsync(
+                        RemoteName,
+                        RemoteEndpoint,
+                        RemoteAdminKey,
+                        RememberCredential,
+                        AllowInsecureCleartext)
+                    .ConfigureAwait(false);
+                successTitle = Tr.RemoteConnected;
+            }
+            else
+            {
+                session = await _owner.AddLocalGatewayAsync(LocalName, LocalDataDir).ConfigureAwait(false);
+                successTitle = Tr.ConnectedLocalIpc;
+            }
+
             await PostOnUiAsync(() => RemoteAdminKey = string.Empty).ConfigureAwait(false);
-            _owner.CompleteConnection(session, IsRemote ? Tr.RemoteConnected : Tr.ConnectedLocalIpc);
+            _owner.CompleteConnection(session, successTitle);
             return true;
         }
         catch (OperationCanceledException)

@@ -25,7 +25,9 @@ namespace Ais2Api.Client.Desktop.Platform;
 public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
 {
     private readonly IPlatformPaths _platformPaths;
+    private readonly PlatformPaths _basePaths;
     private readonly string? _executableOverride;
+    private readonly Func<LocalGatewayHostOverrides>? _overridesProvider;
     private readonly TimeSpan _startupTimeout;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Lock _logWriterLock = new();
@@ -43,17 +45,40 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         IPlatformPaths platformPaths,
         string? executableOverride = null,
         TimeSpan? startupTimeout = null,
-        IClientEventLog? events = null)
+        IClientEventLog? events = null,
+        Func<LocalGatewayHostOverrides>? overridesProvider = null)
     {
         _platformPaths = platformPaths ?? throw new ArgumentNullException(nameof(platformPaths));
         _executableOverride = executableOverride;
+        _overridesProvider = overridesProvider;
         _startupTimeout = startupTimeout ?? TimeSpan.FromSeconds(10);
         _events = events ?? ClientEventLog.Null;
-        Paths = _platformPaths.Resolve();
+        _basePaths = _platformPaths.Resolve();
     }
 
     public bool IsSupported => _platformPaths.SupportsLocalGatewayHost && !OperatingSystem.IsMacOS();
-    public PlatformPaths Paths { get; }
+
+    public PlatformPaths Paths
+    {
+        get
+        {
+            LocalGatewayHostOverrides? overrides = _overridesProvider?.Invoke();
+            string? configOverride = overrides?.ConfigFile?.Trim();
+            if (string.IsNullOrEmpty(configOverride))
+            {
+                return _basePaths;
+            }
+
+            string resolvedConfig = Path.GetFullPath(configOverride);
+            string resolvedDataDir = PathResolutionRules.ResolveEffectiveDataDir(resolvedConfig, _basePaths.DataDir);
+            return _basePaths with
+            {
+                ConfigFile = resolvedConfig,
+                DataDir = resolvedDataDir,
+            };
+        }
+    }
+
     public GatewayHostState CurrentState => _state;
 
     public event Action<GatewayHostState>? StateChanged;
@@ -145,6 +170,40 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         }
     }
 
+    public async Task<GatewayBootstrapResult?> TryAttachAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureSupported();
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            string effectiveDataDir = EffectiveDataDir();
+            if (_ownedProcess is { HasExited: false })
+            {
+                return BuildBootstrapResult(_activeDataDir ?? effectiveDataDir, initializedNow: false, attachedExternal: false);
+            }
+
+            StatusDto? externalStatus = await TryProbeLocalIpcStatusAsync(effectiveDataDir, cancellationToken).ConfigureAwait(false);
+            if (externalStatus is not { Running: true })
+            {
+                return null;
+            }
+
+            _activeDataDir = effectiveDataDir;
+            UpdateState(new GatewayHostState
+            {
+                Running = true,
+                AttachedExternal = true,
+                OwnedProcessId = null,
+                Status = externalStatus,
+            });
+            return BuildBootstrapResult(effectiveDataDir, initializedNow: false, attachedExternal: true);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private async Task<GatewayBootstrapResult> StartOrAttachLockedAsync(CancellationToken cancellationToken)
     {
         string effectiveDataDir = EffectiveDataDir();
@@ -220,6 +279,7 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         psi.ArgumentList.Add("serve");
         psi.ArgumentList.Add("--config");
         psi.ArgumentList.Add(Paths.ConfigFile);
+        ApplyExtraEnvironment(psi);
 
         var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start local gateway executable '{exe}'.");
@@ -473,6 +533,8 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
             psi.ArgumentList.Add(arg);
         }
 
+        ApplyExtraEnvironment(psi);
+
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Cannot launch '{exe}'.");
 
@@ -652,9 +714,30 @@ public sealed class DesktopGatewayProcessHost : IGatewayProcessHost
         };
     }
 
-    private string ResolveExecutableOrThrow() =>
-        _platformPaths.FindServiceExecutable(_executableOverride)
-        ?? throw new FileNotFoundException("Cannot locate local ais2api gateway binary.");
+    private string ResolveExecutableOrThrow()
+    {
+        string? configured = _overridesProvider?.Invoke().ExecutablePath?.Trim();
+        string? effectiveOverride = !string.IsNullOrEmpty(configured) ? configured : _executableOverride;
+        return _platformPaths.FindServiceExecutable(effectiveOverride)
+            ?? throw new FileNotFoundException("Cannot locate local ais2api gateway binary.");
+    }
+
+    private void ApplyExtraEnvironment(ProcessStartInfo psi)
+    {
+        IReadOnlyDictionary<string, string>? extraEnv = _overridesProvider?.Invoke().ExtraEnvironment;
+        if (extraEnv is null || extraEnv.Count == 0)
+        {
+            return;
+        }
+
+        foreach ((string key, string value) in extraEnv)
+        {
+            if (Ais2Api.Client.Core.Settings.ClientSettingValues.IsValidEnvVarName(key))
+            {
+                psi.Environment[key] = value ?? string.Empty;
+            }
+        }
+    }
 
     private void EnsureSupported()
     {

@@ -7,6 +7,7 @@
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Abstractions;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
@@ -244,7 +245,10 @@ public sealed partial class OnboardingViewModel : ObservableObject, IDialogConte
             CompletedSetup = true;
             _context.WorkspaceState.CompleteOnboarding();
             bool autoStartLocal = !IsRemote && AutoStartOnLaunch;
-            _context.Settings.Update(settings => settings with { AutoStartLocalGateway = autoStartLocal });
+            string startupMode = autoStartLocal
+                ? ClientSettingValues.StartupStartOrAttach
+                : ClientSettingValues.StartupManual;
+            _context.Settings.Update(settings => settings.WithLocalGatewayStartupMode(startupMode));
             _workspaceConnect.CompleteConnection(session, successTitle: null);
 
             if (session.PasswordChangeRequired)

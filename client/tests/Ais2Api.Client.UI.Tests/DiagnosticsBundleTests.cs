@@ -368,6 +368,44 @@ public sealed class DiagnosticsBundleTests : IDisposable
         Assert.Equal("Happens every time.\n", zip["description.txt"]);
     }
 
+    [Fact]
+    public async Task SettingsExport_RedactsHostOverridePathsAndSecretExtraEnvValues()
+    {
+        PlatformPaths paths = CreateLocalTree();
+        var redactor = new DiagnosticsRedactor("PlantedUser", "PLANTED-PC", @"C:\Users\PlantedUser");
+        var (ctx, _, files, _, _, host) = TestContextFactory.Create(
+            static (_, _) => throw new InvalidOperationException("offline"));
+        host.PathsOverride = paths;
+        ctx.Settings.Update(s => s with
+        {
+            LocalGatewayExecutableOverride = @"C:\Users\PlantedUser\secret-bin\ais2api.exe",
+            LocalGatewayConfigFileOverride = @"C:\Users\PlantedUser\secret-cfg\config.json",
+            LocalGatewayExtraEnv = new Dictionary<string, string>
+            {
+                ["AIS2API_CONSOLE_FORMAT"] = "json",
+                ["AIS2API_API_KEY"] = "planted-extra-env-secret",
+                ["HTTPS_PROXY"] = "http://user:pass@proxy.internal:8080",
+            },
+        });
+
+        var dialog = new DiagnosticsBundleDialogViewModel(ctx, new DiagnosticsBundleService(ctx, redactor));
+        await dialog.PrepareAsync();
+        Assert.True(await dialog.SubmitAsync());
+
+        Dictionary<string, string> zip = ReadZip(files.LastSavedBytes!);
+        string settingsJson = zip["client/settings.json"];
+
+        Assert.DoesNotContain("secret-bin", settingsJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-cfg", settingsJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("planted-extra-env-secret", settingsJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("user:pass", settingsJson, StringComparison.Ordinal);
+        Assert.Contains("\"has_local_gateway_executable_override\": true", settingsJson, StringComparison.Ordinal);
+        Assert.Contains("\"has_local_gateway_config_file_override\": true", settingsJson, StringComparison.Ordinal);
+        Assert.Contains("\"AIS2API_CONSOLE_FORMAT\": \"json\"", settingsJson, StringComparison.Ordinal);
+        Assert.Contains("\"AIS2API_API_KEY\": \"[REDACTED]\"", settingsJson, StringComparison.Ordinal);
+        Assert.Contains("\"HTTPS_PROXY\": \"[REDACTED]\"", settingsJson, StringComparison.Ordinal);
+    }
+
     private PlatformPaths CreateLocalTree()
     {
         string app = Path.Combine(_root, "app");

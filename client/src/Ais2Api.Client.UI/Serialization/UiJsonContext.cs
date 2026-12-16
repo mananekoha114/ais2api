@@ -15,6 +15,7 @@ namespace Ais2Api.Client.UI.Serialization;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = true)]
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(Dictionary<string, JsonElement>))]
 [JsonSerializable(typeof(List<JsonElement>))]
 [JsonSerializable(typeof(Dictionary<string, Dictionary<string, TierLimitDto?>>))]
 internal partial class UiJsonContext : JsonSerializerContext

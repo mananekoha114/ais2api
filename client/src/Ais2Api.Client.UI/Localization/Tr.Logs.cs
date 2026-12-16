@@ -65,6 +65,10 @@ public static partial class Tr
     public static string LogCategorySystem => T("HTTP 与系统", "System");
     public static string HideRoutineHttp => T("隐藏常规 HTTP", "Hide routine HTTP");
     public static string HideRoutineHttpTip => T("隐藏状态码低于 400 的常规 http_request 事件。", "Hide routine http_request events with status below 400.");
+    public static string LogWrapLines => T("自动换行", "Wrap lines");
+    public static string LogWrapLinesTip => T("长日志行自动折行显示而非单行省略。", "Wrap long log lines instead of truncating with an ellipsis.");
+    public static string DecreaseLogFontSize => T("减小日志字号", "Decrease log font size");
+    public static string IncreaseLogFontSize => T("增大日志字号", "Increase log font size");
 
     // Trace focus
     public static string TraceRequest => T("追踪此请求", "Trace request");

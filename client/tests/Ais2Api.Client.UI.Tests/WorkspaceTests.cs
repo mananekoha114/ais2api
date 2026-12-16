@@ -5,6 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Ais2Api.Acp.Client;
+using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Services;
@@ -208,5 +210,80 @@ public sealed class WorkspaceTests
         Assert.False(form.CanSubmit);
         form.RemoteAdminKey = "secret-key";
         Assert.True(form.CanSubmit);
+    }
+
+    [Fact]
+    public async Task EditRemoteGateway_VerifiesBeforeMutating_RollsBackOnFailure_AndKeepsSavedKeyWhenBlank()
+    {
+        (DuplexPipeAcpTransport clientA, DuplexPipeAcpTransport serverA) = DuplexPipeAcpTransport.CreatePair("ws");
+        (DuplexPipeAcpTransport clientB, DuplexPipeAcpTransport serverB) = DuplexPipeAcpTransport.CreatePair("ws");
+        await using var mockA = new MockAcpServer(serverA, static (_, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}")), transportKind: "ws");
+        await using var mockB = new MockAcpServer(serverB, static (_, _, _, _) =>
+            Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}")), transportKind: "ws");
+        await mockA.StartAsync();
+        await mockB.StartAsync();
+
+        string? lastSeenSecret = null;
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((profile, secret) =>
+        {
+            lastSeenSecret = secret;
+            if (string.Equals(profile.RemoteEndpoint, "wss://bad.example.com/api/acp/v1", StringComparison.Ordinal))
+            {
+                throw new IOException("connection refused");
+            }
+
+            return string.Equals(profile.RemoteEndpoint, "wss://next.example.com/api/acp/v1", StringComparison.Ordinal)
+                ? clientB
+                : clientA;
+        });
+
+        await using var shell = new MainShellViewModel(ctx);
+        WorkspaceConnectViewModel workspace = shell.WorkspaceConnect;
+        AddGatewayViewModel form = workspace.AddGateway;
+
+        // Add initial remote profile.
+        form.IsRemote = true;
+        form.RemoteName = "prod-old";
+        form.RemoteEndpoint = "wss://old.example.com/api/acp/v1";
+        form.RemoteAdminKey = "InitialAdminKey!2026";
+        Assert.True(await form.SubmitAsync());
+
+        GatewayProfileItemViewModel card = Assert.Single(workspace.Profiles);
+        string profileId = card.Id;
+        string credKey = ctx.Workspace.GetGateway(profileId)!.Profile.CredentialKey!;
+
+        // Open edit mode: failed verification must leave profile, credential, and live session intact.
+        await workspace.OpenEditGatewayAsync(card);
+        Assert.True(form.IsEditMode);
+        Assert.False(form.CanChooseKind);
+        Assert.True(form.HasSavedCredential);
+        Assert.True(form.CanSubmit); // blank password allowed when credential is already saved
+
+        form.RemoteName = "prod-broken";
+        form.RemoteEndpoint = "wss://bad.example.com/api/acp/v1";
+        form.RemoteAdminKey = "WrongKey!2026";
+        Assert.False(await form.SubmitAsync());
+        Assert.True(form.HasError);
+
+        GatewayWorkspaceEntry afterFail = ctx.Workspace.GetGateway(profileId)!;
+        Assert.Equal("prod-old", afterFail.Profile.Name);
+        Assert.Equal("wss://old.example.com/api/acp/v1", afterFail.Profile.RemoteEndpoint);
+        Assert.Equal(AcpConnectionState.Connected, afterFail.ConnectionState);
+        Assert.Equal("InitialAdminKey!2026", await ctx.CredentialVault.LoadSecretAsync(credKey));
+
+        // Leave password blank and change name + endpoint: reuses saved credential and updates card in place.
+        form.RemoteName = "prod-new";
+        form.RemoteEndpoint = "wss://next.example.com/api/acp/v1";
+        form.RemoteAdminKey = string.Empty;
+        Assert.True(await form.SubmitAsync());
+
+        GatewayWorkspaceEntry afterOk = ctx.Workspace.GetGateway(profileId)!;
+        Assert.Equal("prod-new", afterOk.Profile.Name);
+        Assert.Equal("wss://next.example.com/api/acp/v1", afterOk.Profile.RemoteEndpoint);
+        Assert.Equal("InitialAdminKey!2026", lastSeenSecret);
+        Assert.Equal(AcpConnectionState.Connected, afterOk.ConnectionState);
+        Assert.Equal("prod-new", card.Name);
+        Assert.Equal("wss://next.example.com/api/acp/v1", card.EndpointDisplay);
     }
 }

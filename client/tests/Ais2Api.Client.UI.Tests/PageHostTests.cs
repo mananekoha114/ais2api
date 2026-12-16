@@ -267,6 +267,41 @@ public sealed class PageHostTests(HeadlessSessionFixture fixture)
             await PumpFramesAsync(TimeSpan.FromMilliseconds(1), probe);
         }
     }
+
+    [Fact]
+    public Task ReducedMotionOrDisabledTransitions_SwitchImmediatelyWithoutAnimating() =>
+        fixture.Session.Dispatch(async () =>
+        {
+            MotionPreferences.ResetToDefaults();
+            try
+            {
+                var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+                    static (_, _) => throw new InvalidOperationException("No transport expected."));
+                var shell = new MainShellViewModel(ctx);
+                var view = new MainShellView { DataContext = shell };
+                var window = new Window { Width = 1280, Height = 800, Content = view };
+                window.Show();
+                PageHost host = view.FindControl<PageHost>("PageHost")!;
+
+                MotionPreferences.PageTransitionsEnabled = false;
+                shell.CurrentPage = shell.Settings;
+                Assert.False(host.IsTransitioning);
+
+                MotionPreferences.PageTransitionsEnabled = true;
+                MotionPreferences.ReducedMotion = true;
+                shell.CurrentPage = shell.WorkspaceConnect;
+                Assert.False(host.IsTransitioning);
+
+                window.Close();
+                await shell.DisposeAsync();
+            }
+            finally
+            {
+                MotionPreferences.ResetToDefaults();
+            }
+
+            return true;
+        }, CancellationToken.None);
 }
 
 /// <summary>

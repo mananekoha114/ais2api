@@ -14,6 +14,14 @@ public static partial class Tr
     public static string GatewayList => T("网关列表", "Gateway list");
     public static string AddGateway => T("添加网关", "Add gateway");
     public static string AddAndConnect => T("添加并连接", "Add and connect");
+    public static string EditRemoteGateway => T("编辑远程网关", "Edit remote gateway");
+    public static string EditProfile => T("编辑与重新鉴权", "Edit & re-authenticate");
+    public static string SaveAndReconnect => T("验证并保存", "Verify and save");
+    public static string EditRemoteGatewayHint => T(
+        "修改名称、地址或管理密钥。将先验证新连接再更新档案与凭据，验证失败时原档案保持不变。",
+        "Update the name, address, or admin key. The new connection is verified before saving; on failure the existing profile stays unchanged.");
+    public static string KeepRemoteAdminKeyPlaceholder => T("留空则保留已保存的管理密钥", "Leave empty to keep the saved admin key");
+    public static string RemoteProfileUpdated => T("远程网关档案已更新并重连", "Remote gateway updated and reconnected");
     public static string GatewayKind => T("网关类型", "Gateway type");
     public static string GatewayKindLocal => T("本机", "Local");
     public static string GatewayKindRemote => T("远程", "Remote");

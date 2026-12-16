@@ -20,7 +20,7 @@
              ItemsSource="{Binding Kinds}"
              SelectedIndex="{Binding KindIndex}"
              IsEnabled="{Binding CanEdit}"
-             IsVisible="{Binding SupportsLocal}"
+             IsVisible="{Binding CanChooseKind}"
              AutomationProperties.Name="{x:Static l:Tr.GatewayKind}">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:SegmentOption">
@@ -85,6 +85,7 @@
         <TextBox Classes="revealPasswordButton"
                  PasswordChar="●"
                  Text="{Binding RemoteAdminKey}"
+                 PlaceholderText="{Binding AdminKeyPlaceholder}"
                  IsEnabled="{Binding CanEdit}"
                  AutomationProperties.Name="{x:Static l:Tr.AdminKeyLabel}" />
       </StackPanel>

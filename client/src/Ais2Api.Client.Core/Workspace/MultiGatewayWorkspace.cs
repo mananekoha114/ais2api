@@ -362,6 +362,133 @@ public sealed class MultiGatewayWorkspace : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Verifies a connection against <paramref name="updatedProfile"/> and <paramref name="adminKey"/>
+    /// before mutating the stored profile, credential vault, or active session. If verification fails,
+    /// the existing profile, credential, and session stay completely untouched.
+    /// </summary>
+    public async Task<AcpSessionClient> UpdateAndReconnectRemoteProfileAsync(
+        GatewayProfile updatedProfile,
+        string adminKey,
+        bool rememberCredential,
+        AcpSessionOptions? optionOverrides = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(updatedProfile);
+        ArgumentException.ThrowIfNullOrEmpty(adminKey);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ValidateProfile(updatedProfile);
+
+        if (updatedProfile.Kind != GatewayProfileKind.RemoteWss)
+        {
+            throw new InvalidOperationException("Only remote WSS profiles can be updated and re-authenticated.");
+        }
+
+        if (GatewayEndpointPolicy.IsCleartextBlocked(updatedProfile))
+        {
+            throw new InvalidOperationException(Locale.T(
+                "已拦截非本机明文连接（ws:// / http://）。请改用 wss:// / https://，或在可信局域网 / VPN 环境中显式允许明文连接。",
+                "Blocked insecure cleartext connection (ws:// / http://) to a non-loopback host. Use wss:// / https:// or explicitly allow cleartext for a trusted LAN/VPN."));
+        }
+
+        SemaphoreSlim profileLock = GetProfileLock(updatedProfile.Id);
+        await profileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (!_entries.TryGetValue(updatedProfile.Id, out GatewayWorkspaceEntry? entry))
+            {
+                throw new KeyNotFoundException($"Gateway profile '{updatedProfile.Id}' not found.");
+            }
+
+            if (entry.Profile.Kind != GatewayProfileKind.RemoteWss)
+            {
+                throw new InvalidOperationException($"Gateway profile '{updatedProfile.Id}' is not a remote WSS profile.");
+            }
+
+            string credKey = !string.IsNullOrWhiteSpace(updatedProfile.CredentialKey)
+                ? updatedProfile.CredentialKey
+                : (!string.IsNullOrWhiteSpace(entry.Profile.CredentialKey)
+                    ? entry.Profile.CredentialKey
+                    : $"gateway:{updatedProfile.Id}:admin_key");
+            GatewayProfile finalProfile = updatedProfile with { CredentialKey = credKey };
+
+            var options = new AcpSessionOptions
+            {
+                TransportFactory = () => _transportFactory(finalProfile, adminKey),
+                AdminKey = optionOverrides?.AdminKey ?? adminKey,
+                ClientName = optionOverrides?.ClientName ?? Acp.Protocol.AcpProtocolConstants.DefaultClientName,
+                ClientVersion = optionOverrides?.ClientVersion ?? Acp.Protocol.AcpProtocolConstants.DefaultClientVersion,
+                HandshakeTimeout = optionOverrides?.HandshakeTimeout ?? TimeSpan.FromSeconds(10),
+                RpcTimeout = optionOverrides?.RpcTimeout ?? TimeSpan.FromSeconds(30),
+                KeepAliveIdleInterval = optionOverrides?.KeepAliveIdleInterval ?? TimeSpan.FromSeconds(15),
+                KeepAliveTimeout = optionOverrides?.KeepAliveTimeout ?? TimeSpan.FromSeconds(10),
+                AutoReconnect = optionOverrides?.AutoReconnect ?? true,
+                ReconnectDelays = optionOverrides?.ReconnectDelays ?? AcpSessionOptions.DefaultReconnectDelays,
+            };
+
+            var nextSession = new AcpSessionClient(options);
+            try
+            {
+                await nextSession.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await nextSession.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+
+            // Verification succeeded; atomically commit credential, profile, and live session.
+            try
+            {
+                await _credentialVault.SaveSecretAsync(credKey, adminKey, sessionOnly: !rememberCredential, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                await nextSession.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+
+            nextSession.StateChanged += state =>
+            {
+                if (!ReferenceEquals(entry.Session, nextSession))
+                {
+                    return;
+                }
+
+                entry.ConnectionState = state;
+                GatewayStateChanged?.Invoke(entry);
+            };
+
+            AcpSessionClient? oldSession = entry.Session;
+            entry.Profile = finalProfile;
+            entry.Session = nextSession;
+            entry.LastError = null;
+            entry.ConnectionState = nextSession.State;
+
+            if (oldSession is not null)
+            {
+                try
+                {
+                    await oldSession.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Old session disposal must not undo the committed update.
+                }
+            }
+
+            GatewayUpdated?.Invoke(entry);
+            GatewayStateChanged?.Invoke(entry);
+            return nextSession;
+        }
+        finally
+        {
+            profileLock.Release();
+        }
+    }
+
     public async Task DisconnectAsync(string profileId)
     {
         SemaphoreSlim profileLock = GetProfileLock(profileId);

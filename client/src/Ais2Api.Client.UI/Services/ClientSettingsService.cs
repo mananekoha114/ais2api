@@ -6,6 +6,7 @@
 
 using Ais2Api.Client.Core.Localization;
 using Ais2Api.Client.Core.Settings;
+using Ais2Api.Client.UI.Controls;
 using Ais2Api.Client.UI.ViewModels;
 
 namespace Ais2Api.Client.UI.Services;
@@ -88,6 +89,26 @@ public sealed class ClientSettingsService : IClientSettingsService, IDisposable
         lock (_gate)
         {
             ClientSettings next = change(_current) ?? throw new InvalidOperationException("A settings change returned null.");
+            if (next == _current)
+            {
+                return;
+            }
+
+            // Keep legacy AutoStartLocalGateway and three-state LocalGatewayStartupMode synchronized
+            // regardless of which field a caller updated.
+            bool modeChanged = !string.Equals(next.LocalGatewayStartupMode, _current.LocalGatewayStartupMode, StringComparison.Ordinal);
+            bool boolChanged = next.AutoStartLocalGateway != _current.AutoStartLocalGateway;
+            if (boolChanged && !modeChanged)
+            {
+                next = next.WithLocalGatewayStartupMode(next.AutoStartLocalGateway
+                    ? ClientSettingValues.StartupStartOrAttach
+                    : ClientSettingValues.StartupManual);
+            }
+            else if (modeChanged && !boolChanged)
+            {
+                next = next.WithLocalGatewayStartupMode(next.LocalGatewayStartupMode);
+            }
+
             if (next == _current)
             {
                 return;
@@ -189,5 +210,6 @@ public static class ClientBootstrap
         context.Theme.ApplyTheme(ClientSettingsMapping.ParseTheme(settings.Theme));
         context.Theme.ApplyAccent(ClientSettingsMapping.ParseAccent(settings.Accent));
         context.Theme.ApplyBackdrop(ClientSettingsMapping.ParseBackdrop(settings.Backdrop));
+        MotionPreferences.Apply(settings);
     }
 }

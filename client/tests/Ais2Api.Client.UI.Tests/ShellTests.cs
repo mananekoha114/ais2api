@@ -934,6 +934,9 @@ public sealed class ShellTests
         await chunkSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await TestWait.UntilAsync(() => shell.Logs.VisibleLines.Count == 1 && shell.Logs.IsStreaming, "initial log tail chunk ingested");
 
+        // Drain any in-flight health refresh queued by ConnectAsync / SetActiveGateway
+        // before snapshotting the pre-background status call count.
+        await shell.RefreshHealthAsync();
         int statusBeforeBackground = Volatile.Read(ref statusCalls);
 
         // Move to background: health timer pauses and Logs tail suspends while keeping cursor "42".

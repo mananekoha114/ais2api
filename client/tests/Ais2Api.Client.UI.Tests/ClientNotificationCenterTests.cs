@@ -507,4 +507,25 @@ public sealed class ClientNotificationCenterTests
         await server.StartAsync();
         return (server, client);
     }
+
+    [Fact]
+    public async Task GlobalMuteDnd_SuppressesAllAlertsUntilUnmuted()
+    {
+        var clock = new ManualTimeProvider();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(
+            static (_, _) => throw new InvalidOperationException("No transport expected."),
+            time: clock,
+            visibility: new MutableVisibilitySource(true));
+
+        await using var shell = new MainShellViewModel(ctx);
+
+        ctx.Settings.Update(s => s with { Notifications = s.Notifications with { Muted = true } });
+        await shell.NotificationCenter.ReportLocalGatewayFailed("muted failure");
+        Assert.Empty(ctx.Notifications.Active);
+
+        ctx.Settings.Update(s => s with { Notifications = s.Notifications with { Muted = false } });
+        await shell.NotificationCenter.ReportLocalGatewayFailed("audible failure");
+        NotificationMessage msg = Assert.Single(ctx.Notifications.Active);
+        Assert.Contains("audible failure", msg.Detail, StringComparison.Ordinal);
+    }
 }

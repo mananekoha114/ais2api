@@ -15,6 +15,7 @@ using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.Core.Settings;
 using Ais2Api.Client.UI.Localization;
 using Android.App;
 using Android.Content;
@@ -88,11 +89,12 @@ public sealed class GatewayForegroundService : Service
     public const string ActionStop = "io.github.mananekoha114.ais2api.action.STOP_GATEWAY";
     public const string ActionRestart = "io.github.mananekoha114.ais2api.action.RESTART_GATEWAY";
     public const string ActionRotateNext = "io.github.mananekoha114.ais2api.action.ROTATE_NEXT";
+    public const string ActionUpdateWakeLockMode = "io.github.mananekoha114.ais2api.action.UPDATE_WAKELOCK_MODE";
+    public const string ExtraWakeLockMode = "wake_lock_mode";
 
     private const int RequestCodeOpenApp = 18450;
     private const int RequestCodeRotateNext = 18451;
     private const int RequestCodeStop = 18452;
-    private const long WakeLockTimeoutMs = 6L * 60L * 60L * 1000L;
     private const long StatusRefreshMinIntervalMs = 500;
 
     private static readonly SemaphoreSlim LifecycleGate = new(1, 1);
@@ -100,10 +102,12 @@ public sealed class GatewayForegroundService : Service
     private readonly Lock _logWriterLock = new();
     private readonly Lock _notificationLock = new();
     private readonly Lock _statusRefreshLock = new();
+    private readonly Lock _wakeLockLock = new();
     private readonly CancellationTokenSource _serviceCts = new();
     private AndroidPlatformPaths? _platformPaths;
     private PlatformPaths? _resolvedPaths;
     private PowerManager.WakeLock? _wakeLock;
+    private WakeLockLeaseController? _wakeLockController;
     private SysProcess? _ownedProcess;
     private StreamWriter? _logWriter;
     private string? _activeDataDir;
@@ -125,11 +129,36 @@ public sealed class GatewayForegroundService : Service
 
     public override IBinder? OnBind(Intent? intent) => null;
 
+    public static void NotifyWakeLockModeChanged(AndroidContext context, string mode)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!AndroidGatewayStateBus.Current.Running)
+        {
+            return;
+        }
+
+        try
+        {
+            var intent = new Intent(context, typeof(GatewayForegroundService));
+            intent.SetAction(ActionUpdateWakeLockMode);
+            intent.PutExtra(ExtraWakeLockMode, WakeLockLeasePolicy.NormalizeMode(mode));
+            context.StartService(intent);
+        }
+        catch
+        {
+            // Service may have stopped between state read and intent delivery.
+        }
+    }
+
     public override void OnCreate()
     {
         base.OnCreate();
         _platformPaths = new AndroidPlatformPaths(this);
         _resolvedPaths = _platformPaths.Resolve();
+        _wakeLockController = new WakeLockLeaseController(
+            AcquireWakeLockLease,
+            ReleaseWakeLock,
+            onError: ex => AndroidClientDiagnostics.Events.RecordException("gateway", "wakelock_error", ex));
         EnsureNotificationChannel();
         Locale.Changed += OnLanguageChanged;
     }
@@ -180,6 +209,11 @@ public sealed class GatewayForegroundService : Service
                 _ = Task.Run(() => RestartGatewayAsync(_serviceCts.Token));
                 return StartCommandResult.Sticky;
 
+            case ActionUpdateWakeLockMode:
+                string nextMode = intent?.GetStringExtra(ExtraWakeLockMode) ?? ReadConfiguredWakeLockMode();
+                _wakeLockController?.SetMode(nextMode);
+                return StartCommandResult.Sticky;
+
             case ActionStart:
             default:
                 _ = Task.Run(() => StartOrEnsureGatewayAsync(_serviceCts.Token));
@@ -202,6 +236,8 @@ public sealed class GatewayForegroundService : Service
         }
 
         StopAcpWatcher();
+        _wakeLockController?.Dispose();
+        _wakeLockController = null;
         ReleaseWakeLock();
 
         // Never synchronously block the Android main thread waiting on LifecycleGate or a 5s graceful stop
@@ -398,7 +434,7 @@ public sealed class GatewayForegroundService : Service
             // Only remove foreground notification and stop the service if no newer start command arrived.
             if (Volatile.Read(ref _latestStartId) == stopStartId)
             {
-                ReleaseWakeLock();
+                _wakeLockController?.Stop();
                 StopForeground(StopForegroundFlags.Remove);
                 StopSelfResult(stopStartId);
             }
@@ -423,7 +459,7 @@ public sealed class GatewayForegroundService : Service
         AndroidPlatformPaths platformPaths = _platformPaths ??= new AndroidPlatformPaths(this);
         PlatformPaths paths = _resolvedPaths ??= platformPaths.Resolve();
 
-        AcquireWakeLock();
+        _wakeLockController?.Start(ReadConfiguredWakeLockMode());
 
         // 1. If our owned process is still alive, refresh status and return.
         if (_ownedProcess is { HasExited: false })
@@ -1005,38 +1041,60 @@ public sealed class GatewayForegroundService : Service
         nm.CreateNotificationChannel(channel);
     }
 
-    private void AcquireWakeLock()
+    private string ReadConfiguredWakeLockMode()
     {
-        if (_wakeLock is { IsHeld: true })
+        try
         {
-            return;
+            PlatformPaths paths = _resolvedPaths ?? (_platformPaths ??= new AndroidPlatformPaths(this)).Resolve();
+            var store = new ClientSettingsStore(paths.ClientStateDir);
+            return WakeLockLeasePolicy.NormalizeMode(store.Load().AndroidWakeLockMode);
         }
-
-        if (GetSystemService(AndroidContext.PowerService) is PowerManager pm)
+        catch
         {
-            _wakeLock = pm.NewWakeLock(WakeLockFlags.Partial, "ais2api:gateway");
-            _wakeLock?.SetReferenceCounted(false);
-            _wakeLock?.Acquire(WakeLockTimeoutMs);
+            return ClientSettingValues.WakeLockAutoRenew;
+        }
+    }
+
+    private void AcquireWakeLockLease(TimeSpan duration)
+    {
+        long timeoutMs = Math.Max(1000L, (long)Math.Ceiling(duration.TotalMilliseconds));
+        lock (_wakeLockLock)
+        {
+            if (_wakeLock is null)
+            {
+                if (GetSystemService(AndroidContext.PowerService) is not PowerManager pm)
+                {
+                    return;
+                }
+
+                _wakeLock = pm.NewWakeLock(WakeLockFlags.Partial, "ais2api:gateway");
+                _wakeLock?.SetReferenceCounted(false);
+            }
+
+            _wakeLock?.Acquire(timeoutMs);
         }
     }
 
     private void ReleaseWakeLock()
     {
-        try
+        lock (_wakeLockLock)
         {
-            if (_wakeLock is { IsHeld: true })
+            try
             {
-                _wakeLock.Release();
+                if (_wakeLock is { IsHeld: true })
+                {
+                    _wakeLock.Release();
+                }
             }
-        }
-        catch
-        {
-            // Ignore release races.
-        }
-        finally
-        {
-            _wakeLock?.Dispose();
-            _wakeLock = null;
+            catch
+            {
+                // Ignore release races.
+            }
+            finally
+            {
+                _wakeLock?.Dispose();
+                _wakeLock = null;
+            }
         }
     }
 

@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Ais2Api.Client.Core.Formatting;
 using Avalonia;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
@@ -63,6 +64,14 @@ public class SettingsCard : Button
     public static readonly StyledProperty<string?> ErrorTextProperty =
         AvaloniaProperty.Register<SettingsCard, string?>(nameof(ErrorText));
 
+    /// <summary>Optional short badge shown next to <see cref="Header"/>, for example a restart notice.</summary>
+    public static readonly StyledProperty<string?> BadgeTextProperty =
+        AvaloniaProperty.Register<SettingsCard, string?>(nameof(BadgeText));
+
+    /// <summary>Semantic tone of <see cref="BadgeText"/>; defaults to caution.</summary>
+    public static readonly StyledProperty<SemanticTone> BadgeToneProperty =
+        AvaloniaProperty.Register<SettingsCard, SemanticTone>(nameof(BadgeTone), SemanticTone.Caution);
+
     private double _width = double.PositiveInfinity;
 
     static SettingsCard()
@@ -116,6 +125,18 @@ public class SettingsCard : Button
     {
         get => GetValue(ErrorTextProperty);
         set => SetValue(ErrorTextProperty, value);
+    }
+
+    public string? BadgeText
+    {
+        get => GetValue(BadgeTextProperty);
+        set => SetValue(BadgeTextProperty, value);
+    }
+
+    public SemanticTone BadgeTone
+    {
+        get => GetValue(BadgeToneProperty);
+        set => SetValue(BadgeToneProperty, value);
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

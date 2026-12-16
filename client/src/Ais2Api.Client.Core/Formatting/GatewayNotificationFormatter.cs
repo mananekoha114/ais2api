@@ -46,6 +46,11 @@ public static class NotificationSettingsExtensions
             return true;
         }
 
+        if (settings.Muted)
+        {
+            return false;
+        }
+
         return category switch
         {
             NotificationCategory.QuotaExhausted => settings.QuotaExhausted,
