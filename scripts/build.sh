@@ -96,6 +96,7 @@ if [ "$target" = termux ]; then
     cmake --build "$deps/ada-build" --parallel "$jobs"
     cmake --install "$deps/ada-build"
     printf '%s\n' "$ada_hash" > "$deps/ada-install/.ais2api-built"
+    rm -rf "$deps/ada-build" "$ada_source"
   fi
   prefix_path="$deps/ada-install;$PREFIX"
   if [ "$testing" = ON ]; then
@@ -121,6 +122,7 @@ if [ "$target" = termux ]; then
       cmake --build "$deps/catch2-build" --parallel "$jobs"
       cmake --install "$deps/catch2-build"
       printf '%s\n' "$catch_hash" > "$deps/catch2-install/.ais2api-built"
+      rm -rf "$deps/catch2-build" "$source"
     fi
     prefix_path="$deps/catch2-install;$prefix_path"
   fi

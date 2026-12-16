@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/logs.hpp"
 #include "ais2api/log_sources.hpp"
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
+#include <string>
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
@@ -492,4 +494,45 @@ TEST_CASE("log_sources reports kind and modified-descending browser sort; tail_b
     // Invalid tail_bytes bounds throw 400.
     CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 0), Error);
     CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 1048577), Error);
+}
+
+TEST_CASE("Concurrent Journal opens tolerate transient writer contention", "[logs]") {
+    LogDirectory dir;
+    logs::Journal writer(dir.path);
+    std::atomic<bool> done{false};
+    std::string writer_error;
+    std::string reader_error;
+
+    std::thread producer([&] {
+        try {
+            for (int i = 0; i < 60; ++i)
+                writer.append({{"event", "concurrent_write"}, {"seq", i}});
+        } catch (const std::exception &ex) {
+            writer_error = ex.what();
+        }
+        done.store(true);
+    });
+
+    try {
+        int opens = 0;
+        while (!done.load() || opens < 20) {
+            logs::Journal reader(dir.path);
+            auto page = reader.read_tail(10);
+            if (!page.at("entries").is_array()) {
+                reader_error = "expected entries array";
+                break;
+            }
+            ++opens;
+            if (opens >= 100) break;
+        }
+    } catch (const std::exception &ex) {
+        reader_error = ex.what();
+    }
+    producer.join();
+
+    INFO("writer_error=" << writer_error << " reader_error=" << reader_error);
+    REQUIRE(writer_error.empty());
+    REQUIRE(reader_error.empty());
+    auto all = writer.read("0", 100);
+    CHECK(all.at("entries").as_array().size() == 60);
 }

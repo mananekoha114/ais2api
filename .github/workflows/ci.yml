@@ -638,6 +638,11 @@ jobs:
               cd "$HOME/ais2api-source"
               sh scripts/ci-termux.sh
             '
+      - name: Fix Termux cache ownership before saving
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || steps.termux-cache.outputs.cache-matched-key == '') }}
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/termux-cache"
+          chmod -R u+rwX "$RUNNER_TEMP/termux-cache"
       - name: Save Termux dependency and ccache volume
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || steps.termux-cache.outputs.cache-matched-key == '') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

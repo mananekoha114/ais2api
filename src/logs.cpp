@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -36,10 +37,14 @@ class Writer {
     explicit Writer(const fs::path &file) {
         inspect(file);
 #ifdef _WIN32
-        handle_ = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC, FILE_SHARE_READ,
-                              nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (handle_ == INVALID_HANDLE_VALUE)
-            throw Error(500, "log_write", "Cannot open journal");
+        for (int attempt = 0;; ++attempt) {
+            handle_ = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC, FILE_SHARE_READ,
+                                  nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (handle_ != INVALID_HANDLE_VALUE) break;
+            if (GetLastError() != ERROR_SHARING_VIOLATION || attempt >= 50)
+                throw Error(500, "log_write", "Cannot open journal");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(handle_, &info) ||
             (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
