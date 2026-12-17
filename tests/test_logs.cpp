@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
@@ -18,6 +19,45 @@ namespace {
 struct LogDirectory {
     fs::path path = fs::temp_directory_path() / ("ais2api-logs-" + random_hex(8));
     ~LogDirectory() { std::error_code error; fs::remove_all(path, error); }
+};
+// Appends to a journal like another Journal's writer in the middle of a record.
+// On Windows it holds the file with the same exclusive sharing as that writer.
+class InFlightAppend {
+  public:
+    explicit InFlightAppend(const fs::path &file) {
+#ifdef _WIN32
+        handle_ = CreateFileW(file.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+        REQUIRE(handle_ != INVALID_HANDLE_VALUE);
+#else
+        out_.open(file, std::ios::binary | std::ios::app);
+        REQUIRE(out_.is_open());
+#endif
+    }
+    InFlightAppend(const InFlightAppend &) = delete;
+    InFlightAppend &operator=(const InFlightAppend &) = delete;
+    ~InFlightAppend() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
+#endif
+    }
+    void write(std::string_view data) {
+#ifdef _WIN32
+        DWORD written = 0;
+        REQUIRE(WriteFile(handle_, data.data(), static_cast<DWORD>(data.size()), &written, nullptr));
+        REQUIRE(written == data.size());
+#else
+        out_.write(data.data(), static_cast<std::streamsize>(data.size()));
+        out_.flush();
+        REQUIRE(out_.good());
+#endif
+    }
+  private:
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    std::ofstream out_;
+#endif
 };
 }
 TEST_CASE("Journal persists all history and pages by byte cursor", "[logs]") {
@@ -494,6 +534,33 @@ TEST_CASE("log_sources reports kind and modified-descending browser sort; tail_b
     // Invalid tail_bytes bounds throw 400.
     CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 0), Error);
     CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 1048577), Error);
+}
+
+TEST_CASE("Opening a Journal neither truncates nor waits on a record another writer is appending", "[logs]") {
+    LogDirectory dir;
+    logs::Journal owner(dir.path);
+    owner.append({{"event", "before"}});
+    const auto file = dir.path / "management.log";
+    {
+        // The first part of a record whose write has not finished yet. POSIX
+        // readers can see this while a write() spans a page boundary; on
+        // Windows the writer keeps the file exclusively until it is done.
+        InFlightAppend in_flight(file);
+        in_flight.write("{\"event\":\"in_flight\"");
+        const auto size_with_unfinished = fs::file_size(file);
+
+        // A second Journal, as tests or offline tools open on a live data directory.
+        logs::Journal reader(dir.path);
+        CHECK(fs::file_size(file) == size_with_unfinished);
+        REQUIRE(reader.read_tail(10).at("entries").as_array().size() == 1);
+        in_flight.write("}\n");
+    }
+    owner.append({{"event", "after"}});
+    auto all = owner.read("0", 10);
+    const auto &entries = all.at("entries").as_array();
+    REQUIRE(entries.size() == 3);
+    CHECK(string_or(entries[1].as_object().at("record").as_object(), "event") == "in_flight");
+    CHECK(string_or(entries[2].as_object().at("record").as_object(), "event") == "after");
 }
 
 TEST_CASE("Concurrent Journal opens tolerate transient writer contention", "[logs]") {
