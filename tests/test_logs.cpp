@@ -496,6 +496,37 @@ TEST_CASE("log_sources reports kind and modified-descending browser sort; tail_b
     CHECK_THROWS_AS(read_log_source(dir.path, "service", "0", 49152, 1048577), Error);
 }
 
+TEST_CASE("Opening a Journal never truncates a record another writer is still appending", "[logs]") {
+    LogDirectory dir;
+    logs::Journal owner(dir.path);
+    owner.append({{"event", "before"}});
+    const auto file = dir.path / "management.log";
+    // The first part of a record whose write() has not finished yet: POSIX
+    // readers can observe this while a write spans a page boundary.
+    const std::string unfinished = "{\"event\":\"in_flight\"";
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::app);
+        out << unfinished;
+    }
+    const auto size_with_unfinished = fs::file_size(file);
+
+    // A second Journal, as tests or offline tools open on a live data directory.
+    logs::Journal reader(dir.path);
+    CHECK(fs::file_size(file) == size_with_unfinished);
+    REQUIRE(reader.read_tail(10).at("entries").as_array().size() == 1);
+
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::app);
+        out << "}\n";
+    }
+    owner.append({{"event", "after"}});
+    auto all = reader.read("0", 10);
+    const auto &entries = all.at("entries").as_array();
+    REQUIRE(entries.size() == 3);
+    CHECK(string_or(entries[1].as_object().at("record").as_object(), "event") == "in_flight");
+    CHECK(string_or(entries[2].as_object().at("record").as_object(), "event") == "after");
+}
+
 TEST_CASE("Concurrent Journal opens tolerate transient writer contention", "[logs]") {
     LogDirectory dir;
     logs::Journal writer(dir.path);

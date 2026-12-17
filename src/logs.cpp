@@ -481,9 +481,11 @@ Journal::Journal(fs::path data_dir, std::uint64_t rotate_bytes)
     : file_(fs::absolute(data_dir) / "management.log"), rotate_bytes_(rotate_bytes) {
     inspect(file_);
     secure_directory(file_.parent_path());
-    Writer writer{file_};
-    writer.repair_incomplete();
-    writer.flush();
+    // Only create and protect the file. Repairing here could truncate a record
+    // another Journal on this directory is still appending: tests and offline
+    // tools open live data directories, and POSIX has no exclusive open to wait
+    // on. append() repairs before it writes; readers stop at the last full line.
+    Writer created{file_};
     if (const auto service = file_.parent_path() / "service.log"; is_stderr(service)) mirror_ = service;
 }
 void Journal::append(json::object record) {
