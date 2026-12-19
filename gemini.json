@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "https://aistudio.google.com/docs/pricing",
-  "published_at": "2026-12-18T21:56:47Z",
+  "published_at": "2026-12-19T05:06:54Z",
   "currency": "USD",
   "unit": "USD per 1M tokens",
   "service_tier": "standard",
@@ -281,7 +281,7 @@
       ]
     },
     "gemini-4-carbon": {
-      "name": "Gemini 4 Carbon",
+      "name": "Gemini Carbon",
       "periods": [
         {
           "from": null,
@@ -297,7 +297,7 @@
       ]
     },
     "gemini-4-hydrogen": {
-      "name": "Gemini 4 Hydrogen",
+      "name": "Gemini Hydrogen",
       "periods": [
         {
           "from": null,
@@ -329,7 +329,7 @@
       ]
     },
     "gemini-4-neon": {
-      "name": "Gemini 4 Neon",
+      "name": "Gemini Neon",
       "periods": [
         {
           "from": null,
