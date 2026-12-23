@@ -64,7 +64,7 @@ if(CMAKE_CXX_COMPILER_LAUNCHER MATCHES "(sccache|ccache)")
   # cacheable by sccache without emitting debug sections in Release builds.
   set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>" CACHE STRING "MSVC debug info format")
 endif()
-project(ais2api VERSION 0.3.0 LANGUAGES CXX)
+project(ais2api VERSION 0.4.0 LANGUAGES CXX)
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()

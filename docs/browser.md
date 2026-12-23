@@ -36,7 +36,7 @@ Camoufox 的身份在启动前写入临时配置并作用于进程，因此切�
 | `camoufox` | Firefox | 固定使用 Camoufox |
 | `spidermonkey` | Firefox | 不启动浏览器，进程内运行 WAA（**实验性**，只在开启 `AIS2API_SPIDERMONKEY` 编译的版本中提供，见下文） |
 
-- 新账号保存时取默认后端对应的策略（`browser_backend: "camoufox"` 存为 `auto`）；旧版本遗留的 `cloakbrowser` 配置会在读取配置或打开数据库时自动迁移为 `camoufox` / `auto`。
+- 新账号保存时取默认后端对应的策略（`default_account_backend`，默认 `auto`）；旧版本遗留的 `browser_backend` 与 `cloakbrowser` 会在读取配置或打开数据库时自动迁移为 `auto`。
 - 所有后端共用同一 Firefox 身份种子，彼此之间可以直接切换（命令行 `accounts backend`、管理 API 或 WebUI 的指纹对话框）。
 - 同一时间只有一个活动后端驻留：轮到另一个后端的账号时，先关闭当前后端，再启动另一个。
 - `setup` 和 `doctor` 按“需要的后端”工作：默认后端加上已保存账号用到的后端。诊断信息的 `backend` 是当前运行的后端，`default_backend` 是默认后端。
