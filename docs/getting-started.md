@@ -146,9 +146,11 @@ ais2api stop
 3. 运行一键启动脚本。旧的配置和数据库会在读取时自动迁移；运行环境需要准备或更新时，脚本会提示执行 `setup`，下载所需的浏览器或 fpgen 模型（Linux 与 Termux 会先询问确认）。
 4. 确认新版本正常后，再删除旧目录。
 
+从 v0.3.0 及更早的版本升级时，配置项 `browser_backend` 由 `default_account_backend` 取代：旧值 `"camoufox"` 或 `"cloakbrowser"` 会迁移为 `"auto"`，行为与以前相同。环境变量 `AIS2API_BROWSER_BACKEND` 仍作为 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 的别名读取，其中 `cloakbrowser` 按 `auto` 处理。
+
 从使用 CloakBrowser 的版本（v0.1.0 及更早）升级时：
 
-- 配置中的 `browser_backend: "cloakbrowser"` 迁移为 `"camoufox"`，账号的 `cloakbrowser` 后端迁移为 `"auto"`，环境变量 `AIS2API_BROWSER_BACKEND=cloakbrowser` 同样按 `camoufox` 处理。
+- 账号的 `cloakbrowser` 后端迁移为 `"auto"`。
 - 配置中指向 CloakBrowser 的 `browser_executable` 会被忽略，不需要手动修改。
 - 旧浏览器不再使用，确认新版本正常后可以删除 `data/runtime/chromium-*` 目录和 `data/runtime/downloads/` 下的 `browser.zip` 或 `browser.tar.gz`。
 
