@@ -7,7 +7,7 @@
     <AssemblyName>Ais2Api.Client.Android</AssemblyName>
     <RootNamespace>Ais2Api.Client.Android</RootNamespace>
     <ApplicationId>io.github.mananekoha114.ais2api</ApplicationId>
-    <ApplicationVersion>2</ApplicationVersion>
+    <ApplicationVersion>3</ApplicationVersion>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidUseDefaultAotProfile>false</AndroidUseDefaultAotProfile>
