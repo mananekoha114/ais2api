@@ -57,11 +57,14 @@
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
 
-  <!-- Loading placeholder; pulses instead of the WebUI gradient shimmer. -->
+  <!-- Loading placeholder; pulses only while attached, visible, unminimized, and motion is allowed. -->
   <Style Selector="Border.skeleton">
     <Setter Property="Background" Value="{DynamicResource Ais.SubtleSecondaryBrush}" />
     <Setter Property="CornerRadius" Value="{StaticResource Ais.RadiusControl}" />
     <Setter Property="MinHeight" Value="12" />
+    <Setter Property="c:SkeletonMotion.Enabled" Value="True" />
+  </Style>
+  <Style Selector="Border.skeleton.pulsing">
     <Style.Animations>
       <Animation Duration="0:0:1.5" IterationCount="Infinite">
         <KeyFrame Cue="0%">

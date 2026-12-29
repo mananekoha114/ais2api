@@ -568,6 +568,142 @@ public sealed class ControlTests(HeadlessSessionFixture fixture)
         });
 
     [Fact]
+    public void MotionPreferences_ReducedMotionChanged_FiresOnlyOnActualTransitions()
+    {
+        MotionPreferences.ResetToDefaults();
+        int notifications = 0;
+        void OnChanged() => notifications++;
+        MotionPreferences.ReducedMotionChanged += OnChanged;
+        try
+        {
+            MotionPreferences.ReducedMotion = false;
+            Assert.Equal(0, notifications);
+
+            MotionPreferences.ReducedMotion = true;
+            Assert.Equal(1, notifications);
+
+            MotionPreferences.ReducedMotion = true;
+            Assert.Equal(1, notifications);
+
+            MotionPreferences.ReducedMotion = false;
+            Assert.Equal(2, notifications);
+
+            MotionPreferences.ReducedMotion = false;
+            Assert.Equal(2, notifications);
+        }
+        finally
+        {
+            MotionPreferences.ReducedMotionChanged -= OnChanged;
+            MotionPreferences.ResetToDefaults();
+        }
+    }
+
+    [Fact]
+    public Task ProgressRingStopsAnimatingOnReducedMotionOrMinimize() =>
+        RunInWindow("Light", 400, panel =>
+        {
+            MotionPreferences.ResetToDefaults();
+            var ring = new ProgressRing { IsActive = true };
+            panel.Children.Add(ring);
+            return () =>
+            {
+                try
+                {
+                    Arc arc = Part<Arc>(ring, "PART_Arc");
+                    Window window = WindowOf(ring);
+                    Assert.Contains(":active", ring.Classes);
+                    Assert.True(arc.IsVisible);
+
+                    MotionPreferences.ReducedMotion = true;
+                    Assert.DoesNotContain(":active", ring.Classes);
+                    Assert.True(arc.IsVisible);
+
+                    MotionPreferences.ReducedMotion = false;
+                    Assert.Contains(":active", ring.Classes);
+
+                    window.WindowState = WindowState.Minimized;
+                    Assert.DoesNotContain(":active", ring.Classes);
+                    Assert.True(arc.IsVisible);
+
+                    window.WindowState = WindowState.Normal;
+                    Assert.Contains(":active", ring.Classes);
+
+                    ring.IsActive = false;
+                    Assert.DoesNotContain(":active", ring.Classes);
+                    Assert.False(arc.IsVisible);
+                }
+                finally
+                {
+                    MotionPreferences.ResetToDefaults();
+                }
+            };
+        });
+
+    [Fact]
+    public Task SkeletonMotion_PulsesOnlyWhileAttachedVisibleUnminimizedAndMotionAllowed() =>
+        RunInWindow("Light", 400, panel =>
+        {
+            MotionPreferences.ResetToDefaults();
+            var container = new StackPanel();
+            var skeleton = new Border { Classes = { "skeleton" }, Width = 120 };
+            container.Children.Add(skeleton);
+            panel.Children.Add(container);
+            return () =>
+            {
+                try
+                {
+                    Window window = WindowOf(skeleton);
+                    Assert.True(SkeletonMotion.GetEnabled(skeleton));
+                    Assert.Contains(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    skeleton.IsVisible = false;
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    skeleton.IsVisible = true;
+                    Assert.Contains(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    container.IsVisible = false;
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    container.IsVisible = true;
+                    Assert.Contains(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    MotionPreferences.ReducedMotion = true;
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    MotionPreferences.ReducedMotion = false;
+                    Assert.Contains(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    window.WindowState = WindowState.Minimized;
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    window.WindowState = WindowState.Normal;
+                    Assert.Contains(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    skeleton.Classes.Remove("skeleton");
+                    Assert.False(SkeletonMotion.GetEnabled(skeleton));
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    skeleton.Classes.Add("skeleton");
+                    Assert.True(SkeletonMotion.GetEnabled(skeleton));
+                    Assert.Contains(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    container.Children.Remove(skeleton);
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+
+                    // Toggling ReducedMotion while detached must not re-enable pulsing.
+                    MotionPreferences.ReducedMotion = true;
+                    MotionPreferences.ReducedMotion = false;
+                    Assert.DoesNotContain(SkeletonMotion.PulsingClass, skeleton.Classes);
+                }
+                finally
+                {
+                    MotionPreferences.ResetToDefaults();
+                }
+            };
+        });
+
+    [Fact]
     public Task EmptyStateHidesTheMissingParts() =>
         RunInWindow("Dark", 600, panel =>
         {

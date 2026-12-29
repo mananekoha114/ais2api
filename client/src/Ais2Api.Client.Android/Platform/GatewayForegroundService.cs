@@ -759,8 +759,11 @@ public sealed class GatewayForegroundService : Service
 
     private async Task RunAcpWatcherLoopAsync(string dataDir, CancellationToken ct)
     {
+        var reconnectBackoff = new WatcherReconnectBackoff();
+
         while (!ct.IsCancellationRequested && _gatewayRunning)
         {
+            TimeSpan? reconnectDelay = null;
             try
             {
                 await using var client = new AcpSessionClient(new AcpSessionOptions
@@ -782,6 +785,7 @@ public sealed class GatewayForegroundService : Service
                 };
 
                 await client.ConnectAsync(ct).ConfigureAwait(false);
+                long connectedAtMs = SysEnvironment.TickCount64;
 
                 using IDisposable sub = client.OnEvent("*", envelope =>
                 {
@@ -796,16 +800,31 @@ public sealed class GatewayForegroundService : Service
 
                 await RefreshStatusFromWatcherAsync(client, ct).ConfigureAwait(false);
                 await disconnected.WaitAsync(ct).ConfigureAwait(false);
+
+                if (!ct.IsCancellationRequested && _gatewayRunning)
+                {
+                    TimeSpan sessionDuration = TimeSpan.FromMilliseconds(
+                        Math.Max(0L, SysEnvironment.TickCount64 - connectedAtMs));
+                    reconnectDelay = reconnectBackoff.NextDelayAfterDisconnect(sessionDuration);
+                }
             }
-            catch (SysOperationCanceledException)
+            catch (SysOperationCanceledException) when (ct.IsCancellationRequested)
             {
                 break;
             }
             catch
             {
+                if (!ct.IsCancellationRequested && _gatewayRunning)
+                {
+                    reconnectDelay = reconnectBackoff.NextDelayAfterFailure();
+                }
+            }
+
+            if (reconnectDelay is { } delay && !ct.IsCancellationRequested && _gatewayRunning)
+            {
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
                 }
                 catch (SysOperationCanceledException)
                 {

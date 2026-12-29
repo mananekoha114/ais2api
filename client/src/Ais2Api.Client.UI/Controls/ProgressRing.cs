@@ -8,13 +8,15 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
 using Avalonia.Controls.Primitives;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace Ais2Api.Client.UI.Controls;
 
 /// <summary>
-/// Indeterminate spinning arc (WebUI ProgressRing), 16px and accent colored by default. It animates
-/// only while <see cref="IsActive"/> is true and draws nothing otherwise.
+/// Indeterminate spinning arc (WebUI ProgressRing), 16px and accent colored by default. It draws
+/// while <see cref="IsActive"/> is true and animates only while attached, effectively visible,
+/// unminimized, and not suppressed by <see cref="MotionPreferences.ReducedMotion"/>.
 /// </summary>
 [PseudoClasses(ActivePseudoClass)]
 public class ProgressRing : TemplatedControl
@@ -28,7 +30,9 @@ public class ProgressRing : TemplatedControl
         AvaloniaProperty.Register<ProgressRing, double>(nameof(RingThickness), 1.5);
 
     private readonly List<Visual> _watchedAncestors = [];
+    private Window? _hostWindow;
     private bool _isAttachedToVisualTree;
+    private bool _subscribedReducedMotion;
 
     public ProgressRing() => UpdateActivePseudoClass();
 
@@ -48,14 +52,14 @@ public class ProgressRing : TemplatedControl
     {
         base.OnAttachedToVisualTree(e);
         _isAttachedToVisualTree = true;
-        SubscribeAncestors();
+        SubscribeVisualTree();
         UpdateActivePseudoClass();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _isAttachedToVisualTree = false;
-        UnsubscribeAncestors();
+        UnsubscribeVisualTree();
         base.OnDetachedFromVisualTree(e);
         UpdateActivePseudoClass();
     }
@@ -69,17 +73,26 @@ public class ProgressRing : TemplatedControl
         }
     }
 
-    private void SubscribeAncestors()
+    private void SubscribeVisualTree()
     {
-        UnsubscribeAncestors();
+        UnsubscribeVisualTree();
         foreach (Visual ancestor in this.GetVisualAncestors())
         {
             ancestor.PropertyChanged += OnAncestorPropertyChanged;
             _watchedAncestors.Add(ancestor);
         }
+
+        if (TopLevel.GetTopLevel(this) is Window hostWindow)
+        {
+            _hostWindow = hostWindow;
+            _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
+        }
+
+        MotionPreferences.ReducedMotionChanged += OnReducedMotionChanged;
+        _subscribedReducedMotion = true;
     }
 
-    private void UnsubscribeAncestors()
+    private void UnsubscribeVisualTree()
     {
         foreach (Visual ancestor in _watchedAncestors)
         {
@@ -87,6 +100,18 @@ public class ProgressRing : TemplatedControl
         }
 
         _watchedAncestors.Clear();
+
+        if (_hostWindow is not null)
+        {
+            _hostWindow.PropertyChanged -= OnHostWindowPropertyChanged;
+            _hostWindow = null;
+        }
+
+        if (_subscribedReducedMotion)
+        {
+            MotionPreferences.ReducedMotionChanged -= OnReducedMotionChanged;
+            _subscribedReducedMotion = false;
+        }
     }
 
     private void OnAncestorPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -97,9 +122,32 @@ public class ProgressRing : TemplatedControl
         }
     }
 
+    private void OnHostWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty)
+        {
+            UpdateActivePseudoClass();
+        }
+    }
+
+    private void OnReducedMotionChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            UpdateActivePseudoClass();
+            return;
+        }
+
+        Dispatcher.UIThread.Post(UpdateActivePseudoClass);
+    }
+
     private void UpdateActivePseudoClass()
     {
-        bool shouldAnimate = _isAttachedToVisualTree && IsActive && IsEffectivelyVisible;
+        bool shouldAnimate = _isAttachedToVisualTree
+            && IsActive
+            && IsEffectivelyVisible
+            && (_hostWindow is null || _hostWindow.WindowState != WindowState.Minimized)
+            && !MotionPreferences.ReducedMotion;
         PseudoClasses.Set(ActivePseudoClass, shouldAnimate);
     }
 }
