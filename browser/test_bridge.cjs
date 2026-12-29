@@ -11,7 +11,9 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function harness(options = {}) {
-  let fetches = 0, tierFetches = 0, reads = 0, sourceOffset = 0;
+  let fetches = 0, tierFetches = 0, reads = 0, sourceOffset = 0, nextIntervalId = 1;
+  const activeIntervals = new Set();
+  const intervalStats = { started: 0, cleared: 0 };
   class FakeXHR extends EventTarget {
     open(method, url) { this.method = method; this.url = url; }
     dispatchEvent(event) { super.dispatchEvent(event); this['on' + event.type]?.(event); return true; }
@@ -26,7 +28,16 @@ function harness(options = {}) {
     Request, Response, URL, TextDecoder, TextEncoder, Blob, DOMException, Event, Uint8Array, AbortController, btoa, XMLHttpRequest: FakeXHR,
     KeyboardEvent: class extends Event { constructor(type, init = {}) { super(type, init); const { bubbles, cancelable, ...keys } = init; Object.assign(this, keys); } },
     Date: class extends Date { static now() { return options.now ? options.now() : Date.now(); } },
-    setInterval: callback => { context.install = callback; return 1; }, clearInterval() {},
+    setInterval: callback => {
+      context.install = callback;
+      const id = nextIntervalId++;
+      activeIntervals.add(id);
+      ++intervalStats.started;
+      return id;
+    },
+    clearInterval: id => {
+      if (activeIntervals.delete(id)) ++intervalStats.cleared;
+    },
     setTimeout: (fn, ms) => setTimeout(fn, options.fastDiscoveryWait && ms === 100 ? 0 : options.fastDiscoveryTimeout && ms === 10000 ? 5 : options.fastBenefitTimeout && ms === 8000 ? 5 : ms), clearTimeout,
     location: { href: 'https://aistudio.google.com/prompts/new_chat?authuser=0', origin: 'https://aistudio.google.com', hostname: 'aistudio.google.com' },
     document: { cookie: 'SAPISID=synthetic-cookie', readyState: 'complete', querySelector: () => ({}), querySelectorAll: () => [] },
@@ -74,7 +85,7 @@ function harness(options = {}) {
     await context.default_MakerSuite.adapter({ snapshot: hash => Promise.resolve(hash === 'a'.repeat(64) ? 'ticket:bootstrap' : 'ticket:' + hash) }, 'a'.repeat(64));
 
   }
-  return { context, bridge, capture, fetches: () => fetches, tierFetches: () => tierFetches, reads: () => reads };
+  return { context, bridge, capture, fetches: () => fetches, tierFetches: () => tierFetches, reads: () => reads, intervalStats, activeIntervals };
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 test('capability reports browser timezone for grounding requests', () => {
@@ -969,4 +980,105 @@ test('preload bridge is a no-op without a publish callback and in subframes', ()
   vm.runInContext('(function(publish) {\n' + source + '\n})', subframe, { filename: 'bridge.js' })(v => { published = v; });
   assert.equal(published, null);
   assert.equal('__ais2bridge' in subframe, false);
+});
+
+test('non-candidate exports are inspected with Function.prototype.toString only once', () => {
+  const h = harness({ exports: {} });
+  const counts = new Map();
+  h.context.__countToString = fn => { counts.set(fn, (counts.get(fn) || 0) + 1); };
+  vm.runInContext(`
+    const originalToString = Function.prototype.toString;
+    Function.prototype.toString = function() {
+      __countToString(this);
+      return originalToString.call(this);
+    };
+  `, h.context);
+
+  const nonCandidates = [];
+  for (let i = 0; i < 12; ++i) {
+    const fn = function nonCandidate() { return i; };
+    nonCandidates.push(fn);
+    h.context.default_MakerSuite['helper_' + i] = fn;
+  }
+  const candidate = function adapter(service, hash) { return service.snapshot(hash); };
+  h.context.default_MakerSuite.adapter = candidate;
+  const immutableCandidate = function fixed(service, hash) { return service.snapshot(hash); };
+  Object.defineProperty(h.context.default_MakerSuite, 'immutableAdapter', {
+    value: immutableCandidate, enumerable: true, writable: false, configurable: false
+  });
+
+  for (let tick = 0; tick < 5; ++tick) {
+    h.context.install();
+    assert.equal(h.bridge.capability().snapshotCandidates, 2);
+    assert.equal(h.bridge.capability().snapshotHooked, 1);
+  }
+
+  for (const fn of nonCandidates) {
+    assert.equal(counts.get(fn), 1, 'non-candidate export must only be stringified once');
+  }
+  assert.equal(counts.get(candidate), 1, 'hooked candidate must only be stringified once');
+  h.bridge.dispose();
+});
+
+test('install interval stops on snapshot capture and restarts on repeated bootstrap', async () => {
+  const h = harness();
+  class Textarea extends EventTarget { constructor() { super(); this.original = ''; } }
+  Object.defineProperty(Textarea.prototype, 'value', { get() { return this.original; }, set(value) { this.original = value; } });
+  h.context.HTMLTextAreaElement = Textarea;
+  const input = new Textarea();
+  h.context.document.querySelector = () => input;
+
+  assert.equal(h.intervalStats.started, 1);
+  assert.equal(h.intervalStats.cleared, 0);
+  assert.equal(h.activeIntervals.size, 1);
+
+  await h.capture();
+  assert.equal(h.bridge.capability().snapshot, true);
+  assert.equal(h.intervalStats.cleared, 1, 'selecting snapshot service must clear install timer');
+  assert.equal(h.activeIntervals.size, 0);
+
+  assert.equal(h.bridge.bootstrap(), true);
+  assert.equal(h.bridge.capability().snapshot, false);
+  assert.equal(h.intervalStats.started, 2, 'bootstrap must restart install timer after clearing snapshotCall');
+  assert.equal(h.activeIntervals.size, 1);
+
+  await h.capture();
+  assert.equal(h.bridge.capability().snapshot, true);
+  assert.equal(h.intervalStats.cleared, 2, 'second snapshot capture must clear restarted install timer');
+  assert.equal(h.activeIntervals.size, 0);
+
+  h.bridge.dispose();
+  assert.equal(h.intervalStats.cleared, 2, 'dispose must not double-clear an already stopped timer');
+
+  const uncaptured = harness();
+  assert.equal(uncaptured.activeIntervals.size, 1);
+  uncaptured.bridge.dispose();
+  assert.equal(uncaptured.intervalStats.cleared, 1, 'dispose must clear an active install timer');
+  assert.equal(uncaptured.activeIntervals.size, 0);
+});
+
+test('dynamically added late candidate exports on default_MakerSuite are still hooked', async () => {
+  const h = harness({ exports: { plain: function plain() { return 42; } } });
+  assert.equal(h.bridge.capability().snapshotCandidates, 0);
+  assert.equal(h.bridge.capability().snapshotHooked, 0);
+
+  // Add a late candidate export and replace a previously cached non-candidate slot.
+  const lateAdapter = function lateAdapter(service, hash) { return service.snapshot(hash); };
+  h.context.default_MakerSuite.lateAdapter = lateAdapter;
+  h.context.default_MakerSuite.plain = function replaced(service, hash) { return service.snapshot(hash); };
+  h.context.install();
+
+  assert.equal(h.bridge.capability().snapshotCandidates, 2);
+  assert.equal(h.bridge.capability().snapshotHooked, 2);
+  assert.notEqual(h.context.default_MakerSuite.lateAdapter, lateAdapter);
+
+  const response = await h.context.fetch(
+    'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent',
+    { method: 'POST', headers: { 'content-type': 'application/json+protobuf' }, body: '["model",null,null,null,"ticket:late"]' }
+  );
+  assert.equal(await response.text(), '[]');
+  await h.context.default_MakerSuite.lateAdapter({ snapshot: hash => Promise.resolve(hash === 'b'.repeat(64) ? 'ticket:late' : 'ticket:' + hash) }, 'b'.repeat(64));
+  assert.equal(await h.bridge.snapshot('late-hash'), 'ticket:late-hash');
+  assert.equal(h.activeIntervals.size, 0);
+  h.bridge.dispose();
 });

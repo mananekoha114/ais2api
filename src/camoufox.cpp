@@ -1063,7 +1063,16 @@ struct CamoufoxGateway::Impl {
     }
     void dispose_context(std::stop_token token) {
         authorization_cache.clear();
-        if (bidi && !page.empty()) bidi->clear_channel(bridge_channel, page);
+        if (bidi && !page.empty()) {
+            try {
+                const auto handle = bidi->channel_handle(bridge_channel, page, token, 0ms);
+                if (!handle.empty()) {
+                    bidi->call_function("function(bridge) { return bridge.dispose(); }",
+                                        {json::object{{"handle", handle}}}, page, token, 1s);
+                }
+            } catch (...) {}
+            bidi->clear_channel(bridge_channel, page);
+        }
         // Removing the user context closes its page and drops its storage.
         if (!user_context.empty()) bidi->call("browser.removeUserContext", {{"userContext", user_context}}, token);
         user_context.clear(); page.clear(); account_id.clear(); account_fingerprint.clear(); base_template.clear(); models_discovered = false; session_state = {};

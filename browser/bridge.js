@@ -13,6 +13,17 @@
   const fail = message => { throw new Error(message); };
   const snapshotInvocations = new Map();
   const snapshotWrappers = new WeakSet();
+  const nonCandidateExports = new WeakSet();
+  let installTimer = null;
+  function startInstallTimer() {
+    if (installTimer !== null) return;
+    installTimer = setInterval(install, 250);
+  }
+  function stopInstallTimer() {
+    if (installTimer === null) return;
+    clearInterval(installTimer);
+    installTimer = null;
+  }
   const benefit = { tier: 'unknown', authUser: null, expires: 0, retryAt: 0, pending: null, controller: null };
   function selectSnapshotService() {
     if (state.snapshotCall || !state.template) return;
@@ -22,6 +33,7 @@
       if (invocation.ticket === ticket) {
         state.snapshotCall = invocation.call;
         snapshotInvocations.clear();
+        stopInstallTimer();
         return;
       }
     }
@@ -139,8 +151,9 @@
       const fn = descriptor.value;
       if (typeof fn !== 'function') continue;
       if (snapshotWrappers.has(fn)) { ++candidates; ++hooked; continue; }
+      if (nonCandidateExports.has(fn)) continue;
       const source = Function.prototype.toString.call(fn);
-      if (!/\.snapshot\s*(?:\(|\))/.test(source)) continue;
+      if (!/\.snapshot\s*(?:\(|\))/.test(source)) { nonCandidateExports.add(fn); continue; }
       ++candidates;
       if (!descriptor.writable && !descriptor.configurable) continue;
       const wrapped = new Proxy(fn, {
@@ -176,7 +189,7 @@
     state.snapshotHooked = hooked;
     return true;
   }
-  const installTimer = setInterval(install, 250);
+  startInstallTimer();
   globalThis.fetch = async function(input, init) {
     const req = new Request(input, init);
     const url = new URL(req.url);
@@ -312,6 +325,7 @@
     state.template = null;
     state.snapshotCall = null;
     state.templateTransport = null;
+    startInstallTimer();
     // Temporary chat is optional; only activate an explicit inactive control.
     const temporary = [...document.querySelectorAll('button')].find(el => !el.disabled &&
       /^Temporary chat$/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()) &&
@@ -627,7 +641,7 @@
     capability: () => ({ benefitTier: Date.now() < benefit.expires ? benefit.tier : 'unknown', template: state.template ? { body: state.template.body } : null, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', snapshot: !!state.snapshotCall, discovery: !!state.discoveryRequest, templateTransport: state.templateTransport, snapshotCandidates: state.snapshotCandidates, snapshotHooked: state.snapshotHooked }),
     experimentContext: () => state.template ? { url: state.template.url, body: state.template.body, apiKey: state.template.headers['x-goog-api-key'] || '', visitId: state.template.headers['x-aistudio-visit-id'] || '', extension: state.template.headers['x-goog-ext-519733851-bin'] || '', tier: Date.now() < benefit.expires ? benefit.tier : 'unknown', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } : null,
     models: () => state.models,
-    dispose: () => { abort(); benefit.controller?.abort(); clearInterval(installTimer); }
+    dispose: () => { abort(); benefit.controller?.abort(); stopInstallTimer(); }
   };
   publish(bridge);
 })(typeof arguments !== 'undefined' ? arguments[0] : undefined)
