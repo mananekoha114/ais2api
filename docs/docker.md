@@ -130,6 +130,7 @@ docker run --rm ais2api:local id
 | `AIS2API_ADMIN_KEY` | 管理控制台密码；首次启动未设置时随机生成，见[管理密码](#管理密码) |
 | `AIS2API_COOKIE_IMPORT_KEY` | userscript Cookie 导入使用的独立密钥（可选，仅本次运行生效） |
 | `AIS2API_DEFAULT_ACCOUNT_BACKEND` | 新账号与默认路由的浏览器后端（`auto` / `camoufox` / `spidermonkey`，默认 `auto`） |
+| `AIS2API_BROWSER_IDLE_SECONDS` | 浏览器连续空闲多少秒后自动释放以降低 CPU 与内存占用（`0` 或 `10`–`86400`；程序默认 `0`，`compose.yaml` 默认设为 `300`） |
 | `AIS2API_BROWSER_EXECUTABLE` | 浏览器可执行文件 |
 | `AIS2API_PROXY` | 上游代理 |
 | `AIS2API_HEADLESS` | 是否无界面运行，默认 `true` |
@@ -177,6 +178,13 @@ docker run -d --name ais2api \
   - 若只需进程内 SpiderMonkey 后端，可设置 `AIS2API_SETUP_BACKEND=spidermonkey`，首次启动将只准备 `fpgen` 模型并跳过 Camoufox 下载；已提前准备好运行时或不需要自动准备时，可设置 `AIS2API_SKIP_SETUP=1`。
   - 安装失败时服务照常启动，但不就绪；在容器里运行 `ais2api browser update camoufox --yes` 可以重试。
 - Firefox 需要较大的共享内存，请加上 `--shm-size=1g`（`compose.yaml` 已设置 `shm_size`）。
+
+### 无 GPU 服务器的低 CPU 调优
+
+在没有独立 GPU 的 Linux 服务器或容器中，Camoufox 通过 Xvfb 与软件渲染维持 Firefox 158 WebGL 指纹一致性；页面长期常驻时会产生额外的后台渲染与内存开销。可按使用场景选择以下配置：
+
+- **空闲自动回收（`compose.yaml` 默认开启）**：仓库自带的 `compose.yaml` 默认设置 `AIS2API_BROWSER_IDLE_SECONDS: "300"`（空闲 5 分钟）。服务在队列空闲到期后会先写回最新 Cookie，再关闭 Camoufox 与 Xvfb 子进程，让容器空载 CPU 接近 0%，并在新请求到达时自动重新拉起。使用 `docker run` 时可按需加上 `-e AIS2API_BROWSER_IDLE_SECONDS=300`；如果希望浏览器始终保持热启动，将其设为 `0` 即可。
+- **纯进程内 SpiderMonkey 后端**：如果希望在无 GPU 环境下进一步降低 CPU 与磁盘/内存占用，可同时设置 `AIS2API_DEFAULT_ACCOUNT_BACKEND=spidermonkey` 与 `AIS2API_SETUP_BACKEND=spidermonkey`（首次启动仅准备轻量 `fpgen` 模型并跳过约 1.3 GB 的 Camoufox 下载）。
 
 ## 发布镜像
 

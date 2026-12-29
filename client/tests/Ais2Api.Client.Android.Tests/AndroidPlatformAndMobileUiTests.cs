@@ -405,6 +405,54 @@ public sealed class AndroidPlatformAndMobileUiTests
         Assert.Equal(13, acquisitions.Count);
     }
 
+    [Fact]
+    public void WatcherReconnectBackoff_BacksOffOnFastDisconnectsAndResetsAfterStableSession()
+    {
+        Assert.Equal(TimeSpan.FromMilliseconds(500), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(0));
+        Assert.Equal(TimeSpan.FromMilliseconds(500), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(1));
+        Assert.Equal(TimeSpan.FromSeconds(1), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(2));
+        Assert.Equal(TimeSpan.FromSeconds(2), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(3));
+        Assert.Equal(TimeSpan.FromSeconds(5), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(4));
+        Assert.Equal(TimeSpan.FromSeconds(5), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(10));
+        Assert.Equal(TimeSpan.FromSeconds(5), Ais2Api.Client.Core.Settings.WatcherReconnectBackoff.ComputeDelay(int.MaxValue));
+
+        var backoff = new Ais2Api.Client.Core.Settings.WatcherReconnectBackoff();
+        Assert.Equal(0, backoff.ConsecutiveFastDisconnects);
+
+        // Repeated fast disconnects (< 10s) ramp 500ms -> 1s -> 2s -> 5s and stay capped at 5s.
+        Assert.Equal(TimeSpan.FromMilliseconds(500), backoff.NextDelayAfterDisconnect(TimeSpan.FromMilliseconds(200)));
+        Assert.Equal(1, backoff.ConsecutiveFastDisconnects);
+
+        Assert.Equal(TimeSpan.FromSeconds(1), backoff.NextDelayAfterDisconnect(TimeSpan.FromSeconds(9.9)));
+        Assert.Equal(2, backoff.ConsecutiveFastDisconnects);
+
+        Assert.Equal(TimeSpan.FromSeconds(2), backoff.NextDelayAfterFailure());
+        Assert.Equal(3, backoff.ConsecutiveFastDisconnects);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), backoff.NextDelayAfterDisconnect(TimeSpan.Zero));
+        Assert.Equal(4, backoff.ConsecutiveFastDisconnects);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), backoff.NextDelayAfterFailure());
+        Assert.Equal(5, backoff.ConsecutiveFastDisconnects);
+
+        // A stable session (>= 10s) resets the counter and still observes the 500ms floor delay.
+        Assert.Equal(TimeSpan.FromMilliseconds(500), backoff.NextDelayAfterDisconnect(TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, backoff.ConsecutiveFastDisconnects);
+
+        Assert.Equal(TimeSpan.FromMilliseconds(500), backoff.NextDelayAfterDisconnect(TimeSpan.FromMinutes(2)));
+        Assert.Equal(0, backoff.ConsecutiveFastDisconnects);
+
+        // A fast disconnect after reset starts again from 500ms -> 1s.
+        Assert.Equal(TimeSpan.FromMilliseconds(500), backoff.NextDelayAfterDisconnect(TimeSpan.FromMilliseconds(50)));
+        Assert.Equal(1, backoff.ConsecutiveFastDisconnects);
+
+        Assert.Equal(TimeSpan.FromSeconds(1), backoff.NextDelayAfterFailure());
+        Assert.Equal(2, backoff.ConsecutiveFastDisconnects);
+
+        backoff.Reset();
+        Assert.Equal(0, backoff.ConsecutiveFastDisconnects);
+    }
+
     private sealed class TestManualTimeProvider : TimeProvider
     {
         private DateTimeOffset _utcNow = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);

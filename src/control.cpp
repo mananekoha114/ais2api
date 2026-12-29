@@ -5,9 +5,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include "ais2api/runtime.hpp"
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +30,8 @@ constexpr auto io_timeout = std::chrono::seconds(5);
 #ifdef _WIN32
 using Native = HANDLE;
 const Native invalid = INVALID_HANDLE_VALUE;
+using WakeHandle = HANDLE;
+constexpr WakeHandle no_wake = nullptr;
 void close_native(Native h) {
   if (h != invalid && h != nullptr)
     CloseHandle(h);
@@ -97,29 +101,73 @@ struct Event {
       throw Error(500, "control_io", "Cannot create control event");
   }
   ~Event() { CloseHandle(handle); }
+  Event(const Event &) = delete;
+  Event &operator=(const Event &) = delete;
 };
 DWORD complete(Native pipe, OVERLAPPED &operation, Clock::time_point deadline,
-               std::stop_token stop) {
+               std::stop_token stop, WakeHandle stop_event = no_wake) {
   for (;;) {
-    if (stop.stop_requested() || Clock::now() >= deadline) {
+    if (stop.stop_requested()) {
       CancelIoEx(pipe, &operation);
       DWORD ignored{};
       GetOverlappedResult(pipe, &operation, &ignored, TRUE);
-      throw Error(503, "control_timeout", "Local control operation timed out");
+      throw Error(503, "control_stopped", "Local control server stopped");
     }
-    auto wait = WaitForSingleObject(operation.hEvent, 50);
+    DWORD wait_ms = INFINITE;
+    if (deadline != Clock::time_point::max()) {
+      const auto now = Clock::now();
+      if (now >= deadline) {
+        CancelIoEx(pipe, &operation);
+        DWORD ignored{};
+        GetOverlappedResult(pipe, &operation, &ignored, TRUE);
+        throw Error(503, "control_timeout", "Local control operation timed out");
+      }
+      auto remaining =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+      if (remaining.count() <= 0)
+        remaining = std::chrono::milliseconds(1);
+      constexpr auto max_wait = static_cast<long long>(INFINITE - 1);
+      wait_ms = static_cast<DWORD>(std::min<long long>(remaining.count(), max_wait));
+    }
+    DWORD wait = WAIT_FAILED;
+    if (stop_event != nullptr) {
+      HANDLE handles[2] = {operation.hEvent, stop_event};
+      wait = WaitForMultipleObjects(2, handles, FALSE, wait_ms);
+    } else {
+      wait = WaitForSingleObject(operation.hEvent, wait_ms);
+    }
     if (wait == WAIT_OBJECT_0) {
       DWORD bytes = 0;
       if (!GetOverlappedResult(pipe, &operation, &bytes, FALSE))
         throw Error(503, "control_io", "Local control connection closed");
       return bytes;
     }
-    if (wait != WAIT_TIMEOUT)
+    if (stop_event != nullptr && wait == WAIT_OBJECT_0 + 1) {
+      CancelIoEx(pipe, &operation);
+      DWORD ignored{};
+      GetOverlappedResult(pipe, &operation, &ignored, TRUE);
+      throw Error(503, "control_stopped", "Local control server stopped");
+    }
+    if (wait != WAIT_TIMEOUT) {
+      CancelIoEx(pipe, &operation);
+      DWORD ignored{};
+      GetOverlappedResult(pipe, &operation, &ignored, TRUE);
       throw Error(503, "control_io", "Cannot wait for local control operation");
+    }
   }
 }
+void wait_backoff(WakeHandle stop_event, std::chrono::milliseconds duration,
+                  std::stop_token stop) {
+  if (stop.stop_requested())
+    return;
+  if (stop_event != nullptr)
+    WaitForSingleObject(stop_event, static_cast<DWORD>(duration.count()));
+  else
+    std::this_thread::sleep_for(duration);
+}
 void transfer(Native pipe, void *bytes, std::size_t size, bool writing,
-              Clock::time_point deadline, std::stop_token stop) {
+              Clock::time_point deadline, std::stop_token stop,
+              WakeHandle stop_event = no_wake) {
   auto data = static_cast<unsigned char *>(bytes);
   while (size) {
     if (stop.stop_requested())
@@ -137,7 +185,7 @@ void transfer(Native pipe, void *bytes, std::size_t size, bool writing,
     if (!ok) {
       if (GetLastError() != ERROR_IO_PENDING)
         throw Error(503, "control_io", "Local control connection closed");
-      done = complete(pipe, operation, deadline, stop);
+      done = complete(pipe, operation, deadline, stop, stop_event);
     }
     if (!done)
       throw Error(503, "control_io", "Local control connection closed");
@@ -148,10 +196,48 @@ void transfer(Native pipe, void *bytes, std::size_t size, bool writing,
 #else
 using Native = int;
 constexpr Native invalid = -1;
+using WakeHandle = int;
+constexpr WakeHandle no_wake = invalid;
 void close_native(Native fd) {
   if (fd >= 0)
     ::close(fd);
 }
+struct WakePipe {
+  int fds[2] = {invalid, invalid};
+  WakePipe() {
+    if (::pipe(fds) != 0)
+      throw Error(500, "control_io", "Cannot create control wake pipe");
+    for (int i = 0; i < 2; ++i) {
+      const int fd_flags = ::fcntl(fds[i], F_GETFD);
+      const int fl_flags = ::fcntl(fds[i], F_GETFL);
+      if (fd_flags < 0 || ::fcntl(fds[i], F_SETFD, fd_flags | FD_CLOEXEC) < 0 ||
+          fl_flags < 0 || ::fcntl(fds[i], F_SETFL, fl_flags | O_NONBLOCK) < 0) {
+        close_native(fds[0]);
+        close_native(fds[1]);
+        fds[0] = invalid;
+        fds[1] = invalid;
+        throw Error(500, "control_io", "Cannot configure control wake pipe");
+      }
+    }
+  }
+  ~WakePipe() {
+    close_native(fds[0]);
+    close_native(fds[1]);
+  }
+  WakePipe(const WakePipe &) = delete;
+  WakePipe &operator=(const WakePipe &) = delete;
+  int read_fd() const noexcept { return fds[0]; }
+  void signal() noexcept {
+    if (fds[1] < 0)
+      return;
+    const unsigned char byte = 1;
+    for (;;) {
+      const auto rc = ::write(fds[1], &byte, 1);
+      if (rc >= 0 || errno != EINTR)
+        break;
+    }
+  }
+};
 fs::path endpoint(const Config &config) {
   return config.data_dir / "control.sock";
 }
@@ -197,32 +283,76 @@ struct SocketAddress {
   SocketAddress &operator=(const SocketAddress &) = delete;
 };
 void ready(Native fd, short events, Clock::time_point deadline,
-           std::stop_token stop) {
+           std::stop_token stop, WakeHandle wake_fd = no_wake) {
   for (;;) {
     if (stop.stop_requested())
       throw Error(503, "control_stopped", "Local control server stopped");
-    if (Clock::now() >= deadline)
-      throw Error(503, "control_timeout", "Local control operation timed out");
-    pollfd p{fd, events, 0};
-    int rc = ::poll(&p, 1, 50);
+    int timeout_ms = -1;
+    if (deadline != Clock::time_point::max()) {
+      const auto now = Clock::now();
+      if (now >= deadline)
+        throw Error(503, "control_timeout", "Local control operation timed out");
+      auto remaining =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+      if (remaining.count() <= 0)
+        remaining = std::chrono::milliseconds(1);
+      timeout_ms = static_cast<int>(std::min<long long>(
+          remaining.count(), std::numeric_limits<int>::max()));
+    }
+    pollfd fds[2] = {{fd, events, 0}, {wake_fd, POLLIN, 0}};
+    const nfds_t count = wake_fd >= 0 ? 2 : 1;
+    int rc = ::poll(fds, count, timeout_ms);
     if (rc < 0) {
       if (errno == EINTR)
         continue;
       throw Error(503, "control_io", "Local control poll failed");
     }
     if (rc > 0) {
-      if (p.revents & events)
+      if (count == 2 &&
+          (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+        throw Error(503, "control_stopped", "Local control server stopped");
+      if (fds[0].revents & (POLLERR | POLLNVAL))
+        throw Error(503, "control_io", "Local control connection closed");
+      if (fds[0].revents & events)
         return;
-      if (p.revents & (POLLHUP | POLLERR | POLLNVAL))
+      if (fds[0].revents & POLLHUP)
         throw Error(503, "control_io", "Local control connection closed");
     }
   }
 }
+void wait_backoff(WakeHandle wake_fd, std::chrono::milliseconds duration,
+                  std::stop_token stop) {
+  const auto deadline = Clock::now() + duration;
+  for (;;) {
+    if (stop.stop_requested())
+      return;
+    const auto now = Clock::now();
+    if (now >= deadline)
+      return;
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+    const int wait_ms = static_cast<int>(std::min<long long>(
+        std::max<long long>(1, remaining.count()),
+        std::numeric_limits<int>::max()));
+    if (wake_fd >= 0) {
+      pollfd p{wake_fd, POLLIN, 0};
+      const int rc = ::poll(&p, 1, wait_ms);
+      if (rc < 0 && errno == EINTR)
+        continue;
+      if (rc > 0)
+        return;
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+      return;
+    }
+  }
+}
 void transfer(Native fd, void *bytes, std::size_t size, bool writing,
-              Clock::time_point deadline, std::stop_token stop) {
+              Clock::time_point deadline, std::stop_token stop,
+              WakeHandle wake_fd = no_wake) {
   auto data = static_cast<unsigned char *>(bytes);
   while (size) {
-    ready(fd, writing ? POLLOUT : POLLIN, deadline, stop);
+    ready(fd, writing ? POLLOUT : POLLIN, deadline, stop, wake_fd);
     auto n = writing ? ::send(fd, data, size, MSG_NOSIGNAL)
                      : ::recv(fd, data, size, 0);
     if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
@@ -254,7 +384,8 @@ struct Connection {
   Connection &operator=(const Connection &) = delete;
 };
 void send_frame(Native h, const json::object &message,
-                Clock::time_point deadline, std::stop_token stop = {}) {
+                Clock::time_point deadline, std::stop_token stop = {},
+                WakeHandle wake = no_wake) {
   auto data = json::serialize(message);
   if (data.size() > frame_limit)
     throw Error(413, "control_frame_too_large",
@@ -264,13 +395,13 @@ void send_frame(Native h, const json::object &message,
                                       static_cast<unsigned char>(size >> 8),
                                       static_cast<unsigned char>(size >> 16),
                                       static_cast<unsigned char>(size >> 24)};
-  transfer(h, header.data(), header.size(), true, deadline, stop);
-  transfer(h, data.data(), data.size(), true, deadline, stop);
+  transfer(h, header.data(), header.size(), true, deadline, stop, wake);
+  transfer(h, data.data(), data.size(), true, deadline, stop, wake);
 }
 json::object read_frame(Native h, Clock::time_point deadline,
-                        std::stop_token stop = {}) {
+                        std::stop_token stop = {}, WakeHandle wake = no_wake) {
   std::array<unsigned char, 4> header{};
-  transfer(h, header.data(), header.size(), false, deadline, stop);
+  transfer(h, header.data(), header.size(), false, deadline, stop, wake);
   auto size = static_cast<std::uint32_t>(header[0]) |
               (static_cast<std::uint32_t>(header[1]) << 8) |
               (static_cast<std::uint32_t>(header[2]) << 16) |
@@ -279,7 +410,7 @@ json::object read_frame(Native h, Clock::time_point deadline,
     throw Error(413, "control_frame_too_large",
                 "Local control frame must contain 1 byte to 4 MiB");
   std::string data(size, '\0');
-  transfer(h, data.data(), data.size(), false, deadline, stop);
+  transfer(h, data.data(), data.size(), false, deadline, stop, wake);
   boost::system::error_code ec;
   auto value = json::parse(data, ec);
   if (ec || !value.is_object())
@@ -297,10 +428,28 @@ json::object response_error(const Error &error) {
 struct ControlServer::Impl {
   Config config;
   Handler handler;
-  std::jthread worker;
-#ifndef _WIN32
+#ifdef _WIN32
+  Event stop_event_;
+#else
   Native listener = invalid;
+  WakePipe wake_pipe_;
 #endif
+  std::jthread worker;
+  WakeHandle wake_handle() const noexcept {
+#ifdef _WIN32
+    return stop_event_.handle;
+#else
+    return wake_pipe_.read_fd();
+#endif
+  }
+  void signal_stop() noexcept {
+    worker.request_stop();
+#ifdef _WIN32
+    SetEvent(stop_event_.handle);
+#else
+    wake_pipe_.signal();
+#endif
+  }
   Impl(const Config &c, Handler h) : config(c), handler(std::move(h)) {
     secure_directory(config.data_dir);
 #ifndef _WIN32
@@ -349,84 +498,116 @@ struct ControlServer::Impl {
 #endif
     std::promise<void> started;
     auto future = started.get_future();
-    worker = std::jthread([this, &started](std::stop_token stop) {
+    try {
+      worker = std::jthread([this, &started](std::stop_token stop) {
 #ifdef _WIN32
-      bool first = true;
-      for (;;) {
-        if (stop.stop_requested())
-          break;
-        PSECURITY_DESCRIPTOR descriptor = nullptr;
-        try {
-          auto sddl = L"D:P(A;;GA;;;" + current_sid() + L")";
-          if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                  sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
-            throw Error(500, "permissions", "Cannot create named pipe ACL");
-          SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES),
-                                         descriptor, FALSE};
-          Connection pipe(
-              CreateNamedPipeW(endpoint(config).c_str(),
-                               PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
-                                   FILE_FLAG_FIRST_PIPE_INSTANCE,
-                               PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
-                                   PIPE_REJECT_REMOTE_CLIENTS,
-                               1, 65536, 65536, 0, &attributes));
-          LocalFree(descriptor);
-          descriptor = nullptr;
-          if (pipe.handle == invalid)
-            throw Error(409, "control_io", "Cannot create local control pipe");
-          if (first) {
-            started.set_value();
-            first = false;
-          }
-          Event event;
-          OVERLAPPED operation{};
-          operation.hEvent = event.handle;
-          BOOL connected = ConnectNamedPipe(pipe.handle, &operation);
-          if (!connected) {
-            auto error = GetLastError();
-            if (error == ERROR_IO_PENDING)
-              complete(pipe.handle, operation, Clock::time_point::max(), stop);
-            else if (error != ERROR_PIPE_CONNECTED)
-              throw Error(503, "control_io", "Cannot accept control client");
-          }
-          if (!stop.stop_requested())
-            process(pipe.handle, stop);
-          DisconnectNamedPipe(pipe.handle);
-        } catch (...) {
-          if (descriptor)
-            LocalFree(descriptor);
-          if (first) {
-            started.set_exception(std::current_exception());
-            return;
-          }
-          if (stop.stop_requested())
-            return;
-          std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-      }
-#else
-      started.set_value();
-      while (!stop.stop_requested()) {
-        try {
-          ready(listener, POLLIN, Clock::time_point::max(), stop);
-          Connection client(::accept4(listener, nullptr, nullptr,
-                                      SOCK_CLOEXEC | SOCK_NONBLOCK));
-          if (client.handle < 0)
-            continue;
-          if (!same_user(client.handle))
-            continue;
-          process(client.handle, stop);
-        } catch (...) {
+        bool first = true;
+        for (;;) {
           if (stop.stop_requested())
             break;
+          PSECURITY_DESCRIPTOR descriptor = nullptr;
+          try {
+            auto sddl = L"D:P(A;;GA;;;" + current_sid() + L")";
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+              throw Error(500, "permissions", "Cannot create named pipe ACL");
+            SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES),
+                                           descriptor, FALSE};
+            Connection pipe(
+                CreateNamedPipeW(endpoint(config).c_str(),
+                                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                                     FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+                                     PIPE_REJECT_REMOTE_CLIENTS,
+                                 1, 65536, 65536, 0, &attributes));
+            LocalFree(descriptor);
+            descriptor = nullptr;
+            if (pipe.handle == invalid)
+              throw Error(409, "control_io", "Cannot create local control pipe");
+            if (first) {
+              started.set_value();
+              first = false;
+            }
+            Event event;
+            OVERLAPPED operation{};
+            operation.hEvent = event.handle;
+            BOOL connected = ConnectNamedPipe(pipe.handle, &operation);
+            if (!connected) {
+              auto error = GetLastError();
+              if (error == ERROR_IO_PENDING)
+                complete(pipe.handle, operation, Clock::time_point::max(), stop,
+                         stop_event_.handle);
+              else if (error != ERROR_PIPE_CONNECTED)
+                throw Error(503, "control_io", "Cannot accept control client");
+            }
+            if (!stop.stop_requested())
+              process(pipe.handle, stop);
+            DisconnectNamedPipe(pipe.handle);
+          } catch (...) {
+            if (descriptor)
+              LocalFree(descriptor);
+            if (first) {
+              started.set_exception(std::current_exception());
+              return;
+            }
+            if (stop.stop_requested())
+              return;
+            wait_backoff(stop_event_.handle, std::chrono::milliseconds(20),
+                         stop);
+          }
         }
-      }
+#else
+        started.set_value();
+        while (!stop.stop_requested()) {
+          try {
+            ready(listener, POLLIN, Clock::time_point::max(), stop,
+                  wake_pipe_.read_fd());
+            Connection client(::accept4(listener, nullptr, nullptr,
+                                        SOCK_CLOEXEC | SOCK_NONBLOCK));
+            if (client.handle < 0) {
+              const int err = errno;
+              if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR ||
+                  err == ECONNABORTED)
+                continue;
+              if (err == EBADF || err == EINVAL || err == ENOTSOCK)
+                break;
+              // Back off on transient resource exhaustion (EMFILE/ENFILE/ENOMEM/ENOBUFS).
+              wait_backoff(wake_pipe_.read_fd(), std::chrono::milliseconds(50),
+                           stop);
+              continue;
+            }
+            if (!same_user(client.handle))
+              continue;
+            process(client.handle, stop);
+          } catch (const Error &e) {
+            if (stop.stop_requested() || e.code == "control_stopped")
+              break;
+            int so_error = 0;
+            socklen_t so_len = sizeof(so_error);
+            if (listener < 0 ||
+                ::getsockopt(listener, SOL_SOCKET, SO_ERROR, &so_error,
+                             &so_len) != 0)
+              break;
+            wait_backoff(wake_pipe_.read_fd(), std::chrono::milliseconds(20),
+                         stop);
+          } catch (...) {
+            if (stop.stop_requested())
+              break;
+            int so_error = 0;
+            socklen_t so_len = sizeof(so_error);
+            if (listener < 0 ||
+                ::getsockopt(listener, SOL_SOCKET, SO_ERROR, &so_error,
+                             &so_len) != 0)
+              break;
+            wait_backoff(wake_pipe_.read_fd(), std::chrono::milliseconds(20),
+                         stop);
+          }
+        }
 #endif
-    });
-    try {
+      });
       future.get();
     } catch (...) {
-      worker.request_stop();
+      signal_stop();
       if (worker.joinable())
         worker.join();
 #ifndef _WIN32
@@ -441,7 +622,7 @@ struct ControlServer::Impl {
     auto deadline = Clock::now() + io_timeout;
     json::object response;
     try {
-      auto request = read_frame(h, deadline, stop);
+      auto request = read_frame(h, deadline, stop, wake_handle());
       response = handler(request);
     } catch (const Error &e) {
       response = response_error(e);
@@ -454,16 +635,17 @@ struct ControlServer::Impl {
         response =
             response_error(Error(413, "control_frame_too_large",
                                  "Local control response exceeds 4 MiB"));
-      send_frame(h, response, Clock::now() + io_timeout, stop);
+      send_frame(h, response, Clock::now() + io_timeout, stop, wake_handle());
 #ifdef _WIN32
       unsigned char ignored{};
-      transfer(h, &ignored, 1, false, Clock::now() + io_timeout, stop);
+      transfer(h, &ignored, 1, false, Clock::now() + io_timeout, stop,
+               wake_handle());
 #endif
     } catch (...) {
     }
   }
   ~Impl() {
-    worker.request_stop();
+    signal_stop();
     if (worker.joinable())
       worker.join();
 #ifndef _WIN32

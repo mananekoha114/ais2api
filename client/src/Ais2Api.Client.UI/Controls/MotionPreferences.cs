@@ -10,7 +10,8 @@ namespace Ais2Api.Client.UI.Controls;
 
 /// <summary>
 /// Lightweight lock-free motion and smooth-scroll preferences read directly by <see cref="PageHost"/>
-/// and <see cref="SmoothScrollContentPresenter"/> without per-control event subscriptions or allocations.
+/// and <see cref="SmoothScrollContentPresenter"/>, with a low-frequency <see cref="ReducedMotionChanged"/>
+/// notification for live animation controls such as <see cref="ProgressRing"/> and <see cref="SkeletonMotion"/>.
 /// </summary>
 public static class MotionPreferences
 {
@@ -19,10 +20,20 @@ public static class MotionPreferences
     private static int _smoothScrollEnabled = 1;
     private static double _smoothScrollSpeed = 1.0;
 
+    /// <summary>Raised whenever <see cref="ReducedMotion"/> transitions to a different value.</summary>
+    public static event Action? ReducedMotionChanged;
+
     public static bool ReducedMotion
     {
         get => Volatile.Read(ref _reducedMotion) != 0;
-        set => Volatile.Write(ref _reducedMotion, value ? 1 : 0);
+        set
+        {
+            int next = value ? 1 : 0;
+            if (Interlocked.Exchange(ref _reducedMotion, next) != next)
+            {
+                ReducedMotionChanged?.Invoke();
+            }
+        }
     }
 
     public static bool PageTransitionsEnabled
