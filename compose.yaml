@@ -16,10 +16,14 @@ services:
     # Camoufox, the default browser backend, needs more shared memory than
     # Docker's 64 MB.
     shm_size: "1g"
+    # Release the idle Camoufox + Xvfb process after 5 minutes so container CPU
+    # stays near zero when idle (set to "0" to keep the browser warm).
     # The first start generates a random management password and prints it to
     # the container log, unless AIS2API_ADMIN_KEY is set.
-    # environment:
-    #   AIS2API_ADMIN_KEY: "replace-with-a-long-random-value"
-    #   AIS2API_SKIP_SETUP: "1"                # skip automatic runtime download on startup
-    #   AIS2API_SETUP_BACKEND: "spidermonkey"  # camoufox (default) or spidermonkey
-    #   TZ: "Asia/Shanghai"
+    environment:
+      AIS2API_BROWSER_IDLE_SECONDS: "300"
+      # AIS2API_ADMIN_KEY: "replace-with-a-long-random-value"
+      # AIS2API_SKIP_SETUP: "1"                          # skip automatic runtime download on startup
+      # AIS2API_DEFAULT_ACCOUNT_BACKEND: "spidermonkey"  # lowest CPU on headless/no-GPU Linux servers
+      # AIS2API_SETUP_BACKEND: "spidermonkey"            # camoufox (default) or spidermonkey
+      # TZ: "Asia/Shanghai"
