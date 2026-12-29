@@ -192,6 +192,8 @@ class Service {
     explicit Service(Config config, std::unique_ptr<GenerationBackend> backend)
         : config_snapshot_(std::make_shared<const ConfigSnapshot>(std::move(config))),
           journal_(config_snapshot_->cfg.data_dir),
+          token_counter_(std::in_place, 1),
+          bg_pool_(std::in_place, 2),
           store_(config_snapshot_->cfg.data_dir,
                  [this](json::object record) { log(std::move(record)); }),
           prices_(store_, [this] { return this->config(); }, !backend),
@@ -219,10 +221,18 @@ class Service {
         available_.notify_all();
         if (worker_.joinable())
             worker_.join();
-        token_counter_.stop();
-        token_counter_.join();
-        bg_pool_.stop();
-        bg_pool_.join();
+        if (token_counter_) {
+            token_counter_->stop();
+            token_counter_->join();
+            // Destroy queued co_spawn operations before io_context leaves scope;
+            // thread_pool::stop()+join() leaves unexecuted handlers until ~thread_pool().
+            token_counter_.reset();
+        }
+        if (bg_pool_) {
+            bg_pool_->stop();
+            bg_pool_->join();
+            bg_pool_.reset();
+        }
         gateway_->close();
         gateway_->set_log_sink({});
         prices_.stop();
@@ -249,9 +259,9 @@ class Service {
     }
     // Local token counting runs here, off the HTTP thread and outside the
     // generation queue.
-    net::thread_pool::executor_type count_executor() { return token_counter_.get_executor(); }
+    net::thread_pool::executor_type count_executor() { return token_counter_->get_executor(); }
     // Blocking admin/SQLite/disk work runs here instead of stalling io_context(1).
-    net::thread_pool::executor_type bg_executor() { return bg_pool_.get_executor(); }
+    net::thread_pool::executor_type bg_executor() { return bg_pool_->get_executor(); }
     // Readiness cache (2s TTL + instant invalidation on any config or state.sqlite3 mutation).
     std::optional<bool> cached_ready() {
         const auto cfg_epoch = config_epoch_.load(std::memory_order_acquire);
@@ -998,8 +1008,8 @@ class Service {
     std::optional<Config> pending_config_;
     logs::Journal journal_;
     net::thread_pool log_writer_{1};
-    net::thread_pool token_counter_{1};
-    net::thread_pool bg_pool_{2};
+    std::optional<net::thread_pool> token_counter_;
+    std::optional<net::thread_pool> bg_pool_;
     std::mutex stop_callback_mutex_;
     std::function<void()> stop_callback_;
     std::atomic<unsigned> pending_logs_{0};
