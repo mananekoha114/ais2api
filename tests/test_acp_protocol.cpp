@@ -1447,3 +1447,144 @@ TEST_CASE("Vault import_store is atomic on invalid account and normalizes valid 
     CHECK(fp2.seed == 67890);
     CHECK(dst_store.benefit_tier("acc_valid_2") == "ultra");
 }
+
+TEST_CASE("ACP logs.tail handles concurrent cancel, stream ID reuse, and live remote revocation",
+          "[acp][logs][ws]") {
+    AcpTestServer server(true);
+
+    IpcClient ipc(acp::local_endpoint_address(server.config));
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::hello, 0,
+        json::object{{"version", 2},
+                     {"client_name", "ipc-tail"},
+                     {"client_version", "1.0"},
+                     {"client_nonce", random_hex(32)}}));
+    REQUIRE(ipc.read_frame().header.type == acp::FrameType::hello_ack);
+
+    // Seed several journal entries so limit=1 keeps background tail reads active.
+    for (int i = 0; i < 6; ++i) {
+        auto patch = ipc.rpc(static_cast<std::uint32_t>(681 + 2 * i), "domain.config.patch",
+                             json::object{{"patch", json::object{{"limits", json::object{{"queue_size", 8 + i}}}}}});
+        REQUIRE(patch.at("ok") == true);
+    }
+
+    // 1. Start logs.tail with limit=1 (immediate bg_pool_ follow-up reads) and cancel while active.
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 701,
+        json::object{{"method", "logs.tail"},
+                     {"params", json::object{{"cursor", "0"}, {"limit", 1}}}}));
+    // Trigger another journal write and cancel right away while bg reads are in flight.
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 703,
+        json::object{{"method", "domain.config.patch"},
+                     {"params", json::object{{"patch", json::object{{"limits", json::object{{"queue_size", 15}}}}}}}}));
+    ipc.write_raw(acp::encode_frame(acp::FrameType::cancel_stream, 701, "{}"));
+
+    bool cancelled_701 = false;
+    bool patch_703 = false;
+    for (int i = 0; i < 80 && !(cancelled_701 && patch_703); ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 701) {
+            auto obj = json::parse(f.payload).as_object();
+            CHECK(obj.at("ok") == true);
+            CHECK(obj.at("data").as_object().at("cancelled") == true);
+            cancelled_701 = true;
+        } else if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 703) {
+            CHECK(json::parse(f.payload).as_object().at("ok") == true);
+            patch_703 = true;
+        }
+    }
+    CHECK(cancelled_701);
+    CHECK(patch_703);
+
+    // Give any in-flight background read a moment to post back, then verify no stale
+    // stream_chunk for 701 arrives before an unrelated RPC response.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 705,
+        json::object{{"method", "domain.status"}, {"params", json::object{}}}));
+    bool got_705 = false;
+    bool stale_chunk_701 = false;
+    for (int i = 0; i < 40 && !got_705; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::stream_chunk && f.header.stream_id == 701)
+            stale_chunk_701 = true;
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 705) {
+            CHECK(json::parse(f.payload).as_object().at("ok") == true);
+            got_705 = true;
+        }
+    }
+    CHECK(got_705);
+    CHECK_FALSE(stale_chunk_701);
+
+    // Reuse stream_id 701 immediately for a new logs.tail and verify it still streams & cancels cleanly.
+    ipc.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 701,
+        json::object{{"method", "logs.tail"},
+                     {"params", json::object{{"cursor", "0"}, {"limit", 50}}}}));
+    bool got_reused_chunk = false;
+    for (int i = 0; i < 40 && !got_reused_chunk; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::stream_chunk && f.header.stream_id == 701)
+            got_reused_chunk = true;
+    }
+    CHECK(got_reused_chunk);
+    ipc.write_raw(acp::encode_frame(acp::FrameType::cancel_stream, 701, "{}"));
+    bool reused_cancelled = false;
+    for (int i = 0; i < 40 && !reused_cancelled; ++i) {
+        auto f = ipc.read_frame();
+        if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 701) {
+            CHECK(json::parse(f.payload).as_object().at("data").as_object().at("cancelled") == true);
+            reused_cancelled = true;
+        }
+    }
+    CHECK(reused_cancelled);
+
+    // 2. Remote WS session with active bg logs.tail is revoked cleanly when admin_key rotates.
+    WsAcpClient ws_tail(server.config.port);
+    const std::string cnonce = random_hex(32);
+    ws_tail.write_raw(acp::encode_json_frame(
+        acp::FrameType::hello, 0,
+        json::object{{"version", 2},
+                     {"client_name", "ws-tail"},
+                     {"client_version", "1.0"},
+                     {"client_nonce", cnonce}}));
+    auto hack = ws_tail.read_frame();
+    REQUIRE(hack.header.type == acp::FrameType::hello_ack);
+    const auto hobj = json::parse(hack.payload).as_object();
+    const auto hmac = acp::compute_auth_hmac(server.admin, string_or(hobj, "server_nonce"),
+                                             hobj.at("server_time").as_int64(), cnonce);
+    ws_tail.write_raw(acp::encode_json_frame(acp::FrameType::auth, 0, json::object{{"hmac", hmac}}));
+    auto aack = ws_tail.read_frame();
+    REQUIRE(aack.header.type == acp::FrameType::auth_ack);
+    REQUIRE(json::parse(aack.payload).as_object().at("ok") == true);
+
+    ws_tail.write_raw(acp::encode_json_frame(
+        acp::FrameType::rpc_request, 711,
+        json::object{{"method", "logs.tail"},
+                     {"params", json::object{{"cursor", "0"}, {"limit", 1}}}}));
+
+    // Rotate admin_key over IPC while ws_tail has active background reads.
+    auto rotate = ipc.rpc(713, "domain.config.patch",
+                          json::object{{"patch", json::object{{"admin_key", "RotatedTailPass-" + random_hex(8)}}}});
+    REQUIRE(rotate.at("ok") == true);
+
+    bool ws_terminated = false;
+    try {
+        for (int i = 0; i < 64; ++i) {
+            auto f = ws_tail.read_frame();
+            if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == 711) {
+                auto obj = json::parse(f.payload).as_object();
+                if (obj.at("ok") == false) {
+                    CHECK(string_or(obj.at("error").as_object(), "code") == "admin_http_disabled");
+                    ws_terminated = true;
+                    break;
+                }
+            }
+        }
+    } catch (...) {
+        ws_terminated = true;
+    }
+    CHECK(ws_terminated);
+    CHECK(ipc.rpc(715, "domain.status").at("ok") == true);
+}

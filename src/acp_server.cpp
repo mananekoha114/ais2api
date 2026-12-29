@@ -1426,7 +1426,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
 
         void schedule_logs_tail(std::shared_ptr<TailStream> tail, bool immediate) {
             auto server = owner_.lock();
-            if (!server || closed_ || tail->cancelled) return;
+            if (!server || closed_ || revoked_ || tail->cancelled) return;
             const bool wake_now =
                 immediate || (tail->use_journal && tail->dirty.exchange(false, std::memory_order_acquire));
             tail->timer->expires_after(wake_now ? 1ms : (tail->use_journal ? 5s : 200ms));
@@ -1437,7 +1437,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 if (tail->cancelled) return;
                 if (ec && ec != net::error::operation_aborted) return;
                 auto self = weak_self.lock();
-                if (!self || self->closed_) return;
+                if (!self || self->closed_ || self->revoked_) return;
                 auto srv = self->owner_.lock();
                 if (!srv || srv->stopped_ || srv->host_.stopping()) {
                     self->stop_tail_stream(srv.get(), tail);
@@ -1459,35 +1459,86 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                                             "Remote management session ended"))));
                     return;
                 }
-                try {
-                    if (tail->use_journal)
-                        tail->dirty.store(false, std::memory_order_release);
-                    auto batch = tail->use_journal
-                                     ? srv->host_.journal().read(tail->cursor, tail->limit, tail->filter)
-                                     : read_log_source(cfg.data_dir, tail->source, tail->cursor);
-                    const auto next = string_or(batch, "next_cursor");
-                    const bool has_data = tail->use_journal
-                        ? (batch.if_contains("entries") && batch.at("entries").is_array() &&
-                           !batch.at("entries").as_array().empty())
-                        : !string_or(batch, "data").empty();
-                    if (has_data) {
-                        self->send_frame(
-                            encode_json_frame(FrameType::stream_chunk, tail->stream_id, batch));
+                // Clear dirty before offloading the read so any journal write
+                // arriving during the background read sets dirty again and
+                // triggers an immediate follow-up read when rescheduling.
+                if (tail->use_journal)
+                    tail->dirty.store(false, std::memory_order_release);
+                const bool use_journal = tail->use_journal;
+                auto cursor = tail->cursor;
+                const auto limit = tail->limit;
+                auto filter = tail->filter;
+                auto data_dir = cfg.data_dir;
+                auto source = tail->source;
+                std::weak_ptr<Impl> weak_srv = self->owner_;
+                std::weak_ptr<TailStream> weak_tail = tail;
+                net::post(srv->bg_pool_, [weak_self, weak_srv, weak_tail, use_journal,
+                                          cursor = std::move(cursor), limit,
+                                          filter = std::move(filter),
+                                          data_dir = std::move(data_dir),
+                                          source = std::move(source)]() mutable {
+                    auto bg_srv = weak_srv.lock();
+                    if (!bg_srv || bg_srv->stopped_) return;
+                    std::optional<json::object> batch;
+                    std::optional<Error> err;
+                    try {
+                        batch = use_journal
+                                    ? bg_srv->host_.journal().read(cursor, limit, filter)
+                                    : read_log_source(data_dir, source, cursor);
+                    } catch (const Error &e) {
+                        err = e;
+                    } catch (...) {
+                        err = Error(500, "internal", "Log tail failed");
                     }
-                    if (!next.empty()) tail->cursor = next;
-                    self->schedule_logs_tail(tail, bool_or(batch, "has_more", false));
-                } catch (const Error &err) {
-                    self->stop_tail_stream(srv.get(), tail);
-                    self->tail_streams_.erase(tail->stream_id);
-                    self->send_frame(encode_json_frame(FrameType::rpc_response, tail->stream_id,
-                                                       error_payload(err)));
-                } catch (...) {
-                    self->stop_tail_stream(srv.get(), tail);
-                    self->tail_streams_.erase(tail->stream_id);
-                    self->send_frame(encode_json_frame(
-                        FrameType::rpc_response, tail->stream_id,
-                        error_payload(Error(500, "internal", "Log tail failed"))));
-                }
+                    net::post(bg_srv->io_, [weak_self, weak_tail, batch = std::move(batch),
+                                            err = std::move(err)]() mutable {
+                        auto io_self = weak_self.lock();
+                        if (!io_self || io_self->closed_ || io_self->revoked_) return;
+                        auto active_tail = weak_tail.lock();
+                        if (!active_tail || active_tail->cancelled) return;
+                        auto io_srv = io_self->owner_.lock();
+                        if (!io_srv || io_srv->stopped_ || io_srv->host_.stopping()) {
+                            io_self->stop_tail_stream(io_srv.get(), active_tail);
+                            io_self->tail_streams_.erase(active_tail->stream_id);
+                            io_self->send_frame(encode_json_frame(
+                                FrameType::rpc_response, active_tail->stream_id,
+                                ok_payload(json::object{{"cancelled", true}})));
+                            return;
+                        }
+                        if (!io_self->local_ipc_) {
+                            const auto current_cfg = io_srv->host_.config();
+                            if (!current_cfg.admin_http_enabled || current_cfg.admin_key.empty() ||
+                                sha256(current_cfg.admin_key) != io_self->session_admin_key_hash_) {
+                                io_self->stop_tail_stream(io_srv.get(), active_tail);
+                                io_self->tail_streams_.erase(active_tail->stream_id);
+                                io_self->send_frame(encode_json_frame(
+                                    FrameType::rpc_response, active_tail->stream_id,
+                                    error_payload(Error(403, "admin_http_disabled",
+                                                        "Remote management session ended"))));
+                                return;
+                            }
+                        }
+                        if (err) {
+                            io_self->stop_tail_stream(io_srv.get(), active_tail);
+                            io_self->tail_streams_.erase(active_tail->stream_id);
+                            io_self->send_frame(encode_json_frame(
+                                FrameType::rpc_response, active_tail->stream_id,
+                                error_payload(*err)));
+                            return;
+                        }
+                        const auto next = string_or(*batch, "next_cursor");
+                        const bool has_data = active_tail->use_journal
+                            ? (batch->if_contains("entries") && batch->at("entries").is_array() &&
+                               !batch->at("entries").as_array().empty())
+                            : !string_or(*batch, "data").empty();
+                        if (has_data) {
+                            io_self->send_frame(encode_json_frame(
+                                FrameType::stream_chunk, active_tail->stream_id, *batch));
+                        }
+                        if (!next.empty()) active_tail->cursor = next;
+                        io_self->schedule_logs_tail(active_tail, bool_or(*batch, "has_more", false));
+                    });
+                });
             });
         }
 
@@ -2164,24 +2215,40 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
     }
 #else
     void begin_unix_accept() {
-        if (stopped_ || !unix_acceptor_) return;
+        if (stopped_ || !unix_acceptor_ || !unix_acceptor_->is_open()) return;
         std::weak_ptr<Impl> weak_self = shared_from_this();
         unix_acceptor_->async_accept(
             [weak_self](const boost::system::error_code &ec,
                         net::local::stream_protocol::socket sock) {
                 auto self = weak_self.lock();
                 if (!self || self->stopped_) return;
-                if (!ec) {
-                    const bool uid_ok = verify_unix_peer_uid(sock.native_handle());
-                    if (!uid_ok || self->ipc_sessions_.fetch_add(1) >= kMaxSessionsPerTransport) {
-                        if (uid_ok) self->ipc_sessions_.fetch_sub(1);
-                        boost::system::error_code ignored;
-                        sock.close(ignored);
-                    } else {
-                        auto session = std::make_shared<UnixSession>(self, std::move(sock));
-                        self->sessions_[session.get()] = session;
-                        session->start();
+                if (ec) {
+                    if (ec == net::error::operation_aborted ||
+                        !self->unix_acceptor_ || !self->unix_acceptor_->is_open() ||
+                        ec == net::error::bad_descriptor ||
+                        ec == net::error::invalid_argument ||
+                        ec == net::error::not_socket) {
+                        return;
                     }
+                    // Transient accept failure (e.g. EMFILE/ENFILE): back off
+                    // before retrying so the single-threaded io_context never spins.
+                    auto timer = std::make_shared<net::steady_timer>(self->io_, 50ms);
+                    timer->async_wait([weak_self, timer](const boost::system::error_code &wait_ec) {
+                        if (wait_ec) return;
+                        if (auto again = weak_self.lock(); again && !again->stopped_)
+                            again->begin_unix_accept();
+                    });
+                    return;
+                }
+                const bool uid_ok = verify_unix_peer_uid(sock.native_handle());
+                if (!uid_ok || self->ipc_sessions_.fetch_add(1) >= kMaxSessionsPerTransport) {
+                    if (uid_ok) self->ipc_sessions_.fetch_sub(1);
+                    boost::system::error_code ignored;
+                    sock.close(ignored);
+                } else {
+                    auto session = std::make_shared<UnixSession>(self, std::move(sock));
+                    self->sessions_[session.get()] = session;
+                    session->start();
                 }
                 self->begin_unix_accept();
             });

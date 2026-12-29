@@ -292,3 +292,31 @@ TEST_CASE("child_overrides round-trips every non-version key of Config::to_json 
   const auto reloaded = Config::load(base.config_file);
   CHECK(reloaded.to_json() == modified.to_json());
 }
+
+TEST_CASE("ControlServer shuts down promptly without idle polling delay", "[control]") {
+  RuntimeDirectory directory;
+  auto config = directory.config();
+  std::chrono::milliseconds total_stop{0};
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    auto server = std::make_unique<ControlServer>(
+        config, [cycle](const json::object &command) {
+          return json::object{{"cycle", cycle}, {"echo", command}};
+        });
+    const auto reply = local_call(config, {{"ping", cycle}});
+    REQUIRE(reply.at("cycle").as_int64() == cycle);
+    // Allow the worker thread to park in its blocking idle wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const auto t0 = Clock::now();
+    server.reset();
+    total_stop += std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0);
+  }
+  // Event/pipe wake should complete almost instantaneously across all 3 cycles.
+  CHECK(total_stop < std::chrono::milliseconds(300));
+  try {
+    local_call(config, {{"command", "status"}});
+    FAIL("expected stopped control server to reject local_call");
+  } catch (const Error &e) {
+    CHECK(e.status == 503);
+    CHECK(e.code == "not_running");
+  }
+}
