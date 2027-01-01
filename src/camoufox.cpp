@@ -1145,7 +1145,7 @@ struct CamoufoxGateway::Impl {
   const links = [...document.querySelectorAll('a[href*="accounts.google.com"], a[href*="myaccount.google.com"]')];
   const labelled = [...document.querySelectorAll('[data-email], [aria-label*="@"], img[alt*="@"]')];
   let identity = null;
-  try { if (bridge) { const i = bridge.identity(); identity = { login: i.login, ready: i.ready, identityReady: i.identityReady, ambiguous: i.identityAmbiguous, email: !!i.email, welcomeContinued: i.welcomeContinued }; } } catch (error) { identity = String(error); }
+  try { if (bridge) { const i = bridge.identity(); identity = { login: i.login, regionBlocked: i.regionBlocked, accountUnsupported: i.accountUnsupported, ready: i.ready, identityReady: i.identityReady, ambiguous: i.identityAmbiguous, email: !!i.email, welcomeContinued: i.welcomeContinued }; } } catch (error) { identity = String(error); }
   return { page: location.origin + location.pathname, title: document.title, readyState: document.readyState,
     visibility: document.visibilityState, bridge: !!bridge, identity, accountLinks: links.length,
     accountLinksWithEmail: links.filter(a => /@/.test((a.getAttribute('aria-label') || '') + (a.getAttribute('data-email') || ''))).length,
@@ -1219,7 +1219,14 @@ struct CamoufoxGateway::Impl {
         }
         if (!verified_session) {
             phase = "account_identity";
-            await_account_identity(account, token, !identity_only);
+            try {
+                await_account_identity(account, token, !identity_only);
+            } catch (const Error& error) {
+                if (error.code == "region_blocked" || error.code == "account_unsupported") {
+                    try { dispose_context({}); } catch (...) { close(); }
+                }
+                throw;
+            }
         }
         if (!bootstrap || !base_template.empty()) return;
         phase = "bootstrap_prepare";
@@ -1263,6 +1270,12 @@ struct CamoufoxGateway::Impl {
                 }
                 pause(token, 150ms);
             }
+        } catch (const Error& error) {
+            try { call_bridge("function(bridge) { return bridge.finishBootstrap(); }", {}, {}, 2s); } catch (...) {}
+            if (error.code == "region_blocked" || error.code == "account_unsupported") {
+                try { dispose_context({}); } catch (...) { close(); }
+            }
+            throw;
         } catch (...) {
             try { call_bridge("function(bridge) { return bridge.finishBootstrap(); }", {}, {}, 2s); } catch (...) {}
             throw;

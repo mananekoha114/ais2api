@@ -51,6 +51,9 @@ function harness(options = {}) {
       }
       ++fetches;
       if (options.observeFetch) options.observeFetch(input, init);
+      if (url.includes('/GetLoggingContext') && options.loggingFetch) {
+        return options.loggingFetch(input, init);
+      }
       if (url.includes('/ListModels')) {
         if (options.discoveryFetch) return options.discoveryFetch(input, init);
         return new Response(JSON.stringify([[['models/live-model', null, null, 'Live Model', 'Returned by RPC', 123, 45, ['generateContent']]]]));
@@ -1081,4 +1084,277 @@ test('dynamically added late candidate exports on default_MakerSuite are still h
   assert.equal(await h.bridge.snapshot('late-hash'), 'ticket:late-hash');
   assert.equal(h.activeIntervals.size, 0);
   h.bridge.dispose();
+});
+
+const loggingContextUrl = 'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetLoggingContext';
+
+test('fetch GetLoggingContext passively detects Region not supported without mutating response', async () => {
+  for (const [label, url, body] of [
+    ['plain array', loggingContextUrl, '[7,"Region not supported."]'],
+    ['anti-XSSI prefix with query', loggingContextUrl + '?authuser=0', "  )]}'\n[7,\"Region not supported.\"]"]
+  ]) {
+    const h = harness({ loggingFetch: () => new Response(body, { status: 403, headers: { 'content-type': 'application/json+protobuf' } }) });
+    assert.equal(h.bridge.identity().regionBlocked, false, label);
+    assert.equal(h.bridge.identity().accountUnsupported, false, label);
+    const res = await h.context.fetch(url, { method: 'POST', body: '[]' });
+    assert.equal(h.fetches(), 1, 'GetLoggingContext must not be intercepted: ' + label);
+    assert.equal(res.status, 403, label);
+    assert.equal(await res.text(), body, 'original response body must stay untouched: ' + label);
+    await waitFor(() => h.bridge.identity().regionBlocked === true, 'regionBlocked from fetch (' + label + ')');
+    assert.equal(h.bridge.identity().regionBlocked, true, label);
+    assert.equal(h.bridge.identity().accountUnsupported, false, label);
+    h.bridge.dispose();
+  }
+
+  // URL-based available-regions detection stays intact when loggingError is null.
+  const h = harness();
+  h.context.location.href = 'https://aistudio.google.com/available-regions';
+  assert.equal(h.bridge.identity().regionBlocked, true);
+  assert.equal(h.bridge.identity().accountUnsupported, false);
+  h.bridge.dispose();
+});
+
+test('fetch GetLoggingContext passively detects Account not supported without mutating response', async () => {
+  for (const [label, body] of [
+    ['plain array', '[7,"Account not supported."]'],
+    ['mixed case with anti-XSSI prefix', ")]}'\r\n[7,\"ACCOUNT NOT SUPPORTED for this account.\"]"]
+  ]) {
+    const h = harness({ loggingFetch: () => new Response(body, { status: 403, headers: { 'content-type': 'application/json+protobuf' } }) });
+    const res = await h.context.fetch(loggingContextUrl, { method: 'POST', body: '[]' });
+    assert.equal(h.fetches(), 1, label);
+    assert.equal(res.status, 403, label);
+    assert.equal(await res.text(), body, label);
+    await waitFor(() => h.bridge.identity().accountUnsupported === true, 'accountUnsupported from fetch (' + label + ')');
+    assert.equal(h.bridge.identity().accountUnsupported, true, label);
+    assert.equal(h.bridge.identity().regionBlocked, false, label);
+    h.bridge.dispose();
+  }
+});
+
+test('XMLHttpRequest GetLoggingContext passively detects Code 7 for text and json responses', () => {
+  // Default / text responseType -> region_blocked, listeners still receive original response.
+  {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    const body = '[7,"Region not supported."]';
+    let onloadBody = null, listenerBody = null;
+    xhr.open('POST', loggingContextUrl);
+    xhr.onload = () => { onloadBody = xhr.responseText; };
+    xhr.addEventListener('load', () => { listenerBody = xhr.responseText; });
+    xhr.send('[]');
+    assert.equal(xhr.sent, true, 'GetLoggingContext XHR must pass through to native send');
+    xhr.responseText = body;
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.equal(onloadBody, body);
+    assert.equal(listenerBody, body);
+    assert.equal(h.bridge.identity().regionBlocked, true);
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+    h.bridge.dispose();
+  }
+
+  // Explicit responseType = 'text' with anti-XSSI prefix -> account_unsupported.
+  {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    const body = ")]}'\n[7,\"Account not supported.\"]";
+    let received = null;
+    xhr.open('POST', loggingContextUrl + '?%24httpHeaders=x');
+    xhr.responseType = 'text';
+    xhr.onload = () => { received = xhr.responseText; };
+    xhr.send('[]');
+    assert.equal(xhr.sent, true);
+    xhr.responseText = body;
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.equal(received, body);
+    assert.equal(h.bridge.identity().accountUnsupported, true);
+    assert.equal(h.bridge.identity().regionBlocked, false);
+    h.bridge.dispose();
+  }
+
+  // responseType = 'json' -> region_blocked & account_unsupported without reading responseText.
+  for (const [payload, expectedRegion, expectedAccount] of [
+    [[7, 'Region not supported.'], true, false],
+    [[7, 'Account not supported.'], false, true]
+  ]) {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    let received = null;
+    xhr.open('POST', loggingContextUrl);
+    xhr.responseType = 'json';
+    Object.defineProperty(xhr, 'responseText', {
+      configurable: true,
+      get() { throw new h.context.DOMException('Response is not text', 'InvalidStateError'); }
+    });
+    xhr.onload = () => { received = xhr.response; };
+    xhr.send('[]');
+    assert.equal(xhr.sent, true);
+    xhr.response = payload;
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.deepEqual(received, payload);
+    assert.equal(h.bridge.identity().regionBlocked, expectedRegion);
+    assert.equal(h.bridge.identity().accountUnsupported, expectedAccount);
+    h.bridge.dispose();
+  }
+
+  // Non-text/non-json responseType (e.g. arraybuffer) is safely ignored without throwing.
+  {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    xhr.open('POST', loggingContextUrl);
+    xhr.responseType = 'arraybuffer';
+    Object.defineProperty(xhr, 'responseText', {
+      configurable: true,
+      get() { throw new h.context.DOMException('Response is not text', 'InvalidStateError'); }
+    });
+    xhr.send('[]');
+    xhr.response = new Uint8Array([1, 2, 3]).buffer;
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.equal(h.bridge.identity().regionBlocked, false);
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+    h.bridge.dispose();
+  }
+
+  // Reusing an XHR whose GetLoggingContext never loaded must not inspect a later unrelated request.
+  {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    xhr.open('POST', loggingContextUrl);
+    xhr.send('[]');
+    xhr.abort();
+    xhr.open('POST', 'https://example.com/other');
+    xhr.send('[]');
+    xhr.responseText = '[7,"Region not supported."]';
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.equal(h.bridge.identity().regionBlocked, false);
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+    h.bridge.dispose();
+  }
+});
+
+test('GetLoggingContext ignores non-code-7, normal 200, malformed, and non-matching URL responses', async () => {
+  const cases = [
+    ['normal 200 array', loggingContextUrl, '[[1,true,"en"]]', 200],
+    ['empty array', loggingContextUrl, '[]', 200],
+    ['non-code-7 matching text', loggingContextUrl, '[3,"Region not supported."]', 400],
+    ['code-7 unrelated message', loggingContextUrl, '[7,"Permission denied."]', 403],
+    ['code-7 non-string message', loggingContextUrl, '[7,123]', 403],
+    ['malformed json', loggingContextUrl, 'not-json', 500],
+    ['empty body', loggingContextUrl, '', 200],
+    ['xssi prefix only', loggingContextUrl, ")]}'\n", 200],
+    ['wrong host', 'https://example.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetLoggingContext', '[7,"Region not supported."]', 403],
+    ['wrong scheme', 'http://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetLoggingContext', '[7,"Account not supported."]', 403]
+  ];
+  for (const [label, url, body, status] of cases) {
+    const h = harness({ loggingFetch: () => new Response(body, { status }) });
+    const res = await h.context.fetch(url, { method: 'POST', body: '[]' });
+    assert.equal(await res.text(), body, label);
+    await tick();
+    assert.equal(h.bridge.identity().regionBlocked, false, label);
+    assert.equal(h.bridge.identity().accountUnsupported, false, label);
+    h.bridge.dispose();
+  }
+
+  // Response without clone() (or throwing clone()) still resolves unmodified.
+  {
+    const fakeRes = { ok: true, status: 200, clone() { throw new Error('clone failed'); } };
+    const h = harness({ loggingFetch: () => fakeRes });
+    const res = await h.context.fetch(loggingContextUrl, { method: 'POST', body: '[]' });
+    assert.equal(res, fakeRes);
+    assert.equal(h.bridge.identity().regionBlocked, false);
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+    h.bridge.dispose();
+  }
+
+  // Normal XHR 200 response keeps both flags false.
+  {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    xhr.open('POST', loggingContextUrl);
+    xhr.send('[]');
+    xhr.responseText = '[[1,true]]';
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.equal(h.bridge.identity().regionBlocked, false);
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+    h.bridge.dispose();
+  }
+});
+
+test('bootstrap preserves GetLoggingContext loggingError while dispose clears it and ignores late responses', async () => {
+  // bootstrap() must preserve region_blocked so late Code 7 verdicts are never erased.
+  {
+    const body = '[7,"Region not supported."]';
+    const h = harness({ loggingFetch: () => new Response(body, { status: 403 }) });
+    page(h);
+
+    const res = await h.context.fetch(loggingContextUrl, { method: 'POST', body: '[]' });
+    assert.equal(await res.text(), body);
+    await waitFor(() => h.bridge.identity().regionBlocked === true, 'initial regionBlocked');
+    assert.equal(h.bridge.identity().regionBlocked, true);
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+
+    assert.equal(h.bridge.bootstrap(), true);
+    assert.equal(h.bridge.identity().regionBlocked, true, 'bootstrap must preserve regionBlocked');
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+    h.bridge.finishBootstrap();
+
+    h.bridge.dispose();
+    assert.equal(h.bridge.identity().regionBlocked, false, 'dispose must clear regionBlocked');
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+  }
+
+  // bootstrap() must also preserve account_unsupported, and dispose() clears it.
+  {
+    const body = '[7,"Account not supported."]';
+    const h = harness({ loggingFetch: () => new Response(body, { status: 403 }) });
+    page(h);
+
+    const res = await h.context.fetch(loggingContextUrl, { method: 'POST', body: '[]' });
+    assert.equal(await res.text(), body);
+    await waitFor(() => h.bridge.identity().accountUnsupported === true, 'initial accountUnsupported');
+    assert.equal(h.bridge.identity().accountUnsupported, true);
+    assert.equal(h.bridge.identity().regionBlocked, false);
+
+    assert.equal(h.bridge.bootstrap(), true);
+    assert.equal(h.bridge.identity().accountUnsupported, true, 'bootstrap must preserve accountUnsupported');
+    assert.equal(h.bridge.identity().regionBlocked, false);
+    h.bridge.finishBootstrap();
+
+    h.bridge.dispose();
+    assert.equal(h.bridge.identity().accountUnsupported, false, 'dispose must clear accountUnsupported');
+    assert.equal(h.bridge.identity().regionBlocked, false);
+  }
+
+  // In-flight fetch clone resolving after dispose() must not re-set loggingError.
+  {
+    let streamController;
+    const h = harness({
+      loggingFetch: () => new Response(new ReadableStream({
+        start(controller) { streamController = controller; }
+      }), { status: 403 })
+    });
+
+    const res = await h.context.fetch(loggingContextUrl, { method: 'POST', body: '[]' });
+    h.bridge.dispose();
+
+    const body = '[7,"Region not supported."]';
+    streamController.enqueue(new TextEncoder().encode(body));
+    streamController.close();
+    assert.equal(await res.text(), body, 'caller still receives untouched response');
+    await tick();
+    assert.equal(h.bridge.identity().regionBlocked, false, 'late fetch clone after dispose must not set regionBlocked');
+    assert.equal(h.bridge.identity().accountUnsupported, false);
+  }
+
+  // Late XHR load after dispose() must not set loggingError.
+  {
+    const h = harness();
+    const xhr = new h.context.XMLHttpRequest();
+    xhr.open('POST', loggingContextUrl);
+    xhr.send('[]');
+    h.bridge.dispose();
+    xhr.responseText = '[7,"Account not supported."]';
+    xhr.dispatchEvent(new h.context.Event('load'));
+    assert.equal(h.bridge.identity().accountUnsupported, false, 'late XHR load after dispose must not set accountUnsupported');
+    assert.equal(h.bridge.identity().regionBlocked, false);
+  }
 });

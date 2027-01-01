@@ -27,6 +27,7 @@ browser_detail::IdentityVerdict browser_detail::identity_verdict(const json::obj
 void browser_detail::check_identity(const json::object& identity, bool allow_login) {
     if (bool_or(identity, "login") && !allow_login) throw Error(401, "session_expired", "Google redirected the account to sign-in");
     if (bool_or(identity, "regionBlocked")) throw Error(403, "region_blocked", "AI Studio is unavailable in the browser region");
+    if (bool_or(identity, "accountUnsupported")) throw Error(403, "account_unsupported", "AI Studio does not support this account");
     if (bool_or(identity, "termsRequired"))
         throw Error(409, "terms_required", "AI Studio asks this account to accept its terms; sign in to AI Studio with this account in a normal browser and accept them");
 }

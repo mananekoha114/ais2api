@@ -159,6 +159,36 @@ TEST_CASE("account verification distinguishes delayed identity from a different 
     CHECK(identity_verdict(identity, "") == IdentityVerdict::verified);
 }
 
+TEST_CASE("identity check maps login, region block, unsupported account, and terms flags to HTTP errors", "[browser]") {
+    using browser_detail::check_identity;
+    CHECK_NOTHROW(check_identity(json::object{{"login", false}, {"regionBlocked", false}, {"accountUnsupported", false}, {"termsRequired", false}}, false));
+    CHECK_NOTHROW(check_identity(json::object{{"login", true}}, true));
+
+    auto expect_error = [](const json::object& identity, bool allow_login, int status, std::string_view code, std::string_view message) {
+        try {
+            check_identity(identity, allow_login);
+            FAIL("Expected check_identity to throw");
+        } catch (const Error& error) {
+            CHECK(error.status == status);
+            CHECK(error.code == code);
+            CHECK(std::string_view(error.what()) == message);
+        }
+    };
+
+    expect_error(json::object{{"login", true}}, false, 401, "session_expired",
+                 "Google redirected the account to sign-in");
+    expect_error(json::object{{"regionBlocked", true}}, true, 403, "region_blocked",
+                 "AI Studio is unavailable in the browser region");
+    expect_error(json::object{{"accountUnsupported", true}}, true, 403, "account_unsupported",
+                 "AI Studio does not support this account");
+    expect_error(json::object{{"accountUnsupported", true}}, false, 403, "account_unsupported",
+                 "AI Studio does not support this account");
+    expect_error(json::object{{"regionBlocked", true}, {"accountUnsupported", true}}, true, 403, "region_blocked",
+                 "AI Studio is unavailable in the browser region");
+    expect_error(json::object{{"termsRequired", true}}, true, 409, "terms_required",
+                 "AI Studio asks this account to accept its terms; sign in to AI Studio with this account in a normal browser and accept them");
+}
+
 TEST_CASE("import cookie refresh retains only supported Google cookie fields") {
     json::array input{
         json::object{{"name", "SID"}, {"value", "test-only"}, {"domain", ".google.com"}, {"path", "/"}, {"secure", true}, {"httpOnly", true}, {"sameSite", "Lax"}, {"expires", 123456789.0}, {"priority", "High"}},

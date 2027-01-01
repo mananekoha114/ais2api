@@ -17,6 +17,7 @@ struct ImportBackend : GenerationBackend {
     std::vector<json::object> replies;
     std::vector<Account> candidates;
     std::set<std::size_t> unauthorized;
+    std::set<std::size_t> unsupported;
     std::chrono::milliseconds delay{};
     int fail_at = -1;
     bool closed = false;
@@ -32,6 +33,8 @@ struct ImportBackend : GenerationBackend {
         if (expand_state) a.storage_state.at("cookies").as_array()[0].as_object()["value"] = std::string(1024 * 1024, 'x');
         if (static_cast<int>(candidates.size()) == fail_at)
             throw Error(503, failure_code, "private-cookie-backend-secret");
+        if (unsupported.contains(candidates.size()))
+            throw Error(403, "account_unsupported", "private-cookie-account-unsupported");
         if (unauthorized.contains(candidates.size()))
             throw Error(401, "login", "private-cookie");
         if (candidates.size() > replies.size()) throw Error(401, "login", "private-cookie");
@@ -371,5 +374,109 @@ TEST_CASE("cookie parser bounds every import format before probing") {
         CHECK(backend.candidates.empty());
         // General storage normalization remains unlimited unless the caller opts in.
         CHECK(Store::normalize_storage_state(input).at("cookies").as_array().size() == 513);
+    }
+}
+
+TEST_CASE("cookie import maps unsupported accounts for explicit and multi-account probes") {
+    // (a) Explicit auth_user with unsupported account throws 403 cookie_account_unsupported.
+    {
+        ImportBackend backend;
+        backend.unsupported = {1};
+        auto input = request();
+        input["auth_user"] = "0";
+        try {
+            probe_cookie_import(input, 8, backend);
+            FAIL("expected cookie_account_unsupported");
+        } catch (const Error &e) {
+            CHECK(e.status == 403);
+            CHECK(e.code == "cookie_account_unsupported");
+            CHECK(std::string_view(e.what()) == "AI Studio does not support this account");
+            CHECK(std::string(e.what()).find("private-cookie") == std::string::npos);
+        }
+        CHECK(backend.candidates.size() == 1);
+    }
+
+    // (b) Multi-account import skips unsupported accounts and preserves supported ones.
+    {
+        ImportBackend backend;
+        backend.unsupported = {1, 3};
+        backend.replies = {json::object{}, verified("one@example.com"), json::object{},
+                           verified("three@example.com"), sign_in(), sign_in(), sign_in()};
+        auto result = probe_cookie_import(request(), 8, backend);
+        REQUIRE(result.accounts.size() == 2);
+        CHECK(result.accounts[0].auth_user == "1");
+        CHECK(result.accounts[0].email == "one@example.com");
+        CHECK(result.accounts[1].auth_user == "3");
+        CHECK(result.accounts[1].email == "three@example.com");
+    }
+
+    // An unsupported account resets consecutive sign-in failures because the slot is authenticated.
+    {
+        ImportBackend backend;
+        backend.unsupported = {3};
+        backend.replies = {sign_in(), sign_in(), json::object{}, sign_in(),
+                           verified("four@example.com"), sign_in(), sign_in(), sign_in()};
+        auto result = probe_cookie_import(request(), 8, backend);
+        REQUIRE(result.accounts.size() == 1);
+        CHECK(result.accounts[0].auth_user == "4");
+        CHECK(result.accounts[0].email == "four@example.com");
+    }
+
+    // (c1) Multi-account import where every probed slot fails with account_unsupported -> 403 cookie_account_unsupported.
+    {
+        ImportBackend backend;
+        backend.unsupported = {1, 2, 3};
+        try {
+            probe_cookie_import(request(), 3, backend);
+            FAIL("expected cookie_account_unsupported");
+        } catch (const Error &e) {
+            CHECK(e.status == 403);
+            CHECK(e.code == "cookie_account_unsupported");
+            CHECK(std::string_view(e.what()) == "AI Studio does not support this account");
+        }
+        CHECK(backend.candidates.size() == 3);
+    }
+
+    // (c2) Unsupported slot followed by trailing unauthenticated slots -> 403 cookie_account_unsupported (not 400 cookie_not_authenticated).
+    {
+        ImportBackend backend;
+        backend.unsupported = {1};
+        backend.replies = {json::object{}, sign_in(), sign_in(), sign_in()};
+        try {
+            probe_cookie_import(request(), 8, backend);
+            FAIL("expected cookie_account_unsupported");
+        } catch (const Error &e) {
+            CHECK(e.status == 403);
+            CHECK(e.code == "cookie_account_unsupported");
+            CHECK(std::string_view(e.what()) == "AI Studio does not support this account");
+        }
+        CHECK(backend.candidates.size() == 4);
+    }
+
+    // Precedence: region_blocked and terms_required still fail immediately even after an unsupported slot.
+    {
+        ImportBackend region_backend;
+        region_backend.unsupported = {1};
+        region_backend.fail_at = 2;
+        region_backend.failure_code = "region_blocked";
+        try {
+            probe_cookie_import(request(), 8, region_backend);
+            FAIL("expected cookie_region_blocked");
+        } catch (const Error &e) {
+            CHECK(e.status == 403);
+            CHECK(e.code == "cookie_region_blocked");
+        }
+
+        ImportBackend terms_backend;
+        terms_backend.unsupported = {1};
+        terms_backend.fail_at = 2;
+        terms_backend.failure_code = "terms_required";
+        try {
+            probe_cookie_import(request(), 8, terms_backend);
+            FAIL("expected cookie_terms_required");
+        } catch (const Error &e) {
+            CHECK(e.status == 409);
+            CHECK(e.code == "cookie_terms_required");
+        }
     }
 }

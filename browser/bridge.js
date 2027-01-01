@@ -9,12 +9,13 @@
   if (typeof publish !== 'function') return;
   if (globalThis.top && globalThis.top !== globalThis) return;
   const nativeFetch = globalThis.fetch.bind(globalThis);
-  const state = { template: null, snapshotCall: null, models: [], transfer: null, discoveryRequest: null, templateTransport: null, snapshotCandidates: 0, snapshotHooked: 0 };
+  const state = { template: null, snapshotCall: null, models: [], transfer: null, discoveryRequest: null, templateTransport: null, snapshotCandidates: 0, snapshotHooked: 0, loggingError: null };
   const fail = message => { throw new Error(message); };
   const snapshotInvocations = new Map();
   const snapshotWrappers = new WeakSet();
   const nonCandidateExports = new WeakSet();
   let installTimer = null;
+  let disposed = false;
   function startInstallTimer() {
     if (installTimer !== null) return;
     installTimer = setInterval(install, 250);
@@ -43,6 +44,27 @@
   function captureDiscovery(url, headers, method) {
     if (method.toUpperCase() !== 'POST' || !isDiscovery(new URL(url))) return;
     state.discoveryRequest = { url, headers: { ...headers } };
+  }
+  const isLoggingContext = url => url.protocol === 'https:' && url.hostname === 'alkalimakersuite-pa.clients6.google.com' &&
+    url.pathname === '/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetLoggingContext';
+  function inspectLoggingResponse(payload) {
+    if (disposed) return;
+    try {
+      let parsed = null;
+      if (typeof payload === 'string') {
+        const text = payload.trimStart().replace(/^\)\]\}'/, '').trimStart();
+        if (!text) return;
+        parsed = JSON.parse(text);
+      } else if (Array.isArray(payload)) {
+        parsed = payload;
+      } else {
+        return;
+      }
+      if (!Array.isArray(parsed) || parsed.length < 2 || parsed[0] !== 7 || typeof parsed[1] !== 'string') return;
+      const message = parsed[1].toLowerCase();
+      if (message.includes('region not supported')) state.loggingError = 'region_blocked';
+      else if (message.includes('account not supported')) state.loggingError = 'account_unsupported';
+    } catch (_) { /* Passive observation cannot affect page behavior. */ }
   }
   const rpcKind = url => url.hostname === 'alkalimakersuite-pa.clients6.google.com' &&
     /\/(GenerateContent|SavePrompt|CreatePrompt)$/.exec(url.pathname)?.[1];
@@ -81,7 +103,23 @@
       const request = requests.get(this);
       if (request) captureDiscovery(request.url, request.headers, request.method);
       const kind = request && rpcKind(new URL(request.url));
-      if (!kind) return Reflect.apply(send, this, args);
+      if (!kind) {
+        if (request) {
+          try {
+            if (isLoggingContext(new URL(request.url))) {
+              this.addEventListener('load', () => {
+                try {
+                  if (requests.get(this) !== request) return;
+                  const payload = this.responseType === 'json' ? this.response
+                    : (!this.responseType || this.responseType === 'text' ? this.responseText : null);
+                  inspectLoggingResponse(payload);
+                } catch (_) { /* Passive observation cannot affect page behavior. */ }
+              }, { once: true });
+            }
+          } catch (_) { /* Passive observation cannot affect page behavior. */ }
+        }
+        return Reflect.apply(send, this, args);
+      }
       if (kind === 'GenerateContent') {
         if (typeof args[0] !== 'string') fail('browser_incompatible: unsupported live XHR request body');
         captureTemplate(request.url, request.headers, args[0], 'xhr');
@@ -208,6 +246,13 @@
     if (url.hostname === 'alkalimakersuite-pa.clients6.google.com' && /\/(SavePrompt|CreatePrompt)$/.test(url.pathname)) {
       return new Response('[]', { status: 200, headers: { 'content-type': 'application/json+protobuf' } });
     }
+    if (isLoggingContext(url)) {
+      const res = await nativeFetch(req);
+      try {
+        if (res && typeof res.clone === 'function') res.clone().text().then(inspectLoggingResponse).catch(() => {});
+      } catch (_) { /* Passive observation cannot affect page behavior. */ }
+      return res;
+    }
     return nativeFetch(req);
   };
   function identity() {
@@ -234,7 +279,7 @@
       for (const match of label.matchAll(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig)) emails.add(match[0].toLowerCase());
     }
     const pageReady = url.hostname === 'aistudio.google.com' && !login && document.readyState === 'complete';
-    return { login, regionBlocked: url.pathname.includes('available-regions'), ready: pageReady && !!document.querySelector('textarea'), identityReady: pageReady && emails.size === 1, email: emails.size === 1 ? [...emails][0] : '', identityAmbiguous: emails.size > 1, termsRequired: termsDialog(url), welcomeContinued };
+    return { login, regionBlocked: url.pathname.includes('available-regions') || state.loggingError === 'region_blocked', accountUnsupported: state.loggingError === 'account_unsupported', ready: pageReady && !!document.querySelector('textarea'), identityReady: pageReady && emails.size === 1, email: emails.size === 1 ? [...emails][0] : '', identityAmbiguous: emails.size > 1, termsRequired: termsDialog(url), welcomeContinued };
   }
   // AI Studio can open a modal that asks the account to accept its terms. The
   // page behind it is aria-hidden, so the account badge never appears.
@@ -641,7 +686,7 @@
     capability: () => ({ benefitTier: Date.now() < benefit.expires ? benefit.tier : 'unknown', template: state.template ? { body: state.template.body } : null, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', snapshot: !!state.snapshotCall, discovery: !!state.discoveryRequest, templateTransport: state.templateTransport, snapshotCandidates: state.snapshotCandidates, snapshotHooked: state.snapshotHooked }),
     experimentContext: () => state.template ? { url: state.template.url, body: state.template.body, apiKey: state.template.headers['x-goog-api-key'] || '', visitId: state.template.headers['x-aistudio-visit-id'] || '', extension: state.template.headers['x-goog-ext-519733851-bin'] || '', tier: Date.now() < benefit.expires ? benefit.tier : 'unknown', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } : null,
     models: () => state.models,
-    dispose: () => { abort(); benefit.controller?.abort(); stopInstallTimer(); }
+    dispose: () => { disposed = true; abort(); benefit.controller?.abort(); stopInstallTimer(); state.loggingError = null; }
   };
   publish(bridge);
 })(typeof arguments !== 'undefined' ? arguments[0] : undefined)
