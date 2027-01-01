@@ -1053,3 +1053,124 @@ TEST_CASE("Store honors tool_registry_size LRU cap and cooldown.terms_seconds",
     CHECK(store.failure(acc, "m", "terms_required", 0, 0, custom) == 0);
     REQUIRE(store.choose("m", {}, false, nullptr, custom)->id == acc);
 }
+
+TEST_CASE("account_proxies table persists bindings, cascades on account removal, and validates IDs",
+          "[state][proxy-pool]") {
+    Directory d;
+    std::string a, b;
+    {
+        Store store(d.path);
+        a = string_or(store.import_accounts(credential("proxy-a"))[0].as_object(), "id");
+        b = string_or(store.import_accounts(credential("proxy-b"))[0].as_object(), "id");
+
+        CHECK_FALSE(store.account_proxy(a).has_value());
+        CHECK(store.all_account_proxies().empty());
+
+        // Set sticky (unpinned) binding on a and pinned binding on b.
+        CHECK(store.set_account_proxy(a, "jp-1", false));
+        CHECK(store.set_account_proxy(b, "direct", true));
+
+        const auto ba = store.account_proxy(a);
+        REQUIRE(ba.has_value());
+        CHECK(ba->proxy_id == "jp-1");
+        CHECK_FALSE(ba->pinned);
+        CHECK(ba->updated_at > 0);
+
+        const auto bb = store.account_proxy(b);
+        REQUIRE(bb.has_value());
+        CHECK(bb->proxy_id == "direct");
+        CHECK(bb->pinned);
+        CHECK(bb->updated_at > 0);
+
+        const auto all = store.all_account_proxies();
+        REQUIRE(all.size() == 2);
+        CHECK(all.at(a).proxy_id == "jp-1");
+        CHECK_FALSE(all.at(a).pinned);
+        CHECK(all.at(b).proxy_id == "direct");
+        CHECK(all.at(b).pinned);
+
+        // Pin precedence: sticky write overwrites sticky, pinned overwrites sticky,
+        // sticky write NEVER overwrites an existing pin (returns false), while a new pin updates it.
+        CHECK(store.set_account_proxy(a, "jp-2", false));
+        REQUIRE(store.account_proxy(a).has_value());
+        CHECK(store.account_proxy(a)->proxy_id == "jp-2");
+        CHECK_FALSE(store.account_proxy(a)->pinned);
+
+        CHECK(store.set_account_proxy(a, "jp-1", true));
+        CHECK_FALSE(store.set_account_proxy(a, "us-2", false));
+        const auto ba_kept = store.account_proxy(a);
+        REQUIRE(ba_kept.has_value());
+        CHECK(ba_kept->proxy_id == "jp-1");
+        CHECK(ba_kept->pinned);
+
+        CHECK(store.set_account_proxy(a, "us-2", true));
+        const auto ba_pinned = store.account_proxy(a);
+        REQUIRE(ba_pinned.has_value());
+        CHECK(ba_pinned->proxy_id == "us-2");
+        CHECK(ba_pinned->pinned);
+
+        // Upsert updates existing pinned row in place.
+        CHECK(store.set_account_proxy(a, "global", true));
+        const auto ba2 = store.account_proxy(a);
+        REQUIRE(ba2.has_value());
+        CHECK(ba2->proxy_id == "global");
+        CHECK(ba2->pinned);
+
+        // Validation errors: bad proxy_id -> 400 invalid_account; unknown account -> 404 account_not_found.
+        for (const auto *bad_id : {"auto", "AUTO", "DIRECT", "GLOBAL", "bad/id", "bad id"}) {
+            try {
+                store.set_account_proxy(a, bad_id, true);
+                FAIL("Expected invalid proxy_id to throw");
+            } catch (const Error &err) {
+                CHECK(err.status == 400);
+                CHECK(err.code == "invalid_account");
+            }
+        }
+        try {
+            store.set_account_proxy("missing-account", "jp-1", true);
+            FAIL("Expected missing account to throw 404");
+        } catch (const Error &err) {
+            CHECK(err.status == 404);
+            CHECK(err.code == "account_not_found");
+        }
+        try {
+            store.set_account_proxy("missing-account", "", false);
+            FAIL("Expected clearing missing account to throw 404");
+        } catch (const Error &err) {
+            CHECK(err.status == 404);
+            CHECK(err.code == "account_not_found");
+        }
+    }
+
+    // Reopen store to verify persistence across restarts.
+    {
+        Store reopened(d.path);
+        const auto ba = reopened.account_proxy(a);
+        REQUIRE(ba.has_value());
+        CHECK(ba->proxy_id == "global");
+        CHECK(ba->pinned);
+
+        // Empty proxy_id deletes the row and returns true.
+        CHECK(reopened.set_account_proxy(a, "", false));
+        CHECK_FALSE(reopened.account_proxy(a).has_value());
+        CHECK(reopened.all_account_proxies().size() == 1);
+
+        // remove_account cascades to account_proxies via ON DELETE CASCADE.
+        reopened.remove_account(b);
+        CHECK_FALSE(reopened.account_proxy(b).has_value());
+        CHECK(reopened.all_account_proxies().empty());
+    }
+
+    // Verify directly in SQLite that no orphaned rows remain in account_proxies.
+    sqlite3 *db = nullptr;
+    REQUIRE(sqlite3_open((d.path / "state.sqlite3").string().c_str(), &db) == SQLITE_OK);
+    struct Close {
+        sqlite3 *p;
+        ~Close() { sqlite3_close(p); }
+    } close{db};
+    sqlite3_stmt *stmt = nullptr;
+    REQUIRE(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM account_proxies", -1, &stmt, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(stmt) == SQLITE_ROW);
+    CHECK(sqlite3_column_int(stmt, 0) == 0);
+    sqlite3_finalize(stmt);
+}

@@ -8,6 +8,7 @@
 #include "ais2api/backend_router.hpp"
 #include "ais2api/diagnostics.hpp"
 #include "ais2api/log_sources.hpp"
+#include "ais2api/proxy.hpp"
 #include "ais2api/quota_service.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/runtime.hpp"
@@ -32,18 +33,6 @@ json::object account_summary(const json::object& input) {
     return output;
 }
 
-std::string redact_proxy(std::string proxy) {
-    auto begin = proxy.find("://");
-    begin = begin == std::string::npos ? 0 : begin + 3;
-    auto end = proxy.find_first_of("/?#", begin);
-    auto at = proxy.rfind('@', end == std::string::npos ? proxy.size() : end);
-    if (at != std::string::npos && at >= begin)
-        proxy.replace(begin, at - begin, "***");
-    if (auto query = proxy.find_first_of("?#"); query != std::string::npos)
-        proxy.erase(query);
-    return proxy;
-}
-
 bool sensitive_key(std::string key) {
     if (key == "cookie_import_max_accounts" || key == "cookie_import_timeout_seconds") return false;
     std::transform(key.begin(), key.end(), key.begin(),
@@ -62,8 +51,23 @@ void redact(json::value& value) {
         for (auto& entry : value.as_object()) {
             if (sensitive_key(std::string(entry.key()))) entry.value() = "***";
             else if (entry.key() == "proxy" && entry.value().is_string())
-                entry.value() = redact_proxy(std::string(entry.value().as_string()));
-            else redact(entry.value());
+                entry.value() = redact_proxy_url(std::string_view(entry.value().as_string().data(),
+                                                                  entry.value().as_string().size()));
+            else if (entry.key() == "proxy_pool" && entry.value().is_object()) {
+                auto& pool = entry.value().as_object();
+                if (auto* proxies = pool.if_contains("proxies"); proxies && proxies->is_array()) {
+                    for (auto& item : proxies->as_array()) {
+                        if (item.is_object()) {
+                            auto& proxy_obj = item.as_object();
+                            if (auto* url = proxy_obj.if_contains("url"); url && url->is_string()) {
+                                *url = redact_proxy_url(std::string_view(url->as_string().data(),
+                                                                         url->as_string().size()));
+                            }
+                        }
+                    }
+                }
+                redact(entry.value());
+            } else redact(entry.value());
         }
     }
 }

@@ -6,6 +6,7 @@
 
 #include "ais2api/vault.hpp"
 #include "ais2api/backend_router.hpp"
+#include "ais2api/proxy.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/tier_quota.hpp"
 #include <openssl/crypto.h>
@@ -241,10 +242,11 @@ ExportResult export_store(Store &store, const Config &config, std::string_view p
         const auto fp = store.fingerprint(account.id);
         const auto firefox = store.firefox_identity(account.id);
         const auto tier = store.benefit_tier(account.id);
+        const auto proxy_binding = store.account_proxy(account.id);
         const std::string backend =
             fp.backend.empty() ? std::string(adopted_backend(config.default_account_backend)) : fp.backend;
 
-        exported_accounts.push_back(json::object{
+        json::object entry{
             {"id", account.id},
             {"name", account.name},
             {"email", account.email},
@@ -258,7 +260,11 @@ ExportResult export_store(Store &store, const Config &config, std::string_view p
                           {"locale", fp.locale},
                           {"backend", backend}}},
             {"firefox_identity",
-             firefox ? json::value(*firefox) : json::value(nullptr)}});
+             firefox ? json::value(*firefox) : json::value(nullptr)}};
+        if (proxy_binding && proxy_binding->pinned && !proxy_binding->proxy_id.empty()) {
+            entry["proxy_id"] = proxy_binding->proxy_id;
+        }
+        exported_accounts.push_back(std::move(entry));
     }
 
     json::value catalog_value(nullptr);
@@ -390,6 +396,17 @@ json::object import_store(Store &store, const Config &config, std::string_view v
                 throw Error(400, "invalid_vault_payload",
                             "Vault firefox_identity seed must be in 10000..99999");
             rec.firefox_identity = identity;
+        }
+
+        if (const auto *proxy_val = obj.if_contains("proxy_id");
+            proxy_val && !proxy_val->is_null()) {
+            if (!proxy_val->is_string())
+                throw Error(400, "invalid_vault_payload", "Vault proxy_id must be a string");
+            std::string proxy_id_str(proxy_val->as_string());
+            if (!valid_account_proxy_id(proxy_id_str))
+                throw Error(400, "invalid_vault_payload", "Invalid vault account proxy_id");
+            if (!proxy_id_str.empty())
+                rec.proxy_id = std::move(proxy_id_str);
         }
 
         records.push_back(std::move(rec));

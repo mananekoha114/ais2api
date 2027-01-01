@@ -102,4 +102,50 @@ inline bool relay_supports(const ProxyEndpoint& endpoint) {
            endpoint.username.size() <= 255 && endpoint.password.size() <= 255 &&
            (!endpoint.credentials || !endpoint.username.empty());
 }
+
+// Redacts any userinfo in a proxy URL to `scheme://***@host[:port]` (and strips
+// any query/fragment), matching management API redaction behavior.
+inline std::string redact_proxy_url(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    std::string proxy(text);
+    auto begin = proxy.find("://");
+    begin = begin == std::string::npos ? 0 : begin + 3;
+    const auto end = proxy.find_first_of("/?#", begin);
+    const auto at = proxy.rfind('@', end == std::string::npos ? proxy.size() : end);
+    if (at != std::string::npos && at >= begin)
+        proxy.replace(begin, at - begin, "***");
+    if (const auto query = proxy.find_first_of("?#"); query != std::string::npos)
+        proxy.erase(query);
+    return proxy;
+}
+
+// Validates a proxy pool entry identifier: 1..64 ASCII characters in
+// [A-Za-z0-9._-], rejecting the reserved names "auto", "direct", and "global"
+// (case-insensitively).
+inline bool valid_proxy_id(std::string_view id) {
+    if (id.empty() || id.size() > 64) return false;
+    for (char ch : id) {
+        const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-';
+        if (!ok) return false;
+    }
+    auto ascii_ieq = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            auto lower = [](char c) {
+                return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+            };
+            if (lower(a[i]) != lower(b[i])) return false;
+        }
+        return true;
+    };
+    return !ascii_ieq(id, "auto") && !ascii_ieq(id, "direct") && !ascii_ieq(id, "global");
+}
+
+// Validates an account's stored proxy_id: empty (auto/unpinned), "direct",
+// "global", or a valid proxy pool identifier.
+inline bool valid_account_proxy_id(std::string_view id) {
+    return id.empty() || id == "direct" || id == "global" || valid_proxy_id(id);
+}
 } // namespace ais2api

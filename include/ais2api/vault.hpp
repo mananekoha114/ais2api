@@ -59,13 +59,15 @@ std::string seal_bytes(std::string_view plaintext, std::string_view passphrase,
 // Decrypts and authenticates .ais2vault v1 bytes, returning the plaintext JSON.
 std::string open_bytes(std::string_view vault_bytes, std::string_view passphrase);
 
-// Exports selected (or all) accounts, fingerprints, Firefox identities and optional
-// model catalog from `store` into an encrypted .ais2vault v1 blob.
+// Exports selected (or all) accounts, fingerprints, Firefox identities,
+// optional pinned proxy IDs (no URLs or passwords) and optional model catalog
+// from `store` into an encrypted .ais2vault v1 blob.
 ExportResult export_store(Store &store, const Config &config, std::string_view passphrase,
                           const ExportOptions &options = {});
 
 // Decrypts a .ais2vault v1 blob and idempotently merges accounts, seeds,
-// fingerprints, Firefox identities, benefit tiers and optional model catalog.
+// fingerprints, Firefox identities, benefit tiers, optional pinned proxy IDs
+// and optional model catalog.
 json::object import_store(Store &store, const Config &config, std::string_view vault_bytes,
                           std::string_view passphrase);
 

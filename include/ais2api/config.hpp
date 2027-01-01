@@ -51,6 +51,23 @@ struct CatalogsConfig {
     std::string pricing_url = std::string(default_pricing_catalog_url);
     std::string quota_url = std::string(default_quota_catalog_url);
 };
+struct ProxyPoolEntry {
+    std::string id;
+    std::string name;
+    std::string url;
+    bool enabled = true;
+    std::optional<bool> relay;
+};
+struct ProxyPoolConfig {
+    bool enabled = false;
+    std::string failover_policy = "strict";
+    unsigned health_check_interval_seconds = 300;
+    unsigned health_check_timeout_seconds = 10;
+    std::string health_check_url = "https://www.gstatic.com/generate_204";
+    unsigned failure_threshold = 3;
+    unsigned recovery_seconds = 300;
+    std::vector<ProxyPoolEntry> proxies;
+};
 struct Config {
     int version = 1;
     std::string bind = "127.0.0.1";
@@ -108,6 +125,7 @@ struct Config {
     CooldownConfig cooldown;
     DownloadsConfig downloads;
     CatalogsConfig catalogs;
+    ProxyPoolConfig proxy_pool;
     json::object model_aliases;
     json::array configured_models;
     json::object model_defaults;

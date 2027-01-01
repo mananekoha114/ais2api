@@ -9,6 +9,7 @@
 #include "ais2api/backend_router.hpp"
 #include "ais2api/console.hpp"
 #include "ais2api/pricing.hpp"
+#include "ais2api/proxy.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/usage.hpp"
@@ -532,6 +533,9 @@ void init_state(sqlite3 *db) {
     exec(db, "CREATE TABLE IF NOT EXISTS account_backend_switches("
              "account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,"
              "backend TEXT NOT NULL,until INTEGER NOT NULL)");
+    exec(db, "CREATE TABLE IF NOT EXISTS account_proxies("
+             "account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,"
+             "proxy_id TEXT NOT NULL,pinned INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)");
     if (version <= 1)
         exec(db, "PRAGMA user_version=1");
 }
@@ -726,6 +730,8 @@ json::array Store::import_vault_accounts(const std::vector<VaultAccountRecord> &
         }
         if (!rec.benefit_tier.empty() && !known_tier(rec.benefit_tier))
             throw Error(400, "invalid_vault_payload", "Invalid vault benefit_tier");
+        if (rec.proxy_id && !rec.proxy_id->empty() && !valid_account_proxy_id(*rec.proxy_id))
+            throw Error(400, "invalid_vault_payload", "Invalid vault account proxy_id");
         if (rec.firefox_identity) {
             const auto *id_seed = rec.firefox_identity->if_contains("seed");
             if (!id_seed || !(id_seed->is_int64() || id_seed->is_uint64()))
@@ -793,6 +799,16 @@ json::array Store::import_vault_accounts(const std::vector<VaultAccountRecord> &
                     s.text(1, json::serialize(*rec.firefox_identity));
                     s.text(2, rec.account.id);
                     s.integer(3, seed_num);
+                    s.row();
+                }
+                if (rec.proxy_id && !rec.proxy_id->empty()) {
+                    Statement s(impl_->db,
+                                "INSERT INTO account_proxies(account,proxy_id,pinned,updated_at) "
+                                "VALUES(?,?,1,?) ON CONFLICT(account) DO UPDATE SET "
+                                "proxy_id=excluded.proxy_id,pinned=1,updated_at=excluded.updated_at");
+                    s.text(1, rec.account.id);
+                    s.text(2, *rec.proxy_id);
+                    s.integer(3, now);
                     s.row();
                 }
             }
@@ -872,15 +888,60 @@ void Store::update_account_metadata(std::string_view id, const json::object& pat
                 throw Error(400, "invalid_account", "Name must contain 1 to 200 bytes");
         } else if (item.key() == "disabled") {
             if (!item.value().is_bool()) throw Error(400, "invalid_account", "Disabled must be boolean");
+        } else if (item.key() == "proxy_id") {
+            if (!item.value().is_string() ||
+                !valid_account_proxy_id(std::string_view(item.value().as_string().data(),
+                                                         item.value().as_string().size())))
+                throw Error(400, "invalid_account", "Invalid account proxy_id");
         } else throw Error(400, "invalid_account", "Unknown account metadata field");
     }
     impl_->run([&] {
-        Statement s(impl_->db, "UPDATE accounts SET name=CASE WHEN ? THEN ? ELSE name END,disabled=CASE WHEN ? THEN ? ELSE disabled END WHERE id=?");
-        auto name = patch.if_contains("name"), disabled = patch.if_contains("disabled");
-        s.integer(1, name != nullptr); s.text(2, name ? std::string_view(name->as_string()) : std::string_view{});
-        s.integer(3, disabled != nullptr); s.integer(4, disabled && disabled->as_bool());
-        s.text(5, id); s.row();
-        if (!sqlite3_changes(impl_->db)) throw Error(404, "account_not_found", "Account not found");
+        exec(impl_->db, "BEGIN IMMEDIATE");
+        try {
+            auto name = patch.if_contains("name");
+            auto disabled = patch.if_contains("disabled");
+            auto proxy_id = patch.if_contains("proxy_id");
+            if (name || disabled) {
+                Statement s(impl_->db,
+                            "UPDATE accounts SET name=CASE WHEN ? THEN ? ELSE name END,"
+                            "disabled=CASE WHEN ? THEN ? ELSE disabled END WHERE id=?");
+                s.integer(1, name != nullptr);
+                s.text(2, name ? std::string_view(name->as_string()) : std::string_view{});
+                s.integer(3, disabled != nullptr);
+                s.integer(4, disabled && disabled->as_bool());
+                s.text(5, id);
+                s.row();
+                if (!sqlite3_changes(impl_->db))
+                    throw Error(404, "account_not_found", "Account not found");
+            } else {
+                Statement exists(impl_->db, "SELECT 1 FROM accounts WHERE id=?");
+                exists.text(1, id);
+                if (!exists.row())
+                    throw Error(404, "account_not_found", "Account not found");
+            }
+            if (proxy_id) {
+                const std::string_view value(proxy_id->as_string().data(),
+                                             proxy_id->as_string().size());
+                if (value.empty()) {
+                    Statement del(impl_->db, "DELETE FROM account_proxies WHERE account=?");
+                    del.text(1, id);
+                    del.row();
+                } else {
+                    Statement upsert(impl_->db,
+                                     "INSERT INTO account_proxies(account,proxy_id,pinned,updated_at) "
+                                     "VALUES(?,?,1,?) ON CONFLICT(account) DO UPDATE SET "
+                                     "proxy_id=excluded.proxy_id,pinned=1,updated_at=excluded.updated_at");
+                    upsert.text(1, id);
+                    upsert.text(2, value);
+                    upsert.integer(3, unix_seconds());
+                    upsert.row();
+                }
+            }
+            exec(impl_->db, "COMMIT");
+        } catch (...) {
+            exec(impl_->db, "ROLLBACK");
+            throw;
+        }
     });
 }
 json::array Store::import_accounts(const json::value &input, std::string name) {
@@ -2358,6 +2419,66 @@ void Store::clear_backend_switch(std::string_view id) {
         Statement del(impl_->db, "DELETE FROM account_backend_switches WHERE account_id=?");
         del.text(1, id);
         del.row();
+    });
+}
+std::optional<AccountProxyBinding> Store::account_proxy(std::string_view account_id) {
+    return impl_->run([&]() -> std::optional<AccountProxyBinding> {
+        Statement s(impl_->db,
+                    "SELECT proxy_id,pinned,updated_at FROM account_proxies WHERE account=?");
+        s.text(1, account_id);
+        if (!s.row()) return std::nullopt;
+        return AccountProxyBinding{s.str(0), sqlite3_column_int(s.p, 1) != 0,
+                                   sqlite3_column_int64(s.p, 2)};
+    });
+}
+std::unordered_map<std::string, AccountProxyBinding> Store::all_account_proxies() {
+    return impl_->run([&] {
+        std::unordered_map<std::string, AccountProxyBinding> result;
+        Statement s(impl_->db, "SELECT account,proxy_id,pinned,updated_at FROM account_proxies");
+        while (s.row()) {
+            result.emplace(s.str(0),
+                           AccountProxyBinding{s.str(1), sqlite3_column_int(s.p, 2) != 0,
+                                               sqlite3_column_int64(s.p, 3)});
+        }
+        return result;
+    });
+}
+bool Store::set_account_proxy(std::string_view account_id, std::string_view proxy_id, bool pinned) {
+    if (!valid_account_proxy_id(proxy_id))
+        throw Error(400, "invalid_account", "Invalid account proxy_id");
+    return impl_->run([&]() -> bool {
+        exec(impl_->db, "BEGIN IMMEDIATE");
+        try {
+            Statement exists(impl_->db, "SELECT 1 FROM accounts WHERE id=?");
+            exists.text(1, account_id);
+            if (!exists.row())
+                throw Error(404, "account_not_found", "Account not found");
+            bool changed = false;
+            if (proxy_id.empty()) {
+                Statement del(impl_->db, "DELETE FROM account_proxies WHERE account=?");
+                del.text(1, account_id);
+                del.row();
+                changed = true;
+            } else {
+                Statement upsert(impl_->db,
+                                 "INSERT INTO account_proxies(account,proxy_id,pinned,updated_at) "
+                                 "VALUES(?,?,?,?) ON CONFLICT(account) DO UPDATE SET "
+                                 "proxy_id=excluded.proxy_id,pinned=excluded.pinned,updated_at=excluded.updated_at "
+                                 "WHERE excluded.pinned=1 OR account_proxies.pinned=0");
+                upsert.text(1, account_id);
+                upsert.text(2, proxy_id);
+                upsert.integer(3, pinned ? 1 : 0);
+                upsert.integer(4, unix_seconds());
+                const int before_changes = sqlite3_total_changes(impl_->db);
+                upsert.row();
+                changed = sqlite3_total_changes(impl_->db) > before_changes;
+            }
+            exec(impl_->db, "COMMIT");
+            return changed;
+        } catch (...) {
+            exec(impl_->db, "ROLLBACK");
+            throw;
+        }
     });
 }
 std::size_t Store::adopt_backends(std::string_view backend) {
