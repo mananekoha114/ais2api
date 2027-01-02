@@ -21,6 +21,8 @@ export interface Status {
   /** What this installation still uses that a later release removes. */
   deprecations?: Deprecation[]
   verification?: string
+  debug_logging_active?: boolean
+  debug_logging_remaining_seconds?: number
 }
 
 /** Deprecated compatibility field; currently always empty. */
@@ -438,6 +440,36 @@ export interface CooldownConfig {
   congestion_window_seconds?: number
 }
 
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+export type HttpAuditMode = 'off' | 'errors' | 'all'
+
+export interface LoggingConfig {
+  level?: LogLevel
+  http_audit?: HttpAuditMode
+  rotate_mb?: number
+  keep_files?: number
+  mirror_to_service_log?: boolean
+}
+
+export interface DebugLoggingState {
+  active: boolean
+  started_at_ms: number
+  expires_at_ms: number
+  duration_seconds: number
+  remaining_seconds: number
+  effective_level: LogLevel
+  configured_level: LogLevel
+  effective_http_audit: HttpAuditMode
+  configured_http_audit: HttpAuditMode
+}
+
+export type DebugLoggingRequest =
+  | { enabled: true; duration_minutes: number; duration_seconds?: never }
+  | { enabled: true; duration_seconds: number; duration_minutes?: never }
+  | { enabled: true; duration_minutes?: never; duration_seconds?: never }
+  | { enabled: false; duration_minutes?: never; duration_seconds?: never }
+
 export interface Config {
   version?: number
   bind?: string
@@ -468,6 +500,7 @@ export interface Config {
   tier_quotas?: Record<string, Partial<Record<BenefitTier, TierLimit | null>>>
   limits?: Limits
   cooldown?: CooldownConfig
+  logging?: LoggingConfig
   downloads?: DownloadsConfig
   catalogs?: CatalogsConfig
   proxy_pool?: ProxyPoolConfig
@@ -476,6 +509,8 @@ export interface Config {
   admin_origins?: string[]
   api_origins?: string[]
 }
+
+export type ConfigPatch = Config
 
 export interface ConfigView {
   config: Config
@@ -491,8 +526,6 @@ export interface ConfigSaved {
 }
 
 export type LogSourceKind = 'service' | 'browser' | 'raw_journal'
-
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
 export interface LogSource {
   id: string
@@ -609,5 +642,6 @@ export interface DiagnosticsResponse {
   runtime?: RuntimeSummary
   events?: BackendEvents
   proxy_pool?: ProxyPoolDiagnosticsSummary
+  debug_logging?: DebugLoggingState
   google_verified?: boolean
 }

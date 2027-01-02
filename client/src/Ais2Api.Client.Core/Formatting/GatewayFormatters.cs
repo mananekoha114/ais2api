@@ -346,6 +346,7 @@ public static class GatewayFormatters
         ["model_discovery_not_scheduled"] = new("未调度模型列表刷新", "Model discovery not scheduled"),
         ["request_history_error"] = new("请求历史记录异常", "Request history error"),
         ["journal_rotated"] = new("事件日志已轮转", "Event journal rotated"),
+        ["debug_logging_changed"] = new("调试日志状态变更", "Debug logging changed"),
         ["generation"] = new("生成完成", "Generation finished"),
         ["generation_attempt"] = new("生成尝试", "Generation attempt"),
         ["generation_attempt_failed"] = new("生成尝试失败", "Generation attempt failed"),
@@ -1847,6 +1848,7 @@ public static class GatewayFormatters
             "cookie_import" or "cookie_import_failed" => SummarizeCookieImport(record),
             "listening" => SummarizeListening(record),
             "journal_rotated" => SummarizeJournalRotated(record),
+            "debug_logging_changed" => SummarizeDebugLoggingChanged(record),
             _ => null,
         };
 
@@ -2489,6 +2491,41 @@ public static class GatewayFormatters
         if (!string.IsNullOrEmpty(file))
         {
             parts.Add(file);
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? SummarizeDebugLoggingChanged(IReadOnlyDictionary<string, JsonElement> record)
+    {
+        var parts = new List<string>(3);
+        bool? active = ReadBool(record, "active");
+        if (active == true)
+        {
+            parts.Add(Locale.T("已开启", "Enabled"));
+            long? durationSec = ReadInt64(record, "duration_seconds");
+            if (durationSec is > 0)
+            {
+                parts.Add(FormatDuration(durationSec.Value));
+            }
+        }
+        else if (active == false)
+        {
+            parts.Add(Locale.T("已关闭", "Disabled"));
+        }
+
+        string reason = ReadString(record, "reason");
+        if (string.Equals(reason, "expired", StringComparison.Ordinal))
+        {
+            parts.Add(Locale.T("到期自动关闭", "Auto-expired"));
+        }
+        else if (string.Equals(reason, "manual", StringComparison.Ordinal))
+        {
+            parts.Add(Locale.T("手动操作", "Manual"));
+        }
+        else if (!string.IsNullOrEmpty(reason))
+        {
+            parts.Add(reason);
         }
 
         return parts.Count > 0 ? string.Join(" · ", parts) : null;

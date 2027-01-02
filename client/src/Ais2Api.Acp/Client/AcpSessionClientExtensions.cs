@@ -365,6 +365,22 @@ public static class AcpSessionClientExtensions
     public static Task<JsonElement> ExportDiagnosticsAsync(this AcpSessionClient client, CancellationToken ct = default) =>
         client.CallAsync(AcpMethods.DiagnosticsExport, AcpJsonContext.Default.JsonElement, ct);
 
+    public static Task<DebugLoggingStateDto> GetDebugLoggingAsync(
+        this AcpSessionClient client,
+        CancellationToken ct = default) =>
+        client.CallAsync(AcpMethods.DiagnosticsDebugLogging, AcpJsonContext.Default.DebugLoggingStateDto, ct);
+
+    public static Task<DebugLoggingStateDto> SetDebugLoggingAsync(
+        this AcpSessionClient client,
+        DebugLoggingRequest request,
+        CancellationToken ct = default) =>
+        client.CallAsync(
+            AcpMethods.DiagnosticsDebugLogging,
+            request,
+            AcpJsonContext.Default.DebugLoggingRequest,
+            AcpJsonContext.Default.DebugLoggingStateDto,
+            ct);
+
     public static readonly TimeSpan DefaultSingleProxyCheckTimeout = TimeSpan.FromSeconds(90);
     public static readonly TimeSpan DefaultFullProxyCheckTimeout = TimeSpan.FromSeconds(1020);
 

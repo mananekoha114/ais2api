@@ -25,7 +25,7 @@ public static class DiagnosticsBundleText
         - client/events.jsonl：客户端事件记录。
         - client/crashes/：最近的崩溃报告。
         - logs/：网关日志的尾部片段（导出时可以不勾选）。
-        - manifest.json：每个文件的状态（ok、skipped:原因、error:代码）。
+        - manifest.json：每个文件的状态（ok、skipped:原因、error:代码）以及可用的限时调试日志元数据（debug_logging）。
 
         不含：Cookie、API 密钥、管理密钥、凭据库、原始配置文件、数据库和请求内容。
 
@@ -50,7 +50,7 @@ public static class DiagnosticsBundleText
         - client/events.jsonl: the client's event records.
         - client/crashes/: recent crash reports.
         - logs/: the ends of the gateway's logs (optional when exporting).
-        - manifest.json: the status of each file (ok, skipped:reason, error:code).
+        - manifest.json: the status of each file (ok, skipped:reason, error:code) and debug_logging metadata when available.
 
         Not included: cookies, API keys, the admin key, the credential vault, raw configuration
         files, databases and request contents.

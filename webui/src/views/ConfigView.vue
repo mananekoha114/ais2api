@@ -10,11 +10,13 @@ import { ApiError, api, describeError } from '../api/client'
 import type {
   CatalogsConfig,
   Config,
+  ConfigPatch,
   ConfigSaved,
   ConfigView,
   CooldownConfig,
   DownloadsConfig,
   Limits,
+  LoggingConfig,
   ProxyNodeStatus,
   ProxyPoolConfig,
   ProxyPoolEntry,
@@ -51,6 +53,7 @@ type FieldKey =
   | ScalarKey
   | `limits.${keyof Limits}`
   | `cooldown.${keyof CooldownConfig}`
+  | `logging.${keyof LoggingConfig}`
   | `downloads.${keyof DownloadsConfig}`
   | `catalogs.${keyof CatalogsConfig}`
   | `proxy_pool.${ProxyPoolScalarKey}`
@@ -63,7 +66,7 @@ interface FieldDef {
   restart?: boolean
   min?: number
   max?: number
-  unit?: 'bytes' | 's' | 'days'
+  unit?: 'bytes' | 's' | 'days' | 'mb'
   placeholder?: string
   options?: { value: string; label: string }[]
   enabledBy?: FieldKey
@@ -162,6 +165,63 @@ const groups: { title: string; icon: IconName; fields: FieldDef[] }[] = [
       { key: 'data_dir', label: '数据目录', desc: '数据库、日志、浏览器资料所在目录。相对路径以配置文件所在目录为基准。', type: 'text', restart: true },
       { key: 'browser_idle_seconds', label: '空闲时回收浏览器', desc: '激进的内存优化，0 表示关闭（默认）。连续这么多秒没有任何请求时关闭浏览器以释放内存，关闭前会写回 Cookie；之后的第一个请求需要重新启动浏览器、打开页面并引导，会明显变慢。可设为 10–86400 秒，建议不低于 600。保存后立即生效。', type: 'number', min: 0, max: 86400, unit: 's' },
       { key: 'request_retention_days', label: '请求记录保留天数', desc: '默认 90 天，可设 1–3650 天。超过保留期限的历史请求明细会被自动清理；保存后立即生效。', type: 'number', min: 1, max: 3650, unit: 'days', defaultValue: 90 },
+    ],
+  },
+  {
+    title: '日志',
+    icon: 'document_text',
+    fields: [
+      {
+        key: 'logging.level',
+        label: '日志级别',
+        desc: '默认 info。控制写入持久化日志与控制台输出的最低级别；临时排障可在「日志」或「诊断」页开启限时调试日志（开关仅在内存生效、到期自动恢复，不修改 config.json；期间产生的日志仍会写入日志文件）。保存后立即生效。',
+        type: 'select',
+        defaultValue: 'info',
+        options: [
+          { value: 'debug', label: 'debug（调试）' },
+          { value: 'info', label: 'info（信息，默认）' },
+          { value: 'warn', label: 'warn（警告）' },
+          { value: 'error', label: 'error（仅错误）' },
+        ],
+      },
+      {
+        key: 'logging.http_audit',
+        label: 'HTTP 请求审计',
+        desc: '默认 errors。控制写入结构化日志的 HTTP 请求范围：off 关闭审计，errors 仅记录错误与管理写操作，all 记录全部请求。保存后立即生效。',
+        type: 'select',
+        defaultValue: 'errors',
+        options: [
+          { value: 'off', label: 'off（关闭）' },
+          { value: 'errors', label: 'errors（仅错误与管理写操作，默认）' },
+          { value: 'all', label: 'all（全部请求）' },
+        ],
+      },
+      {
+        key: 'logging.rotate_mb',
+        label: '单文件轮转上限',
+        desc: '默认 8 MiB，可设 1–128 MiB。结构化日志达到此体积后自动轮转归档；保存后立即生效。',
+        type: 'number',
+        min: 1,
+        max: 128,
+        unit: 'mb',
+        defaultValue: 8,
+      },
+      {
+        key: 'logging.keep_files',
+        label: '保留归档文件数',
+        desc: '默认 2 个，可设 1–10 个。轮转后保留的历史归档数量，超出自动清理；保存后立即生效。',
+        type: 'number',
+        min: 1,
+        max: 10,
+        defaultValue: 2,
+      },
+      {
+        key: 'logging.mirror_to_service_log',
+        label: '镜像写入 service.log',
+        desc: '默认关闭，避免后台运行重定向标准输出时与 service.log 重复双写；仅在确需保留额外副本时开启。保存后立即生效。',
+        type: 'bool',
+        defaultValue: false,
+      },
     ],
   },
   {
@@ -434,6 +494,7 @@ function normalizeProxyEntries(list: readonly Partial<ProxyPoolEntry>[]): ProxyP
 function read(config: Config, key: string): unknown {
   if (key.startsWith('limits.')) return config.limits?.[key.slice(7) as keyof Limits]
   if (key.startsWith('cooldown.')) return config.cooldown?.[key.slice(9) as keyof CooldownConfig]
+  if (key.startsWith('logging.')) return config.logging?.[key.slice(8) as keyof LoggingConfig]
   if (key.startsWith('downloads.')) return config.downloads?.[key.slice(10) as keyof DownloadsConfig]
   if (key.startsWith('catalogs.')) return config.catalogs?.[key.slice(9) as keyof CatalogsConfig]
   if (key.startsWith('proxy_pool.')) return config.proxy_pool?.[key.slice(11) as ProxyPoolScalarKey]
@@ -889,10 +950,11 @@ const hasErrors = computed(
     !secretPattern.test(secrets.cookie_import_key),
 )
 
-const patch = computed<Config>(() => {
+const patch = computed<ConfigPatch>(() => {
   const out: Record<string, unknown> = {}
   const limits: Record<string, unknown> = {}
   const cooldown: Record<string, unknown> = {}
+  const logging: Record<string, unknown> = {}
   const downloads: Record<string, unknown> = {}
   const catalogs: Record<string, unknown> = {}
   const proxyPool: Record<string, unknown> = {}
@@ -901,6 +963,7 @@ const patch = computed<Config>(() => {
     if (value === baseline(base.value, field)) continue
     if (field.key.startsWith('limits.')) limits[field.key.slice(7)] = value
     else if (field.key.startsWith('cooldown.')) cooldown[field.key.slice(9)] = value
+    else if (field.key.startsWith('logging.')) logging[field.key.slice(8)] = value
     else if (field.key.startsWith('downloads.')) downloads[field.key.slice(10)] = value
     else if (field.key.startsWith('catalogs.')) catalogs[field.key.slice(9)] = value
     else if (field.key.startsWith('proxy_pool.')) proxyPool[field.key.slice(11)] = value
@@ -909,6 +972,7 @@ const patch = computed<Config>(() => {
   if (proxiesChanged.value) proxyPool.proxies = normalizeProxyEntries(proxyEntries.value)
   if (Object.keys(limits).length) out.limits = limits
   if (Object.keys(cooldown).length) out.cooldown = cooldown
+  if (Object.keys(logging).length) out.logging = logging
   if (Object.keys(downloads).length) out.downloads = downloads
   if (Object.keys(catalogs).length) out.catalogs = catalogs
   if (Object.keys(proxyPool).length) out.proxy_pool = proxyPool
@@ -945,7 +1009,7 @@ const changeCount = computed(() => {
   return Object.keys(p).reduce(
     (n, k) =>
       n +
-      (k === 'limits' || k === 'cooldown' || k === 'downloads' || k === 'catalogs' || k === 'proxy_pool'
+      (k === 'limits' || k === 'cooldown' || k === 'logging' || k === 'downloads' || k === 'catalogs' || k === 'proxy_pool'
         ? Object.keys(p[k] as object).length
         : 1),
     0,
@@ -1118,7 +1182,7 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
                     spellcheck="false"
                   />
                   <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
-                  <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : bytesHint(field) }}</span>
+                  <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : field.unit === 'mb' ? 'MiB' : bytesHint(field) }}</span>
                 </div>
               </div>
             </div>
@@ -1169,7 +1233,7 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
                     spellcheck="false"
                   />
                   <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
-                  <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : bytesHint(field) }}</span>
+                  <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : field.unit === 'mb' ? 'MiB' : bytesHint(field) }}</span>
                 </div>
               </div>
             </div>

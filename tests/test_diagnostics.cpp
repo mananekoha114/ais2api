@@ -22,6 +22,7 @@ DiagnosticsSources planted() {
     sources.platform = "windows-x64";
     sources.status = {{"running", true}, {"version", "0.1.0"}, {"build_mode", "release"}, {"uptime_seconds", 42},
                       {"active", false}, {"queued", 0}, {"ready", true},
+                      {"debug_logging_active", true}, {"debug_logging_remaining_seconds", 321},
                       {"active_generation_account_id", "acc_secretid0001"}};
     sources.browser = {{"backend", "camoufox"}, {"status", "account_ready"}, {"phase", "idle"}, {"running", true},
                        {"templateCaptured", true}, {"cookieRefresh", "saved"},
@@ -53,6 +54,24 @@ DiagnosticsSources planted() {
     sources.proxy_pool = {{"enabled", true}, {"failover_policy", "strict"}, {"count", 2}, {"enabled_count", 1},
                           {"healthy_count", 1}, {"unhealthy_count", 0},
                           {"leaked_url", "http://planted-user:planted-pass@planted-pool-host:8080"}};
+    sources.config.logging.level = "warn";
+    sources.config.logging.http_audit = "all";
+    sources.config.logging.rotate_mb = 16;
+    sources.config.logging.keep_files = 4;
+    sources.config.logging.mirror_to_service_log = true;
+    sources.debug_logging = {
+        {"active", true},
+        {"started_at_ms", 1798800000000},
+        {"expires_at_ms", 1798800600000},
+        {"duration_seconds", 600},
+        {"remaining_seconds", 321},
+        {"effective_level", "debug"},
+        {"configured_level", "warn"},
+        {"effective_http_audit", "all"},
+        {"configured_http_audit", "all"},
+        {"leaked_secret", "sk-planted-debug-secret"},
+        {"leaked_path", "C:/Users/PlantedUser/debug.log"},
+    };
     sources.config.api_key = "sk-planted-api-key";
     sources.config.admin_key = "planted-admin-key";
     sources.config.data_dir = "C:/Users/PlantedUser/data";
@@ -89,7 +108,29 @@ TEST_CASE("the diagnostics report holds allowlisted fields only", "[diagnostics]
     }
     CHECK(report.at("platform") == "windows-x64");
     CHECK(report.at("service").at("running") == true);
+    CHECK(report.at("service").at("debug_logging_active") == true);
+    CHECK(report.at("service").at("debug_logging_remaining_seconds") == 321);
     CHECK(report.at("config").at("proxy") == "socks5");
+    const auto &cfg_log = report.at("config").at("logging").as_object();
+    CHECK(cfg_log.size() == 5);
+    CHECK(cfg_log.at("level") == "warn");
+    CHECK(cfg_log.at("http_audit") == "all");
+    CHECK(cfg_log.at("rotate_mb") == 16);
+    CHECK(cfg_log.at("keep_files") == 4);
+    CHECK(cfg_log.at("mirror_to_service_log") == true);
+    const auto &dbg = report.at("debug_logging").as_object();
+    CHECK(dbg.size() == 9);
+    CHECK(dbg.at("active") == true);
+    CHECK(dbg.at("started_at_ms") == 1798800000000);
+    CHECK(dbg.at("expires_at_ms") == 1798800600000);
+    CHECK(dbg.at("duration_seconds") == 600);
+    CHECK(dbg.at("remaining_seconds") == 321);
+    CHECK(dbg.at("effective_level") == "debug");
+    CHECK(dbg.at("configured_level") == "warn");
+    CHECK(dbg.at("effective_http_audit") == "all");
+    CHECK(dbg.at("configured_http_audit") == "all");
+    CHECK_FALSE(dbg.contains("leaked_secret"));
+    CHECK_FALSE(dbg.contains("leaked_path"));
     CHECK(report.at("proxy_pool").at("enabled") == true);
     CHECK(report.at("proxy_pool").at("failover_policy") == "strict");
     CHECK(report.at("proxy_pool").at("count") == 2);
@@ -570,4 +611,90 @@ TEST_CASE("P1 enriched generation, attempt_failed, backend events keep safe fiel
     REQUIRE(excerpt.failures.size() == 2);
     CHECK(excerpt.failures[0].as_object().at("seq") == 25);
     CHECK(excerpt.failures[1].as_object().at("seq") == 29);
+}
+
+TEST_CASE("diagnostics report sanitizes logging config, debug_logging state, and debug_logging_changed timeline events",
+          "[diagnostics]") {
+    auto sources = planted();
+    sources.config.logging.level = "planted-bad-level";
+    sources.config.logging.http_audit = "planted-bad-audit";
+    sources.debug_logging = {
+        {"active", true},
+        {"started_at_ms", 1798800000000},
+        {"expires_at_ms", 1798800300000},
+        {"duration_seconds", 300},
+        {"remaining_seconds", 120},
+        {"effective_level", "planted-eff-level"},
+        {"configured_level", "planted-cfg-level"},
+        {"effective_http_audit", "planted-eff-audit"},
+        {"configured_http_audit", "planted-cfg-audit"},
+        {"secret", "sk-planted-leak"},
+    };
+    sources.timeline = {
+        json::object{{"event", "debug_logging_changed"},
+                     {"level", "info"},
+                     {"timestamp", 100},
+                     {"active", true},
+                     {"duration_seconds", 600},
+                     {"reason", "manual"},
+                     {"cookie", "planted-cookie-secret"}},
+        json::object{{"event", "debug_logging_changed"},
+                     {"level", "info"},
+                     {"timestamp", 101},
+                     {"active", false},
+                     {"reason", "expired"}},
+        json::object{{"event", "debug_logging_changed"},
+                     {"level", "info"},
+                     {"timestamp", 102},
+                     {"active", false},
+                     {"reason", "planted-free-text-reason"}},
+    };
+
+    const auto report = safe_report(sources);
+    const auto text = json::serialize(report);
+    for (auto secret : {"Planted", "planted", "sk-", "Users"}) {
+        INFO(secret);
+        CHECK(text.find(secret) == std::string::npos);
+    }
+
+    const auto &cfg_log = report.at("config").at("logging").as_object();
+    CHECK(cfg_log.at("level") == "info");
+    CHECK(cfg_log.at("http_audit") == "errors");
+
+    const auto &dbg = report.at("debug_logging").as_object();
+    CHECK(dbg.size() == 9);
+    CHECK(dbg.at("active") == true);
+    CHECK(dbg.at("effective_level") == "debug");
+    CHECK(dbg.at("configured_level") == "info");
+    CHECK(dbg.at("effective_http_audit") == "all");
+    CHECK(dbg.at("configured_http_audit") == "errors");
+    CHECK_FALSE(dbg.contains("secret"));
+
+    const auto &tl = report.at("timeline").as_array();
+    REQUIRE(tl.size() == 3);
+    CHECK(tl[0].as_object().at("event") == "debug_logging_changed");
+    CHECK(tl[0].as_object().at("active") == true);
+    CHECK(tl[0].as_object().at("duration_seconds") == 600);
+    CHECK(tl[0].as_object().at("reason") == "manual");
+    CHECK_FALSE(tl[0].as_object().contains("cookie"));
+    CHECK(tl[1].as_object().at("active") == false);
+    CHECK(tl[1].as_object().at("reason") == "expired");
+    CHECK_FALSE(tl[2].as_object().contains("reason"));
+
+    // Offline default report includes an inactive 9-field debug_logging block.
+    DiagnosticsSources offline;
+    offline.config.logging.level = "error";
+    offline.config.logging.http_audit = "off";
+    const auto offline_report = safe_report(offline);
+    const auto &offline_dbg = offline_report.at("debug_logging").as_object();
+    CHECK(offline_dbg.size() == 9);
+    CHECK(offline_dbg.at("active") == false);
+    CHECK(offline_dbg.at("started_at_ms") == 0);
+    CHECK(offline_dbg.at("expires_at_ms") == 0);
+    CHECK(offline_dbg.at("duration_seconds") == 0);
+    CHECK(offline_dbg.at("remaining_seconds") == 0);
+    CHECK(offline_dbg.at("effective_level") == "error");
+    CHECK(offline_dbg.at("configured_level") == "error");
+    CHECK(offline_dbg.at("effective_http_audit") == "off");
+    CHECK(offline_dbg.at("configured_http_audit") == "off");
 }

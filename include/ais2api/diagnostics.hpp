@@ -22,6 +22,7 @@ struct DiagnosticsSources {
     json::array timeline;  // journal records of any kind, oldest first
     json::object logs;     // log_sources()
     json::object proxy_pool; // ProxyPool::summary_json(); empty when offline
+    json::object debug_logging; // live debug_logging snapshot; empty when offline
     std::string platform;  // runtime_platform()
 };
 // A report users can attach to a bug report: versions, runtime and browser

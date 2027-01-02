@@ -55,6 +55,8 @@ public sealed class DiagnosticsBundleMaterial
 
     public DiagnosticsReportSource GatewayReportSource { get; init; }
 
+    public DebugLoggingStateDto? DebugLogging { get; init; }
+
     public GatewayProfileKind? ActiveKind { get; init; }
 
     public AcpConnectionState? ActiveState { get; init; }
@@ -136,6 +138,8 @@ public sealed class DiagnosticsBundleService
         timeout.CancelAfter(GatewayTimeout);
 
         Report report = await CollectReportAsync(session, host, offlineReason, timeout.Token, cancellationToken).ConfigureAwait(false);
+        DebugLoggingStateDto? debugLogging =
+            await CollectDebugLoggingAsync(session, report.Element, cancellationToken).ConfigureAwait(false);
         (DiagnosticsLogExcerpt service, DiagnosticsLogExcerpt browser) =
             await CollectLogsAsync(session, host, offlineReason, timeout.Token, cancellationToken).ConfigureAwait(false);
 
@@ -147,6 +151,7 @@ public sealed class DiagnosticsBundleService
             GatewayReportStatus = report.Status,
             GatewayReportError = report.Error,
             GatewayReportSource = report.Source,
+            DebugLogging = debugLogging,
             ActiveKind = active?.Profile.Kind,
             ActiveState = active?.ConnectionState,
             ServiceLog = service,
@@ -165,6 +170,7 @@ public sealed class DiagnosticsBundleService
     {
         ArgumentNullException.ThrowIfNull(material);
         var builder = new DiagnosticsBundleBuilder(material.Redactor, material.CollectedAt);
+        builder.SetDebugLogging(material.DebugLogging);
         builder.AddText("summary.txt", BuildSummary(material, description), 16 * KiB);
         if (!string.IsNullOrWhiteSpace(description))
         {
@@ -308,6 +314,48 @@ public sealed class DiagnosticsBundleService
             _context.Diagnostics.RecordException("diagnostics", "bundle_report_failed", ex, ("source", source));
             return new Report(null, null, "error:" + ErrorCode(ex), _redactor.ScrubLine(ex.Message, 200), source);
         }
+    }
+
+    private static readonly TimeSpan DebugLoggingQueryTimeout = TimeSpan.FromSeconds(5);
+
+    private static async Task<DebugLoggingStateDto?> CollectDebugLoggingAsync(
+        AcpSessionClient? session,
+        JsonElement? reportElement,
+        CancellationToken cancellationToken)
+    {
+        if (reportElement is { ValueKind: JsonValueKind.Object } root &&
+            root.TryGetProperty("debug_logging", out JsonElement dbg) &&
+            dbg.ValueKind == JsonValueKind.Object)
+        {
+            try
+            {
+                DebugLoggingStateDto? fromReport = JsonSerializer.Deserialize(dbg, AcpJsonContext.Default.DebugLoggingStateDto);
+                if (fromReport is not null)
+                {
+                    return fromReport;
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall back to direct query if the report payload is malformed.
+            }
+        }
+
+        if (session is not null)
+        {
+            using var queryTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            queryTimeout.CancelAfter(DebugLoggingQueryTimeout);
+            try
+            {
+                return await session.GetDebugLoggingAsync(queryTimeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // Older gateways or slow/failed queries do not consume the shared log-collection budget.
+            }
+        }
+
+        return null;
     }
 
     private async Task<(DiagnosticsLogExcerpt Service, DiagnosticsLogExcerpt Browser)> CollectLogsAsync(

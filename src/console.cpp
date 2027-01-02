@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/console.hpp"
 #include "ais2api/logs.hpp"
+#include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <iostream>
@@ -17,6 +19,14 @@ namespace ais2api::console {
 namespace {
 std::mutex write_mutex;
 
+int normalize_level_rank(std::string_view level) {
+    std::string lower;
+    lower.reserve(level.size());
+    for (char ch : level)
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    return logs::log_level_rank(lower);
+}
+
 std::string environment(const char *key) {
 #ifdef _WIN32
     std::wstring wide;
@@ -31,6 +41,14 @@ std::string environment(const char *key) {
     return value ? value : "";
 #endif
 }
+
+int init_min_level_rank() {
+    const auto raw = environment("AIS2API_LOG_LEVEL");
+    const auto rank = normalize_level_rank(raw);
+    return rank >= 0 ? rank : 1; // default "info"
+}
+
+std::atomic<int> min_level_rank_{init_min_level_rank()};
 #ifdef _WIN32
 HANDLE handle(Stream stream) { return GetStdHandle(stream == Stream::out ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE); }
 #endif
@@ -43,29 +61,32 @@ bool interactive(Stream stream) {
     return ::isatty(stream == Stream::out ? STDOUT_FILENO : STDERR_FILENO);
 #endif
 }
-// ANSI colors for an interactive text console unless NO_COLOR is set.
-bool colored(Stream stream) {
+// ANSI colors for an interactive console unless NO_COLOR is set.
+bool terminal_color(Stream stream) {
     static const auto out = [] {
-        if (format(Stream::out) != Format::text || !environment("NO_COLOR").empty()) return false;
+        if (!interactive(Stream::out) || !environment("NO_COLOR").empty()) return false;
 #ifdef _WIN32
         DWORD mode = 0;
         return GetConsoleMode(handle(Stream::out), &mode) &&
                SetConsoleMode(handle(Stream::out), mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 #else
-        return interactive(Stream::out);
+        return true;
 #endif
     }();
     static const auto err = [] {
-        if (format(Stream::err) != Format::text || !environment("NO_COLOR").empty()) return false;
+        if (!interactive(Stream::err) || !environment("NO_COLOR").empty()) return false;
 #ifdef _WIN32
         DWORD mode = 0;
         return GetConsoleMode(handle(Stream::err), &mode) &&
                SetConsoleMode(handle(Stream::err), mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 #else
-        return interactive(Stream::err);
+        return true;
 #endif
     }();
     return stream == Stream::out ? out : err;
+}
+bool colored(Stream stream) {
+    return format(stream) == Format::text && terminal_color(stream);
 }
 
 std::string text_of(const json::object &record, std::string_view key) {
@@ -176,7 +197,7 @@ struct Line {
         if (!value.empty()) details.push_back(std::move(value));
     }
 };
-std::optional<Line> describe(const json::object &r) {
+std::optional<Line> describe(const json::object &r, bool include_routine) {
     const auto event = text_of(r, "event");
     const auto request = short_id(text_of(r, "request_id"));
     const auto account = text_of(r, "account_id").empty() ? "" : "账号 " + short_id(text_of(r, "account_id"));
@@ -188,8 +209,8 @@ std::optional<Line> describe(const json::object &r) {
         line.title = "服务已停止";
     } else if (event == "http_request") {
         const auto status = integer(r, "status");
-        if (status < 400) return std::nullopt;
-        line.level = status >= 500 ? Level::error : Level::warning;
+        if (status < 400 && !include_routine) return std::nullopt;
+        line.level = status >= 500 ? Level::error : status >= 400 ? Level::warning : Level::info;
         line.title = "HTTP " + std::to_string(status);
         const auto category = text_of(r, "category");
         line.add(category == "management" ? "管理接口" : category == "http" ? "数据接口" : category);
@@ -199,6 +220,7 @@ std::optional<Line> describe(const json::object &r) {
         else if (!route.empty()) line.add(route);
         line.add(text_of(r, "error"));
         if (const auto ms = integer(r, "elapsed_ms"); ms > 0) line.add("耗时 " + duration(ms));
+        line.add(request);
     } else if (event == "generation") {
         const auto error = text_of(r, "error");
         const auto attempts = integer(r, "attempts");
@@ -456,6 +478,16 @@ std::optional<Line> describe(const json::object &r) {
         line.add(text_of(r, "reason"));
     } else if (event == "journal_rotated") {
         line.title = "日志已轮转";
+    } else if (event == "debug_logging_changed") {
+        const bool active = flag(r, "active");
+        line.level = active ? Level::note : Level::info;
+        line.title = active ? "调试日志已开启" : "调试日志已关闭";
+        if (const auto dur = integer(r, "duration_seconds"); active && dur > 0)
+            line.add(std::to_string(dur) + " 秒");
+        const auto reason = text_of(r, "reason");
+        if (reason == "expired") line.add("到期自动关闭");
+        else if (reason == "manual") line.add("手动操作");
+        else line.add(reason);
     } else if (event == "setup_stage") {
         line.title = setup_stage(text_of(r, "stage"));
         line.add(text_of(r, "browser"));
@@ -522,6 +554,28 @@ Format format(Stream stream) {
     static const auto err = choose(setting, interactive(Stream::err));
     return stream == Stream::out ? out : err;
 }
+bool is_interactive(Stream stream) { return interactive(stream); }
+bool supports_color(Stream stream) { return terminal_color(stream); }
+void set_min_level(std::string_view level) {
+    const auto rank = normalize_level_rank(level);
+    if (rank < 0)
+        throw Error(400, "invalid_config", "Log level must be debug, info, warn, or error");
+    min_level_rank_.store(rank, std::memory_order_relaxed);
+}
+std::string_view min_level() {
+    switch (min_level_rank_.load(std::memory_order_relaxed)) {
+    case 0: return "debug";
+    case 1: return "info";
+    case 2: return "warn";
+    case 3: return "error";
+    default: return "info";
+    }
+}
+bool allows_level(std::string_view level) {
+    const auto rank = normalize_level_rank(level);
+    const int effective = rank >= 0 ? rank : 1;
+    return effective >= min_level_rank_.load(std::memory_order_relaxed);
+}
 void write(Stream stream, std::string_view utf8) {
     if (utf8.empty()) return;
     std::lock_guard lock(write_mutex);
@@ -544,8 +598,8 @@ void write(Stream stream, std::string_view utf8) {
     standard.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
     standard.flush();
 }
-std::string log_line(const json::object &record, bool color) {
-    auto line = describe(record);
+std::string log_line(const json::object &record, bool color, bool include_routine) {
+    auto line = describe(record, include_routine);
     if (!line) return {};
     static constexpr const char *labels[] = {"信息", "提示", "警告", "错误"};
     static constexpr const char *colors[] = {"\x1b[32m", "\x1b[36m", "\x1b[33m", "\x1b[31m"};
@@ -573,9 +627,29 @@ std::string pretty(const json::value &value) {
     return out;
 }
 void emit_records(const std::vector<json::object> &records, std::string_view json_lines) {
-    if (format(Stream::err) == Format::json) return write(Stream::err, json_lines);
+    const int threshold = min_level_rank_.load(std::memory_order_relaxed);
+    auto allowed = [threshold](const json::object &record) {
+        return logs::log_level_rank(logs::infer_log_level(record)) >= threshold;
+    };
+    bool all_allowed = true;
+    for (const auto &record : records) {
+        if (!allowed(record)) {
+            all_allowed = false;
+            break;
+        }
+    }
+    if (format(Stream::err) == Format::json) {
+        if (all_allowed) return write(Stream::err, json_lines);
+        std::string filtered;
+        for (const auto &record : records) {
+            if (allowed(record)) filtered += json::serialize(record) + '\n';
+        }
+        return write(Stream::err, filtered);
+    }
     std::string text;
-    for (const auto &record : records) text += log_line(record, colored(Stream::err));
+    for (const auto &record : records) {
+        if (all_allowed || allowed(record)) text += log_line(record, colored(Stream::err));
+    }
     write(Stream::err, text);
 }
 void emit_record(const json::object &record) {

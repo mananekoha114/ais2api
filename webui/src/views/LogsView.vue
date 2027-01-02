@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import DebugLoggingBar from '../components/DebugLoggingBar.vue'
 import FIcon from '../components/FIcon.vue'
 import FInfoBar from '../components/FInfoBar.vue'
 import FToggle from '../components/FToggle.vue'
@@ -8,7 +9,7 @@ import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import { ApiError, api, describeError } from '../api/client'
 import { base64ToBytes, isRaw, readLogStream, readLogs, type LogBatch } from '../api/logs'
-import type { JournalEntry, LogLevel, LogSource } from '../api/types'
+import type { DebugLoggingState, DiagnosticsResponse, JournalEntry, LogLevel, LogSource } from '../api/types'
 import { downloadFile } from '../stores/ui'
 import { formatTimestamp } from '../utils/format'
 import {
@@ -80,6 +81,8 @@ const rawTruncatedHead = ref(false)
 const state = ref<'idle' | 'connecting' | 'live' | 'retrying' | 'paused'>('idle')
 const error = ref('')
 const notice = ref('')
+const debugLogging = ref<DebugLoggingState | null>(null)
+const debugLoading = ref(true)
 const expanded = ref<number | null>(null)
 const atBottom = ref(true)
 const viewport = ref<HTMLElement>()
@@ -104,6 +107,8 @@ const schedule = () => {
 let controller: AbortController | null = null
 let focusController: AbortController | null = null
 let sourcesController: AbortController | null = null
+let debugController: AbortController | null = null
+let debugRevision = 0
 let mountController: AbortController | null = null
 let unmounted = false
 let cursor = ''
@@ -130,6 +135,44 @@ async function loadSources(signal?: AbortSignal) {
   } finally {
     signal?.removeEventListener('abort', onExternalAbort)
     if (sourcesController === local) sourcesController = null
+  }
+}
+
+function onDebugLoggingUpdated(next: DebugLoggingState) {
+  debugRevision += 1
+  debugController?.abort()
+  debugController = null
+  debugLoading.value = false
+  debugLogging.value = next
+}
+
+async function loadDebugLogging(signal?: AbortSignal): Promise<DebugLoggingState | null> {
+  if (unmounted || signal?.aborted) return null
+  const rev = debugRevision
+  if (debugLogging.value === null) debugLoading.value = true
+  debugController?.abort()
+  const local = new AbortController()
+  debugController = local
+  const onExternalAbort = () => local.abort()
+  if (signal) signal.addEventListener('abort', onExternalAbort, { once: true })
+  try {
+    const response = await api.get<DiagnosticsResponse>('/diagnostics', { signal: local.signal })
+    if (unmounted || local.signal.aborted || signal?.aborted || rev !== debugRevision) {
+      return null
+    }
+    if (response && 'debug_logging' in response) {
+      const next = response.debug_logging ?? null
+      debugLogging.value = next
+      return next
+    }
+    return null
+  } catch {
+    // Keep log streaming functional even if diagnostics is unavailable or aborted.
+    return null
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort)
+    if (debugController === local) debugController = null
+    if (!unmounted) debugLoading.value = false
   }
 }
 
@@ -441,6 +484,7 @@ onMounted(async () => {
   }
   const localMount = new AbortController()
   mountController = localMount
+  void loadDebugLogging(localMount.signal)
   await loadSources(localMount.signal)
   if (unmounted || localMount.signal.aborted) return
   restart()
@@ -471,6 +515,8 @@ onBeforeUnmount(() => {
   mountController = null
   sourcesController?.abort()
   sourcesController = null
+  debugController?.abort()
+  debugController = null
   stop(false)
   focusController?.abort()
   focusController = null
@@ -636,6 +682,15 @@ function clearView() {
     <div class="stack" style="--gap: 12px">
       <FInfoBar v-if="error && state !== 'live'" severity="error" :message="error" />
       <FInfoBar v-if="notice" severity="warning" :message="notice" closable @close="notice = ''" />
+
+      <DebugLoggingBar
+        :state="debugLogging"
+        :loading="debugLoading"
+        :refresh="() => loadDebugLogging()"
+        :routine-http-hidden="!sourceId && hideRoutineHttp && !focusRequestId"
+        @updated="onDebugLoggingUpdated"
+        @show-all-http="hideRoutineHttp = false"
+      />
 
       <div class="toolbar card">
         <div class="toolbar-row">

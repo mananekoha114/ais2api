@@ -4,10 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#include "ais2api/cli_logs.hpp"
 #include "ais2api/management.hpp"
 #include "ais2api/console.hpp"
 #include "ais2api/download.hpp"
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <iostream>
 #include <map>
@@ -15,6 +17,8 @@
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <signal.h>
 #endif
 
 namespace ais2api {
@@ -30,6 +34,7 @@ struct Arguments {
     bool yes = false;
     bool all = false;
     bool help = false;
+    cli_logs::Options logs;
 };
 
 [[noreturn]] void usage_error(std::string text) {
@@ -66,21 +71,30 @@ Arguments parse_arguments(int argc, char **argv) {
             result.help = true;
             continue;
         }
+        if (arg == "-f") {
+            cli_logs::apply_boolean_option(result.logs, arg);
+            continue;
+        }
+        if (arg.starts_with("-f="))
+            usage_error("Boolean switches do not take a value");
         if (!arg.starts_with("--")) {
             result.positional.push_back(std::move(arg));
             continue;
         }
         auto equals = arg.find('=');
         std::string option = arg.substr(0, equals);
-        if (option == "--yes" || option == "--stdin" || option == "--all") {
+        if (option == "--yes" || option == "--stdin" || option == "--all" ||
+            cli_logs::is_boolean_option(option)) {
             if (equals != std::string::npos)
                 usage_error("Boolean switches do not take a value");
             if (option == "--yes")
                 result.yes = true;
             else if (option == "--stdin")
                 result.stdin_import = true;
-            else
+            else if (option == "--all")
                 result.all = true;
+            else
+                cli_logs::apply_boolean_option(result.logs, option);
             continue;
         }
         std::string value;
@@ -113,6 +127,8 @@ Arguments parse_arguments(int argc, char **argv) {
             if (!result.overrides.if_contains("limits"))
                 result.overrides["limits"] = json::object{};
             result.overrides["limits"].as_object()[found->second] = unsigned_integer(value);
+        } else if (cli_logs::is_value_option(option)) {
+            cli_logs::apply_value_option(result.logs, option, value);
         } else
             usage_error("Unknown option: " + option);
     }
@@ -129,6 +145,8 @@ void help() {
                  "  accounts backend (ID | --all) (auto | camoufox | spidermonkey)\n"
                  "  keys list (edit api_key in config.json to set or rotate)\n"
                  "  stats | diagnostics | models list | config show | config validate | config reload\n"
+                 "  logs [--tail N] [-f|--follow] [--level LEVEL] [--event E1,E2]\n"
+                 "       [--request ID] [--account ID] [--grep TEXT] [--source NAME] [--json|--text]\n"
                  "  operations status ID\n\n"
                  "Global options: --config PATH --data-dir PATH --bind ADDRESS --port PORT\n"
                  "  --browser PATH --proxy URL --browser-proxy-relay=true|false\n"
@@ -137,7 +155,7 @@ void help() {
                  "  --queue-seconds N --response-header-seconds N --generation-seconds N\n"
                  "  --stream-idle-seconds N --max-attempts N\n"
                  "setup/browser update accept --yes to approve required system package changes.\n"
-                 "All non-help results are JSON. Set api_key in config.json; secrets are never printed.\n";
+                 "All non-help results are JSON (logs emits NDJSON or text). Set api_key in config.json; secrets are never printed.\n";
 }
 
 void require_offline(const Config &config) {
@@ -262,16 +280,11 @@ json::value import_input(const Arguments &args, const Config &config) {
     return error ? json::value(text) : value;
 }
 
-json::object execute(Arguments args) {
-    Config config = Config::load(args.config_file, args.overrides);
-    auto &p = args.positional;
+void validate_command_options(const Arguments &args) {
+    const auto &p = args.positional;
     if (p.empty())
         usage_error("A command is required; use --help");
     const auto &command = p[0];
-    auto count = [&](std::size_t minimum, std::size_t maximum) {
-        if (p.size() < minimum || p.size() > maximum)
-            usage_error("Unexpected command arguments");
-    };
     if ((args.import_file || args.stdin_import) &&
         !(command == "accounts" && p.size() > 1 && p[1] == "import"))
         usage_error("--file and --stdin are only valid for accounts import");
@@ -286,8 +299,97 @@ json::object execute(Arguments args) {
     if (args.yes &&
         !(command == "setup" || (command == "browser" && p.size() > 1 && p[1] == "update") || account_backend))
         usage_error("--yes is only valid for setup, browser update or accounts backend");
+    if (args.logs.any_option_set && command != "logs")
+        usage_error("Log options are only valid for logs");
+}
+
+std::atomic<bool> g_logs_stop{false};
+
+#ifdef _WIN32
+BOOL WINAPI logs_console_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) {
+        g_logs_stop.store(true, std::memory_order_release);
+        return TRUE;
+    }
+    return FALSE;
+}
+#else
+void logs_signal_handler(int) {
+    g_logs_stop.store(true, std::memory_order_release);
+}
+#endif
+
+class LogsSignalGuard {
+  public:
+    explicit LogsSignalGuard(bool enable) : enabled_(enable) {
+        g_logs_stop.store(false, std::memory_order_release);
+        if (!enabled_) return;
+#ifdef _WIN32
+        installed_ = SetConsoleCtrlHandler(logs_console_ctrl_handler, TRUE) != 0;
+#else
+        struct sigaction action{};
+        action.sa_handler = logs_signal_handler;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = 0;
+        sigint_saved_ = (::sigaction(SIGINT, &action, &prev_sigint_) == 0);
+        sigterm_saved_ = (::sigaction(SIGTERM, &action, &prev_sigterm_) == 0);
+#endif
+    }
+    LogsSignalGuard(const LogsSignalGuard &) = delete;
+    LogsSignalGuard &operator=(const LogsSignalGuard &) = delete;
+    ~LogsSignalGuard() {
+        if (!enabled_) return;
+#ifdef _WIN32
+        if (installed_) SetConsoleCtrlHandler(logs_console_ctrl_handler, FALSE);
+#else
+        if (sigint_saved_) ::sigaction(SIGINT, &prev_sigint_, nullptr);
+        if (sigterm_saved_) ::sigaction(SIGTERM, &prev_sigterm_, nullptr);
+#endif
+    }
+  private:
+    bool enabled_ = false;
+#ifdef _WIN32
+    bool installed_ = false;
+#else
+    struct sigaction prev_sigint_{};
+    struct sigaction prev_sigterm_{};
+    bool sigint_saved_ = false;
+    bool sigterm_saved_ = false;
+#endif
+};
+
+void execute_logs(Arguments args) {
+    validate_command_options(args);
+    if (args.positional.size() != 1)
+        usage_error("Unexpected command arguments");
+    const auto default_format = console::format(console::Stream::out);
+    (void)cli_logs::validate(args.logs, default_format);
+    Config config = Config::load(args.config_file, args.overrides);
+    LogsSignalGuard signal_guard(args.logs.follow);
+    cli_logs::RunContext ctx;
+    ctx.write = [](std::string_view text) {
+        console::write(console::Stream::out, text);
+        return std::cout.good();
+    };
+    ctx.warn = [](std::string_view text) { console::write(console::Stream::err, text); };
+    ctx.stop_flag = &g_logs_stop;
+    ctx.default_format = default_format;
+    ctx.color = console::supports_color(console::Stream::out);
+    cli_logs::run_cli_logs(config.data_dir, args.logs, ctx);
+}
+
+json::object execute(Arguments args) {
+    Config config = Config::load(args.config_file, args.overrides);
+    validate_command_options(args);
+    auto &p = args.positional;
+    const auto &command = p[0];
+    auto count = [&](std::size_t minimum, std::size_t maximum) {
+        if (p.size() < minimum || p.size() > maximum)
+            usage_error("Unexpected command arguments");
+    };
     if (command == "serve") {
         count(1, 1);
+        console::set_min_level(config.logging.level);
         auto result = serve(config);
         if (result != 0)
             throw Error(500, "service_failed", "Service stopped with a failure");
@@ -471,6 +573,10 @@ int cli_main(int argc, char **argv) {
         auto args = ais2api::parse_arguments(argc, argv);
         if (args.help || (!args.positional.empty() && args.positional[0] == "help")) {
             ais2api::help();
+            return 0;
+        }
+        if (!args.positional.empty() && args.positional[0] == "logs") {
+            ais2api::execute_logs(std::move(args));
             return 0;
         }
         ais2api::console::emit_result(ais2api::execute(std::move(args)));

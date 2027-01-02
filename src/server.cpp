@@ -7,6 +7,7 @@
 #include "ais2api/acp.hpp"
 #include "ais2api/backend_router.hpp"
 #include "ais2api/congestion.hpp"
+#include "ais2api/console.hpp"
 #include "ais2api/diagnostics.hpp"
 #include "ais2api/download.hpp"
 #include "ais2api/runtime.hpp"
@@ -51,6 +52,38 @@ namespace http = beast::http;
 using tcp = net::ip::tcp;
 using namespace std::chrono_literals;
 std::atomic<unsigned> live_connections{0};
+std::atomic<std::int64_t> debug_logging_test_timeout_ms{0};
+std::int64_t unix_millis() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+int initial_log_rank(const Config &cfg) {
+    const int rank = logs::log_level_rank(cfg.logging.level);
+    return rank >= 0 ? rank : 1;
+}
+unsigned parse_strict_unsigned(const json::value &value, unsigned min_v, unsigned max_v,
+                               std::string_view name) {
+    std::uint64_t raw = 0;
+    if (value.is_uint64()) {
+        raw = value.as_uint64();
+    } else if (value.is_int64()) {
+        if (value.as_int64() < 0)
+            throw Error(400, "invalid_request",
+                        std::string(name) + " must be an integer between " +
+                            std::to_string(min_v) + " and " + std::to_string(max_v));
+        raw = static_cast<std::uint64_t>(value.as_int64());
+    } else {
+        throw Error(400, "invalid_request",
+                    std::string(name) + " must be an integer between " +
+                        std::to_string(min_v) + " and " + std::to_string(max_v));
+    }
+    if (raw < min_v || raw > max_v)
+        throw Error(400, "invalid_request",
+                    std::string(name) + " must be between " + std::to_string(min_v) + " and " +
+                        std::to_string(max_v));
+    return static_cast<unsigned>(raw);
+}
 struct ConnectionSlot {
     ~ConnectionSlot() { live_connections.fetch_sub(1); }
 };
@@ -192,7 +225,12 @@ class Service {
   public:
     explicit Service(Config config, std::unique_ptr<GenerationBackend> backend)
         : config_snapshot_(std::make_shared<const ConfigSnapshot>(std::move(config))),
-          journal_(config_snapshot_->cfg.data_dir),
+          effective_log_rank_(initial_log_rank(config_snapshot_->cfg)),
+          journal_(config_snapshot_->cfg.data_dir,
+                   static_cast<std::uint64_t>(config_snapshot_->cfg.logging.rotate_mb) * 1024ull *
+                       1024ull,
+                   config_snapshot_->cfg.logging.keep_files,
+                   config_snapshot_->cfg.logging.mirror_to_service_log),
           token_counter_(std::in_place, 1),
           bg_pool_(std::in_place, 2),
           proxy_probe_pool_(std::in_place, 1),
@@ -208,6 +246,7 @@ class Service {
                                                              BackendRouter::Readiness{},
                                                              std::string{}, &proxy_pool_)),
           worker_([this](std::stop_token token) { work_loop(token); }) {
+        sync_logging_runtime(config_snapshot_->cfg);
         proxy_pool_.set_log_sink([this](json::object record) { log(std::move(record)); });
         gateway_->set_log_sink([this](json::object record) { log(std::move(record)); });
         store_.set_tool_registry_size(config_snapshot_->cfg.limits.tool_registry_size);
@@ -224,6 +263,20 @@ class Service {
     void shutdown() {
         if (shut_down_.exchange(true)) return;
         stop();
+        {
+            std::lock_guard lock(debug_logging_mutex_);
+            const auto cfg = config();
+            ++debug_logging_epoch_;
+            debug_logging_active_state_ = false;
+            debug_logging_started_at_ms_ = 0;
+            debug_logging_expires_at_ms_ = 0;
+            debug_logging_expires_steady_ = Clock::time_point{};
+            debug_logging_duration_seconds_ = 0;
+            debug_logging_active_.store(false, std::memory_order_release);
+            const int rank = logs::log_level_rank(cfg.logging.level);
+            effective_log_rank_.store(rank >= 0 ? rank : 1, std::memory_order_release);
+            console::set_min_level(cfg.logging.level);
+        }
         proxy_probe_stop_.request_stop();
         worker_.request_stop();
         available_.notify_all();
@@ -373,8 +426,82 @@ class Service {
         return store_.authenticate_managed(token);
     }
     logs::Journal& journal() { return journal_; }
+    bool debug_logging_active() const {
+        return debug_logging_active_.load(std::memory_order_acquire);
+    }
+    void sync_logging_runtime(const Config &cfg) {
+        {
+            std::lock_guard lock(debug_logging_mutex_);
+            const std::string_view effective_level =
+                debug_logging_active_state_ ? std::string_view("debug")
+                                            : std::string_view(cfg.logging.level);
+            const int rank = logs::log_level_rank(effective_level);
+            effective_log_rank_.store(rank >= 0 ? rank : 1, std::memory_order_release);
+            console::set_min_level(effective_level);
+        }
+        journal_.reconfigure(static_cast<std::uint64_t>(cfg.logging.rotate_mb) * 1024ull * 1024ull,
+                             cfg.logging.keep_files, cfg.logging.mirror_to_service_log);
+    }
+    json::object debug_logging_snapshot(const Config &cfg) const {
+        std::lock_guard lock(debug_logging_mutex_);
+        return build_debug_logging_snapshot_locked(cfg, unix_millis());
+    }
+    std::pair<bool, std::uint64_t> debug_logging_status_summary() const {
+        std::lock_guard lock(debug_logging_mutex_);
+        if (!debug_logging_active_state_) return {false, 0};
+        const auto rem_ms =
+            debug_logging_expires_steady_ > Clock::now()
+                ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                      debug_logging_expires_steady_ - Clock::now())
+                      .count()
+                : 0;
+        const std::uint64_t rem_sec =
+            rem_ms > 0 ? static_cast<std::uint64_t>((rem_ms + 999) / 1000) : 0;
+        return {true, rem_sec};
+    }
+    void set_debug_logging_callbacks(
+        std::function<void(std::uint64_t, std::int64_t)> arm_cb,
+        std::function<void(std::uint64_t)> cancel_cb) {
+        std::lock_guard lock(debug_logging_scheduler_mutex_);
+        debug_logging_arm_cb_ = std::move(arm_cb);
+        debug_logging_cancel_cb_ = std::move(cancel_cb);
+    }
+    void on_debug_logging_expired(std::uint64_t epoch) {
+        if (stopping_.load() || shut_down_.load()) return;
+        std::lock_guard transition_lock(debug_logging_transition_mutex_);
+        json::object snapshot;
+        {
+            std::lock_guard lock(debug_logging_mutex_);
+            if (epoch != debug_logging_epoch_ || !debug_logging_active_state_) return;
+            const auto cfg = config();
+            ++debug_logging_epoch_;
+            debug_logging_active_state_ = false;
+            debug_logging_started_at_ms_ = 0;
+            debug_logging_expires_at_ms_ = 0;
+            debug_logging_expires_steady_ = Clock::time_point{};
+            debug_logging_duration_seconds_ = 0;
+            debug_logging_active_.store(false, std::memory_order_release);
+            enqueue_log({{"event", "debug_logging_changed"},
+                         {"level", "info"},
+                         {"active", false},
+                         {"reason", "expired"}});
+            const int rank = logs::log_level_rank(cfg.logging.level);
+            effective_log_rank_.store(rank >= 0 ? rank : 1, std::memory_order_release);
+            console::set_min_level(cfg.logging.level);
+            snapshot = build_debug_logging_snapshot_locked(cfg, unix_millis());
+        }
+        json::object event_data = snapshot;
+        event_data["reason"] = "expired";
+        emit_event("diagnostics.debug_logging.changed", std::move(event_data));
+    }
     bool log_backlogged() const { return pending_logs_.load() >= 256; }
     void log(json::object record) {
+        const auto rec_level = logs::infer_log_level(record);
+        if (logs::log_level_rank(rec_level) < effective_log_rank_.load(std::memory_order_relaxed))
+            return;
+        enqueue_log(std::move(record));
+    }
+    void enqueue_log(json::object record) {
         // Keep fsync and stderr backpressure off the single HTTP reactor.
         // Admission pauses on backlog; all already admitted work keeps its logs.
         // Records queued while the writer is busy share one open and one flush.
@@ -715,6 +842,7 @@ class Service {
                 }
                 store_.set_tool_registry_size(tool_limit);
                 proxy_pool_.reconfigure(next_snap->cfg);
+                sync_logging_runtime(next_snap->cfg);
                 config_epoch_.fetch_add(1, std::memory_order_release);
             }
             notify_proxy_reschedule();
@@ -751,6 +879,7 @@ class Service {
                     }
                     store_.set_tool_registry_size(next.limits.tool_registry_size);
                     proxy_pool_.reconfigure(next);
+                    sync_logging_runtime(next);
                     config_epoch_.fetch_add(1, std::memory_order_release);
                 } else {
                     pending_config_ = next;
@@ -890,6 +1019,7 @@ class Service {
         if (action == "stats.reset") { store_.reset_stats(); return {{"ok", true}}; }
         if (action == "models.list" || action == "accounts.probe")
             return maintenance(command);
+        if (action == "diagnostics.debug_logging") return handle_debug_logging(command);
         if (action == "diagnostics.report") return diagnostics_report();
         // HTTP may reach only the explicitly allowlisted management routes,
         // behind the separate admin credential. IPC remains owner-only.
@@ -915,6 +1045,7 @@ class Service {
         sources.timeline = std::move(excerpt.timeline);
         sources.logs = log_sources(cfg.data_dir);
         sources.proxy_pool = proxy_pool_.summary_json();
+        sources.debug_logging = debug_logging_snapshot(cfg);
         sources.platform = runtime_platform();
         return safe_report(sources);
     }
@@ -1047,8 +1178,184 @@ class Service {
                store_.choose("readiness", {}, false, nullptr, cfg.cooldown).has_value() &&
                browser_exists;
     }
+    json::object build_debug_logging_snapshot_locked(const Config &cfg, std::int64_t now_ms) const {
+        if (!debug_logging_active_state_) {
+            return json::object{
+                {"active", false},
+                {"started_at_ms", static_cast<std::int64_t>(0)},
+                {"expires_at_ms", static_cast<std::int64_t>(0)},
+                {"duration_seconds", static_cast<std::uint64_t>(0)},
+                {"remaining_seconds", static_cast<std::uint64_t>(0)},
+                {"effective_level", cfg.logging.level},
+                {"configured_level", cfg.logging.level},
+                {"effective_http_audit", cfg.logging.http_audit},
+                {"configured_http_audit", cfg.logging.http_audit},
+            };
+        }
+        const auto now_steady = Clock::now();
+        const std::int64_t rem_ms =
+            debug_logging_expires_steady_ > now_steady
+                ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                      debug_logging_expires_steady_ - now_steady)
+                      .count()
+                : 0;
+        const std::uint64_t rem_sec =
+            rem_ms > 0 ? static_cast<std::uint64_t>((rem_ms + 999) / 1000) : 0;
+        (void)now_ms;
+        return json::object{
+            {"active", true},
+            {"started_at_ms", debug_logging_started_at_ms_},
+            {"expires_at_ms", debug_logging_expires_at_ms_},
+            {"duration_seconds", static_cast<std::uint64_t>(debug_logging_duration_seconds_)},
+            {"remaining_seconds", rem_sec},
+            {"effective_level", "debug"},
+            {"configured_level", cfg.logging.level},
+            {"effective_http_audit", "all"},
+            {"configured_http_audit", cfg.logging.http_audit},
+        };
+    }
+    json::object handle_debug_logging(const json::object &command) {
+        for (const auto &entry : command) {
+            const auto key = entry.key();
+            if (key != "command" && key != "enabled" && key != "duration_minutes" &&
+                key != "duration_seconds") {
+                throw Error(400, "invalid_request",
+                            "Unknown field in diagnostics.debug_logging request");
+            }
+        }
+        const auto *enabled_val = command.if_contains("enabled");
+        const auto *mins_val = command.if_contains("duration_minutes");
+        const auto *secs_val = command.if_contains("duration_seconds");
+        const bool has_mins = mins_val != nullptr;
+        const bool has_secs = secs_val != nullptr;
+
+        if (!enabled_val) {
+            if (has_mins || has_secs)
+                throw Error(400, "invalid_request",
+                            "enabled boolean is required when specifying duration");
+            return debug_logging_snapshot(config());
+        }
+        if (!enabled_val->is_bool())
+            throw Error(400, "invalid_request", "enabled must be a boolean");
+        const bool enable = enabled_val->as_bool();
+
+        if (enable) {
+            if (has_mins && has_secs)
+                throw Error(400, "invalid_request",
+                            "Specify either duration_minutes or duration_seconds, not both");
+            unsigned duration_seconds = 600;
+            if (has_mins) {
+                duration_seconds = parse_strict_unsigned(*mins_val, 1, 60, "duration_minutes") * 60u;
+            } else if (has_secs) {
+                duration_seconds = parse_strict_unsigned(*secs_val, 60, 3600, "duration_seconds");
+            }
+            std::lock_guard transition_lock(debug_logging_transition_mutex_);
+            std::function<void(std::uint64_t, std::int64_t)> arm_cb;
+            {
+                std::lock_guard lock(debug_logging_scheduler_mutex_);
+                arm_cb = debug_logging_arm_cb_;
+            }
+            if (!arm_cb)
+                throw Error(503, "service_unavailable",
+                            "Debug logging timer scheduler is not ready");
+            const std::int64_t override_ms =
+                debug_logging_test_timeout_ms.load(std::memory_order_acquire);
+            const std::int64_t wait_ms =
+                override_ms > 0 ? override_ms : static_cast<std::int64_t>(duration_seconds) * 1000;
+            json::object snapshot;
+            {
+                std::lock_guard lock(debug_logging_mutex_);
+                const auto cfg = config();
+                const bool prev_active = debug_logging_active_state_;
+                const auto prev_started = debug_logging_started_at_ms_;
+                const auto prev_expires = debug_logging_expires_at_ms_;
+                const auto prev_steady = debug_logging_expires_steady_;
+                const auto prev_duration = debug_logging_duration_seconds_;
+                const auto prev_epoch = debug_logging_epoch_;
+                const auto epoch = ++debug_logging_epoch_;
+                const std::int64_t now_ms = unix_millis();
+                debug_logging_active_state_ = true;
+                debug_logging_started_at_ms_ = now_ms;
+                debug_logging_expires_at_ms_ =
+                    now_ms + static_cast<std::int64_t>(duration_seconds) * 1000;
+                debug_logging_expires_steady_ =
+                    Clock::now() + std::chrono::seconds(duration_seconds);
+                debug_logging_duration_seconds_ = duration_seconds;
+                try {
+                    arm_cb(epoch, wait_ms);
+                } catch (...) {
+                    debug_logging_epoch_ = prev_epoch;
+                    debug_logging_active_state_ = prev_active;
+                    debug_logging_started_at_ms_ = prev_started;
+                    debug_logging_expires_at_ms_ = prev_expires;
+                    debug_logging_expires_steady_ = prev_steady;
+                    debug_logging_duration_seconds_ = prev_duration;
+                    throw Error(503, "service_unavailable",
+                                "Failed to arm debug logging timer");
+                }
+                debug_logging_active_.store(true, std::memory_order_release);
+                effective_log_rank_.store(0, std::memory_order_release);
+                console::set_min_level("debug");
+                snapshot = build_debug_logging_snapshot_locked(cfg, now_ms);
+                enqueue_log({{"event", "debug_logging_changed"},
+                             {"level", "info"},
+                             {"active", true},
+                             {"duration_seconds", duration_seconds},
+                             {"reason", "manual"}});
+            }
+            json::object event_data = snapshot;
+            event_data["reason"] = "manual";
+            emit_event("diagnostics.debug_logging.changed", std::move(event_data));
+            return snapshot;
+        }
+
+        if (has_mins || has_secs)
+            throw Error(400, "invalid_request",
+                        "duration_minutes and duration_seconds are not allowed when enabled is false");
+        std::lock_guard transition_lock(debug_logging_transition_mutex_);
+        json::object snapshot;
+        bool was_active = false;
+        std::uint64_t epoch = 0;
+        {
+            std::lock_guard lock(debug_logging_mutex_);
+            const auto cfg = config();
+            was_active = debug_logging_active_state_;
+            epoch = ++debug_logging_epoch_;
+            debug_logging_active_state_ = false;
+            debug_logging_started_at_ms_ = 0;
+            debug_logging_expires_at_ms_ = 0;
+            debug_logging_expires_steady_ = Clock::time_point{};
+            debug_logging_duration_seconds_ = 0;
+            debug_logging_active_.store(false, std::memory_order_release);
+            if (was_active) {
+                enqueue_log({{"event", "debug_logging_changed"},
+                             {"level", "info"},
+                             {"active", false},
+                             {"reason", "manual"}});
+                const int rank = logs::log_level_rank(cfg.logging.level);
+                effective_log_rank_.store(rank >= 0 ? rank : 1, std::memory_order_release);
+                console::set_min_level(cfg.logging.level);
+            }
+            snapshot = build_debug_logging_snapshot_locked(cfg, unix_millis());
+        }
+        if (was_active) {
+            std::function<void(std::uint64_t)> cancel_cb;
+            {
+                std::lock_guard lock(debug_logging_scheduler_mutex_);
+                cancel_cb = debug_logging_cancel_cb_;
+            }
+            if (cancel_cb) {
+                try { cancel_cb(epoch); } catch (...) {}
+            }
+            json::object event_data = snapshot;
+            event_data["reason"] = "manual";
+            emit_event("diagnostics.debug_logging.changed", std::move(event_data));
+        }
+        return snapshot;
+    }
     json::object status_with_runtime(const Config &cfg, const json::object &runtime) {
         const bool ready = compute_ready(cfg, runtime);
+        const auto dbg = debug_logging_status_summary();
         std::lock_guard lock(queue_mutex_);
         return {{"running", true},
                 {"version", version()},
@@ -1056,6 +1363,8 @@ class Service {
                 {"logging_healthy", logging_healthy_.load()},
                 {"usage_healthy", usage_healthy_.load()},
                 {"pending_logs", pending_logs_.load()},
+                {"debug_logging_active", dbg.first},
+                {"debug_logging_remaining_seconds", dbg.second},
                 {"uptime_seconds",
                  std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - started_).count()},
                 {"active", bool(active_)},
@@ -1075,6 +1384,19 @@ class Service {
     std::mutex ready_cache_mutex_;
     ReadyCache ready_cache_;
     std::optional<Config> pending_config_;
+    std::mutex debug_logging_transition_mutex_;
+    mutable std::mutex debug_logging_mutex_;
+    bool debug_logging_active_state_ = false;
+    std::int64_t debug_logging_started_at_ms_ = 0;
+    std::int64_t debug_logging_expires_at_ms_ = 0;
+    Clock::time_point debug_logging_expires_steady_{};
+    unsigned debug_logging_duration_seconds_ = 0;
+    std::uint64_t debug_logging_epoch_ = 0;
+    std::mutex debug_logging_scheduler_mutex_;
+    std::function<void(std::uint64_t, std::int64_t)> debug_logging_arm_cb_;
+    std::function<void(std::uint64_t)> debug_logging_cancel_cb_;
+    std::atomic<bool> debug_logging_active_{false};
+    std::atomic<int> effective_log_rank_{1};
     logs::Journal journal_;
     net::thread_pool log_writer_{1};
     std::optional<net::thread_pool> token_counter_;
@@ -2536,7 +2858,7 @@ std::string normalize_http_route(std::string_view path) {
             "/config", "/config/validate", "/config/reload",
             "/keys", "/keys/config", "/models", "/models/refresh",
             "/logs", "/logs/stream", "/logs/sources",
-            "/diagnostics", "/diagnostics/export", "/service/stop"};
+            "/diagnostics", "/diagnostics/export", "/diagnostics/debug-logging", "/service/stop"};
         for (auto known : exact_admin)
             if (sub == known) return "/api/admin/v1" + std::string(known);
         if (sub.starts_with("/usage/requests/")) return "/api/admin/v1/usage/requests/:id";
@@ -3197,6 +3519,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
                 {"stats", service.control({{"command", "stats"}})},
                 {"events", service.control({{"command", "diagnostics.events"}})},
                 {"proxy_pool", service.control({{"command", "proxy_pool.summary"}})},
+                {"debug_logging", service.control({{"command", "diagnostics.debug_logging"}})},
                 {"logs", log_sources(data_dir)},
                 {"google_verified", false}};
         });
@@ -3204,6 +3527,15 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
     // The report users attach to bug reports holds allowlisted fields only.
     else if (post && path == "/diagnostics/export")
         result = co_await run_bg_json(service, [&service] { return service.control({{"command", "diagnostics.report"}}); });
+    else if (post && path == "/diagnostics/debug-logging") {
+        const auto body = admin_body(request);
+        if (body.contains("command"))
+            throw Error(400, "invalid_request", "Unknown field: command");
+        if (!body.contains("enabled") || !body.at("enabled").is_bool())
+            throw Error(400, "invalid_request", "enabled boolean is required");
+        command = body;
+        command["command"] = "diagnostics.debug_logging";
+    }
     else if (post && path == "/service/stop") {
         state.response_status = 202;
         co_await send_json(stream, 202, {{"status", "stopping"}}, state.origin);
@@ -3234,7 +3566,8 @@ bool is_admin_body_route(http::verb method, std::string_view path) {
             path == "/config/validate" || path == "/config/reload" ||
             path == "/keys" || path == "/models/refresh" ||
             path == "/accounts/probe" || path == "/accounts/import" ||
-            path == "/diagnostics/export" || path == "/service/stop")
+            path == "/diagnostics/export" || path == "/diagnostics/debug-logging" ||
+            path == "/service/stop")
             return true;
         if (path.starts_with("/accounts/")) {
             auto tail = path.substr(10);
@@ -4057,10 +4390,20 @@ net::awaitable<void> connection(tcp::socket socket, Service &service, acp::AcpSe
             catch (const std::exception &) { service.usage_failure(state.usage->id()); }
         }
         if (state.audit) {
+            const auto audit_cfg = service.config_snapshot();
+            const std::string_view audit_mode =
+                service.debug_logging_active()
+                    ? std::string_view("all")
+                    : std::string_view(audit_cfg->cfg.logging.http_audit);
             const int http_status = error ? error->status : static_cast<int>(state.response_status);
             const bool is_mutation = state.method == "POST" || state.method == "PUT" ||
                                      state.method == "PATCH" || state.method == "DELETE";
-            const bool should_log = http_status >= 400 || (!state.is_generation && is_mutation);
+            bool should_log = false;
+            if (audit_mode == "all") {
+                should_log = true;
+            } else if (audit_mode == "errors") {
+                should_log = http_status >= 400 || (!state.is_generation && is_mutation);
+            }
             if (should_log) {
                 const auto elapsed_ms = std::max<std::int64_t>(
                     0, std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -4180,12 +4523,62 @@ struct ProxyHealthScheduler : std::enable_shared_from_this<ProxyHealthScheduler>
         });
     }
 };
+struct DebugLoggingScheduler : std::enable_shared_from_this<DebugLoggingScheduler> {
+    net::io_context &io;
+    Service &service;
+    net::steady_timer timer;
+    std::atomic<bool> stopped{false};
+    std::uint64_t armed_epoch = 0;
+
+    DebugLoggingScheduler(net::io_context &io_ctx, Service &svc)
+        : io(io_ctx), service(svc), timer(io_ctx) {}
+
+    void stop() {
+        stopped.store(true, std::memory_order_release);
+        try { timer.cancel(); } catch (...) {}
+    }
+
+    void arm(std::uint64_t epoch, std::int64_t wait_ms) {
+        std::weak_ptr<DebugLoggingScheduler> weak_self = shared_from_this();
+        net::post(io, [weak_self, epoch, wait_ms] {
+            auto self = weak_self.lock();
+            if (!self || self->stopped.load(std::memory_order_acquire) || self->service.stopping())
+                return;
+            if (epoch < self->armed_epoch) return;
+            self->armed_epoch = epoch;
+            self->timer.expires_after(std::chrono::milliseconds(wait_ms));
+            self->timer.async_wait([weak_self, epoch](const boost::system::error_code &ec) {
+                auto s = weak_self.lock();
+                if (!s || ec || s->stopped.load(std::memory_order_acquire) || s->service.stopping())
+                    return;
+                if (epoch != s->armed_epoch) return;
+                s->service.on_debug_logging_expired(epoch);
+            });
+        });
+    }
+
+    void cancel(std::uint64_t epoch) {
+        std::weak_ptr<DebugLoggingScheduler> weak_self = shared_from_this();
+        net::post(io, [weak_self, epoch] {
+            auto self = weak_self.lock();
+            if (!self || self->stopped.load(std::memory_order_acquire)) return;
+            if (epoch < self->armed_epoch) return;
+            self->armed_epoch = epoch;
+            try { self->timer.cancel(); } catch (...) {}
+        });
+    }
+};
 } // namespace
+void set_debug_logging_test_timeout_ms(std::int64_t timeout_ms) {
+    debug_logging_test_timeout_ms.store(timeout_ms > 0 ? timeout_ms : 0, std::memory_order_release);
+}
 int serve(Config config) { return serve_with_backend(std::move(config), {}); }
 int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend) {
     config.validate();
     ensure_curl_initialized();
     InstanceLock owner(config.data_dir);
+    // Service MUST outlive io_context so coroutine frames destroyed in ~io_context()
+    // (e.g. SSE NotifyGuard unsubscribing from Journal) never observe a destroyed Service.
     Service service(config, std::move(backend));
     net::io_context io(1);
     tcp::endpoint endpoint(net::ip::make_address(config.bind), config.port);
@@ -4212,6 +4605,18 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     acceptor.listen(std::max<int>(32, static_cast<int>(config.limits.max_connections)),
                     listener_error);
     check_listener("listen", listener_error);
+    // Register DebugLoggingScheduler BEFORE ControlServer / AcpServer start accepting
+    // commands so early debug_logging requests always arm a real expiration timer.
+    auto debug_logging_scheduler = std::make_shared<DebugLoggingScheduler>(io, service);
+    service.set_debug_logging_callbacks(
+        [weak = std::weak_ptr<DebugLoggingScheduler>(debug_logging_scheduler)](
+            std::uint64_t epoch, std::int64_t wait_ms) {
+            if (auto scheduler = weak.lock()) scheduler->arm(epoch, wait_ms);
+        },
+        [weak = std::weak_ptr<DebugLoggingScheduler>(debug_logging_scheduler)](
+            std::uint64_t epoch) {
+            if (auto scheduler = weak.lock()) scheduler->cancel(epoch);
+        });
     std::optional<ControlServer> control;
     control.emplace(config,
                     [&](const json::object &command) { return service.control(command); });
@@ -4325,6 +4730,7 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     });
     struct ShutdownGuard {
         std::shared_ptr<ProxyHealthScheduler> &proxy_scheduler;
+        std::shared_ptr<DebugLoggingScheduler> &debug_logging_scheduler;
         std::optional<acp::AcpServer> &acp_server;
         std::optional<ControlServer> &control;
         Service &service;
@@ -4332,18 +4738,22 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
             service.set_stop_callback({});
             service.set_event_sink({});
             service.set_proxy_reschedule_callback({});
+            service.set_debug_logging_callbacks({}, {});
             if (proxy_scheduler) proxy_scheduler->stop();
+            if (debug_logging_scheduler) debug_logging_scheduler->stop();
             service.cancel_proxy_probes();
             acp_server.reset();
             control.reset();
             service.shutdown();
+            debug_logging_scheduler.reset();
             proxy_scheduler.reset();
         }
-    } shutdown_guard{proxy_scheduler, acp_server, control, service};
+    } shutdown_guard{proxy_scheduler, debug_logging_scheduler, acp_server, control, service};
     net::signal_set signals(io, SIGINT, SIGTERM);
     signals.async_wait([&](auto, int) {
         service.stop();
         if (proxy_scheduler) proxy_scheduler->stop();
+        if (debug_logging_scheduler) debug_logging_scheduler->stop();
         boost::system::error_code ec;
         acceptor.close(ec);
         io.stop();
@@ -4351,6 +4761,7 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     service.set_stop_callback([&] {
         net::post(io, [&] {
             if (proxy_scheduler) proxy_scheduler->stop();
+            if (debug_logging_scheduler) debug_logging_scheduler->stop();
             boost::system::error_code ignored;
             acceptor.close(ignored);
             io.stop();
@@ -4363,11 +4774,14 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     service.set_stop_callback({});
     service.set_event_sink({});
     service.set_proxy_reschedule_callback({});
+    service.set_debug_logging_callbacks({}, {});
     if (proxy_scheduler) proxy_scheduler->stop();
+    if (debug_logging_scheduler) debug_logging_scheduler->stop();
     service.cancel_proxy_probes();
     acp_server.reset();
     control.reset();
     service.shutdown();
+    debug_logging_scheduler.reset();
     proxy_scheduler.reset();
     service.log({{"event", "stopped"}});
     return 0;

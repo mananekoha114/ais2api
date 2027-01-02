@@ -1,0 +1,92 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Ais2Api.Client.UI.Localization"
+             xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:c="using:Ais2Api.Client.UI.Controls"
+             x:Class="Ais2Api.Client.UI.Views.DebugLoggingBarView"
+             x:DataType="vm:DebugLoggingControlViewModel">
+  <UserControl.Styles>
+    <Style Selector="Button.debug-preset">
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="Grid.debug-header > WrapPanel.debug-actions">
+      <Setter Property="Grid.Row" Value="0" />
+      <Setter Property="Grid.Column" Value="1" />
+    </Style>
+    <Style Selector="Grid.debug-header[(c|Adaptive.IsNarrow)=True] > WrapPanel.debug-actions">
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Grid.Column" Value="0" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="Margin" Value="0,8,0,0" />
+    </Style>
+  </UserControl.Styles>
+
+  <Border Classes="card" Padding="16,12" c:Adaptive.NarrowWidth="640" IsVisible="{Binding IsSupported}">
+    <StackPanel Spacing="8">
+      <Grid Classes="debug-header" RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <WrapPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,8,0" VerticalAlignment="Center">
+            <c:FluentIcon Icon="timer" VerticalAlignment="Center" />
+            <TextBlock Text="{x:Static l:Tr.DebugLoggingTitle}"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+          <c:StatusBadge Appearance="Filled"
+                         Tone="{Binding StatusTone}"
+                         Text="{Binding StatusBadgeText}"
+                         VerticalAlignment="Center" />
+        </WrapPanel>
+
+        <WrapPanel Classes="debug-actions"
+                   Orientation="Horizontal"
+                   VerticalAlignment="Center">
+          <Button Classes="debug-preset"
+                  Margin="0,0,6,4"
+                  Content="{x:Static l:Tr.DebugLoggingEnable5Min}"
+                  Command="{Binding Enable5MinutesCommand}"
+                  AutomationProperties.Name="{x:Static l:Tr.DebugLoggingEnable5Min}" />
+          <Button Classes="debug-preset"
+                  Margin="0,0,6,4"
+                  Content="{x:Static l:Tr.DebugLoggingEnable10Min}"
+                  Command="{Binding Enable10MinutesCommand}"
+                  AutomationProperties.Name="{x:Static l:Tr.DebugLoggingEnable10Min}" />
+          <Button Classes="debug-preset"
+                  Margin="0,0,6,4"
+                  Content="{x:Static l:Tr.DebugLoggingEnable30Min}"
+                  Command="{Binding Enable30MinutesCommand}"
+                  AutomationProperties.Name="{x:Static l:Tr.DebugLoggingEnable30Min}" />
+          <Button Classes="debug-preset accent"
+                  Margin="0,0,0,4"
+                  Command="{Binding DisableCommand}"
+                  IsVisible="{Binding IsActive}"
+                  AutomationProperties.Name="{x:Static l:Tr.DebugLoggingDisableNow}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <c:FluentIcon Icon="stop" Width="14" Height="14" />
+              <TextBlock Text="{x:Static l:Tr.DebugLoggingDisableNow}" />
+            </StackPanel>
+          </Button>
+        </WrapPanel>
+      </Grid>
+
+      <TextBlock Text="{Binding EffectiveSummaryText}"
+                 FontFamily="{StaticResource Ais.FontMono}"
+                 FontSize="{StaticResource Ais.FontSizeCaption}"
+                 Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                 TextWrapping="Wrap" />
+
+      <TextBlock Text="{x:Static l:Tr.DebugLoggingPrivacyNotice}"
+                 FontSize="{StaticResource Ais.FontSizeCaption}"
+                 Foreground="{DynamicResource Ais.TextTertiaryBrush}"
+                 TextWrapping="Wrap" />
+
+      <c:InfoBar Severity="Error"
+                 Title="{x:Static l:Tr.DebugLoggingTitle}"
+                 Message="{Binding ErrorMessage}"
+                 IsClosable="False"
+                 IsVisible="{Binding HasError}" />
+    </StackPanel>
+  </Border>
+</UserControl>

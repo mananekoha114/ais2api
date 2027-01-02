@@ -122,6 +122,7 @@ public static class AcpMethods
     public const string ConfigReload = "domain.config.reload";
     public const string DiagnosticsSummary = "domain.diagnostics.summary";
     public const string DiagnosticsExport = "domain.diagnostics.export";
+    public const string DiagnosticsDebugLogging = "domain.diagnostics.debug_logging";
 
     // Proxy pool
     public const string ProxiesStatus = "domain.proxies.status";
@@ -148,4 +149,5 @@ public static class AcpTopics
     public const string AccountState = "account.state";
     public const string OperationProgress = "operation.progress";
     public const string ConfigChanged = "config.changed";
+    public const string DiagnosticsDebugLoggingChanged = "diagnostics.debug_logging.changed";
 }

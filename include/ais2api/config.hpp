@@ -68,6 +68,13 @@ struct ProxyPoolConfig {
     unsigned recovery_seconds = 300;
     std::vector<ProxyPoolEntry> proxies;
 };
+struct LoggingConfig {
+    std::string level = "info";
+    std::string http_audit = "errors";
+    unsigned rotate_mb = 8;
+    unsigned keep_files = 2;
+    bool mirror_to_service_log = false;
+};
 struct Config {
     int version = 1;
     std::string bind = "127.0.0.1";
@@ -126,6 +133,7 @@ struct Config {
     DownloadsConfig downloads;
     CatalogsConfig catalogs;
     ProxyPoolConfig proxy_pool;
+    LoggingConfig logging;
     json::object model_aliases;
     json::array configured_models;
     json::object model_defaults;

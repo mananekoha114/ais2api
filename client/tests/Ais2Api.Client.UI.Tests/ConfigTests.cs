@@ -373,6 +373,67 @@ public sealed class ConfigTests
     }
 
     [Fact]
+    public async Task LoggingConfig_LoadEditValidateAndSparsePatch_NeverRequiresRestart()
+    {
+        await using Harness h = await Harness.StartAsync();
+        ConfigViewModel config = h.Shell.Config;
+        config.ApplyConfigView(new ConfigViewDto
+        {
+            Config = new GatewayConfigDto
+            {
+                DataDir = "/srv/demo",
+                Logging = new LoggingConfigDto
+                {
+                    Level = "info",
+                    HttpAudit = "errors",
+                    RotateMb = 8,
+                    KeepFiles = 2,
+                    MirrorToServiceLog = false,
+                },
+            },
+            ConfigFile = "/srv/demo/config.json",
+        });
+
+        Assert.Equal("info", config.LoggingLevel);
+        Assert.Equal("errors", config.LoggingHttpAudit);
+        Assert.Equal(8, config.LoggingRotateMb);
+        Assert.Equal(2, config.LoggingKeepFiles);
+        Assert.False(config.LoggingMirrorToServiceLog);
+        Assert.False(config.HasUnsavedChanges);
+        Assert.False(config.DraftRequiresRestart);
+
+        // Out-of-range values surface field errors under logging_*.
+        config.LoggingRotateMb = 256;
+        config.LoggingKeepFiles = 12;
+        Assert.NotNull(config.FieldErrors["logging_rotate_mb"]);
+        Assert.NotNull(config.FieldErrors["logging_keep_files"]);
+        Assert.True(config.HasValidationIssues);
+
+        // Valid hot-reloadable edits clear errors, track dirty count, and never require restart.
+        config.LoggingRotateMb = 16;
+        config.LoggingKeepFiles = 2; // reverted to loaded value
+        config.LoggingLevel = "debug";
+        config.LoggingMirrorToServiceLog = true;
+        Assert.False(config.HasValidationIssues);
+        Assert.True(config.HasUnsavedChanges);
+        Assert.Equal(3, config.UnsavedChangeCount);
+        Assert.False(config.DraftRequiresRestart);
+
+        await config.SaveAsync();
+
+        Assert.False(config.HasError, config.ErrorMessage);
+        JsonElement rawPatch = Assert.Single(h.RawPatches);
+        JsonElement loggingPatch = rawPatch.GetProperty("logging");
+        Assert.Equal("debug", loggingPatch.GetProperty("level").GetString());
+        Assert.Equal(16, loggingPatch.GetProperty("rotate_mb").GetInt32());
+        Assert.True(loggingPatch.GetProperty("mirror_to_service_log").GetBoolean());
+        Assert.False(loggingPatch.TryGetProperty("http_audit", out _));
+        Assert.False(loggingPatch.TryGetProperty("keep_files", out _));
+        Assert.False(config.HasUnsavedChanges);
+        Assert.False(config.RestartRequired);
+    }
+
+    [Fact]
     public async Task BatchD4_NewFields_StructuredAliases_DirtyTracking_AndRevert_WorkEndToEnd()
     {
         await using Harness h = await Harness.StartAsync();

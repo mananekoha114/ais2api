@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:l="using:Ais2Api.Client.UI.Localization"
              xmlns:vm="using:Ais2Api.Client.UI.ViewModels"
+             xmlns:v="using:Ais2Api.Client.UI.Views"
              xmlns:c="using:Ais2Api.Client.UI.Controls"
              x:Class="Ais2Api.Client.UI.Views.LogsView"
              x:DataType="vm:LogsViewModel">
@@ -141,7 +142,7 @@
   </UserControl.Styles>
 
   <Grid Classes="page"
-        RowDefinitions="Auto,Auto,Auto,Auto,Auto,*"
+        RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*"
         c:Adaptive.NarrowWidth="560"
         c:Adaptive.MediumWidth="880">
     <c:PageHeader Grid.Row="0" Title="{x:Static l:Tr.LogsTitle}">
@@ -216,7 +217,11 @@
       </c:InfoBar>
     </StackPanel>
 
-    <c:SettingsCard Grid.Row="2"
+    <v:DebugLoggingBarView Grid.Row="2"
+                           Margin="0,0,0,8"
+                           DataContext="{Binding DebugLogging}" />
+
+    <c:SettingsCard Grid.Row="3"
                     Icon="document_text"
                     Header="{x:Static l:Tr.LogSourceHeader}"
                     Description="{x:Static l:Tr.LogSourceDescription}">
@@ -248,7 +253,7 @@
       </StackPanel>
     </c:SettingsCard>
 
-    <Grid Grid.Row="3" Classes="toolbar" RowDefinitions="Auto,Auto" Margin="0,12,0,8">
+    <Grid Grid.Row="4" Classes="toolbar" RowDefinitions="Auto,Auto" Margin="0,12,0,8">
       <!-- The filter grows up to 360px; the middle column takes the rest. -->
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*" MaxWidth="360" />
@@ -280,7 +285,7 @@
       </StackPanel>
     </Grid>
 
-    <WrapPanel Grid.Row="4" Orientation="Horizontal" Margin="0,0,0,10">
+    <WrapPanel Grid.Row="5" Orientation="Horizontal" Margin="0,0,0,10">
       <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,12,4">
         <Button Classes="filter-pill"
                 Classes.accent="{Binding IsLevelAll}"
@@ -351,7 +356,7 @@
       </StackPanel>
     </WrapPanel>
 
-    <Grid Grid.Row="5" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto">
+    <Grid Grid.Row="6" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto">
       <Border Classes="card flush" ClipToBounds="True">
         <Panel>
           <!-- Virtualized over the 20,000-line ring buffer; keep the panel and the row template light. -->

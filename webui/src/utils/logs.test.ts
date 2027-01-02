@@ -116,6 +116,7 @@ describe('level, tone, labels, and categories', () => {
       'model_discovery_not_scheduled',
       'request_history_error',
       'journal_rotated',
+      'debug_logging_changed',
       'spidermonkey_vm',
       'spidermonkey_vm_refresh_timeout',
       'spidermonkey_redirect',
@@ -138,6 +139,9 @@ describe('level, tone, labels, and categories', () => {
     expect(eventCategory('camoufox_identity')).toBe('backend')
     expect(eventCategory('http_request')).toBe('system')
     expect(eventCategory('journal_rotated')).toBe('system')
+    expect(eventCategory('debug_logging_changed')).toBe('system')
+    expect(eventLabel({ event: 'debug_logging_changed', active: true, duration_seconds: 600, reason: 'manual' })).toBe('调试日志已开启')
+    expect(eventLabel({ event: 'debug_logging_changed', active: false, reason: 'expired' })).toBe('调试日志已关闭')
   })
 
   it('identifies routine http_request entries accurately while preserving management write audits', () => {
@@ -260,6 +264,24 @@ describe('human-readable summaries and source formatting', () => {
     })
     expect(redirect).toContain('HTTP 302')
     expect(redirect).toContain('aistudio.google.com/app')
+
+    const dbgOn = summarizeJournal({
+      event: 'debug_logging_changed',
+      active: true,
+      duration_seconds: 600,
+      reason: 'manual',
+    })
+    expect(dbgOn).toContain('已开启限时调试日志')
+    expect(dbgOn).toContain('时长 10 分钟')
+    expect(dbgOn).toContain('手动操作')
+
+    const dbgExpired = summarizeJournal({
+      event: 'debug_logging_changed',
+      active: false,
+      reason: 'expired',
+    })
+    expect(dbgExpired).toContain('已关闭限时调试日志')
+    expect(dbgExpired).toContain('到期自动关闭')
 
     const congestion = summarizeJournal({
       event: 'upstream_congestion',

@@ -52,7 +52,8 @@
     "request.live",
     "account.state",
     "operation.progress",
-    "config.changed"
+    "config.changed",
+    "diagnostics.debug_logging.changed"
   ],
   "x-rpc-methods": [
     "domain.status",
@@ -102,6 +103,7 @@
     "domain.config.reload",
     "domain.diagnostics.summary",
     "domain.diagnostics.export",
+    "domain.diagnostics.debug_logging",
     "events.subscribe",
     "events.unsubscribe",
     "queue.snapshot",
@@ -211,7 +213,8 @@
             "request.live",
             "account.state",
             "operation.progress",
-            "config.changed"
+            "config.changed",
+            "diagnostics.debug_logging.changed"
           ]
         },
         "seq": { "type": "integer", "minimum": 1 },
@@ -501,6 +504,44 @@
               }
             }
           }
+        },
+        "logging": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Hot-reloadable logging severity, HTTP audit mode, journal rotation, and service.log mirroring settings. Takes effect without restarting.",
+          "properties": {
+            "level": {
+              "type": "string",
+              "enum": ["debug", "info", "warn", "error"],
+              "default": "info",
+              "description": "Minimum severity recorded to the structured journal and emitted to stderr."
+            },
+            "http_audit": {
+              "type": "string",
+              "enum": ["off", "errors", "all"],
+              "default": "errors",
+              "description": "Controls structured http_request audit records: off suppresses all, errors logs >=400 and non-generation mutations, all logs every audited route (excluding log readers, health probes, static WebUI, and WebSocket upgrades)."
+            },
+            "rotate_mb": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128,
+              "default": 8,
+              "description": "Maximum size in MiB of management.log before rotating (1..128)."
+            },
+            "keep_files": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "default": 2,
+              "description": "Number of rotated management.<k>.log generations to retain (1..10)."
+            },
+            "mirror_to_service_log": {
+              "type": "boolean",
+              "default": false,
+              "description": "When stderr is redirected to service.log, also mirror structured journal lines there instead of avoiding duplication."
+            }
+          }
         }
       }
     },
@@ -609,7 +650,8 @@
         "events": { "type": "object" },
         "logs": { "type": "object" },
         "google_verified": { "type": "boolean" },
-        "proxy_pool": { "$ref": "#/$defs/ProxyPoolDiagnosticsSummary" }
+        "proxy_pool": { "$ref": "#/$defs/ProxyPoolDiagnosticsSummary" },
+        "debug_logging": { "$ref": "#/$defs/DebugLoggingState" }
       }
     },
     "LogsReadParams": {
@@ -864,6 +906,101 @@
         "enabled_count": { "type": "integer", "minimum": 0 },
         "healthy_count": { "type": "integer", "minimum": 0 },
         "unhealthy_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ServiceStatus": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "running": { "type": "boolean" },
+        "version": { "type": "string" },
+        "build_mode": { "enum": ["release", "dev"] },
+        "logging_healthy": { "type": "boolean" },
+        "usage_healthy": { "type": "boolean" },
+        "pending_logs": { "type": "integer", "minimum": 0 },
+        "debug_logging_active": {
+          "type": "boolean",
+          "description": "True while an in-memory timed debug logging window is active."
+        },
+        "debug_logging_remaining_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Remaining seconds in the active debug logging window (0 when inactive)."
+        },
+        "uptime_seconds": { "type": "integer", "minimum": 0 },
+        "active": { "type": "boolean" },
+        "active_generation_account_id": { "type": ["string", "null"] },
+        "queued": { "type": "integer", "minimum": 0 },
+        "connections": { "type": "integer", "minimum": 0 },
+        "ready": { "type": "boolean" },
+        "browser_backend": { "type": "string", "enum": ["camoufox", "spidermonkey"] },
+        "default_account_backend": { "type": "string", "enum": ["auto", "camoufox", "spidermonkey"] },
+        "deprecations": { "type": "array", "items": { "type": "object" } },
+        "verification": { "type": "string" }
+      }
+    },
+    "DebugLoggingState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "active",
+        "started_at_ms",
+        "expires_at_ms",
+        "duration_seconds",
+        "remaining_seconds",
+        "effective_level",
+        "configured_level",
+        "effective_http_audit",
+        "configured_http_audit"
+      ],
+      "properties": {
+        "active": { "type": "boolean" },
+        "started_at_ms": { "type": "integer", "minimum": 0 },
+        "expires_at_ms": { "type": "integer", "minimum": 0 },
+        "duration_seconds": { "type": "integer", "minimum": 0 },
+        "remaining_seconds": { "type": "integer", "minimum": 0 },
+        "effective_level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+        "configured_level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+        "effective_http_audit": { "type": "string", "enum": ["off", "errors", "all"] },
+        "configured_http_audit": { "type": "string", "enum": ["off", "errors", "all"] }
+      }
+    },
+    "DebugLoggingParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Omit all fields for a read-only query of the current debug_logging state; provide enabled=true with optional duration_minutes (1..60) or duration_seconds (60..3600) to enable/extend; provide enabled=false to disable.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "duration_minutes": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "duration_seconds": { "type": "integer", "minimum": 60, "maximum": 3600 }
+      }
+    },
+    "DebugLoggingChangedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "active",
+        "started_at_ms",
+        "expires_at_ms",
+        "duration_seconds",
+        "remaining_seconds",
+        "effective_level",
+        "configured_level",
+        "effective_http_audit",
+        "configured_http_audit",
+        "reason"
+      ],
+      "properties": {
+        "active": { "type": "boolean" },
+        "started_at_ms": { "type": "integer", "minimum": 0 },
+        "expires_at_ms": { "type": "integer", "minimum": 0 },
+        "duration_seconds": { "type": "integer", "minimum": 0 },
+        "remaining_seconds": { "type": "integer", "minimum": 0 },
+        "effective_level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+        "configured_level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+        "effective_http_audit": { "type": "string", "enum": ["off", "errors", "all"] },
+        "configured_http_audit": { "type": "string", "enum": ["off", "errors", "all"] },
+        "reason": { "type": "string", "enum": ["manual", "expired"] }
       }
     }
   }

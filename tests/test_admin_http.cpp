@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/backend.hpp"
 #include "ais2api/backend_router.hpp"
+#include "ais2api/console.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/store.hpp"
@@ -1256,5 +1257,393 @@ TEST_CASE("strict scheduler refreshes proxy exclusions before same-account retry
             CHECK(item.as_object().at("failures").as_array().empty());
             CHECK(string_or(item.as_object(), "proxy_status") == "unhealthy");
         }
+    }
+}
+
+TEST_CASE("hot-reloading logging.level and logging.http_audit enforces journal filtering and HTTP audit modes",
+          "[http][admin][logging]") {
+    const std::string saved_console_level(console::min_level());
+    struct ConsoleLevelGuard {
+        std::string level;
+        ~ConsoleLevelGuard() { console::set_min_level(level); }
+    } console_guard{saved_console_level};
+
+    AdminServer server;
+
+    auto read_entries = [&](std::string_view cursor, std::string_view extra_query = {}) {
+        REQUIRE(server.drain_logs());
+        std::string path = "/logs?cursor=" + std::string(cursor) + "&limit=500";
+        if (!extra_query.empty()) {
+            path += "&";
+            path += extra_query;
+        }
+        auto res = server.get(path);
+        REQUIRE(res.result_int() == 200);
+        return object(res);
+    };
+
+    // 1. Hot-reload logging.level -> warn suppresses info entries while keeping warn entries.
+    {
+        auto patch = server.send(http::verb::patch, "/config",
+                                 {{"logging", json::object{{"level", "warn"}}}});
+        REQUIRE(patch.result_int() == 200);
+        CHECK(object(patch).at("applied") == true);
+        CHECK(object(patch).at("restart_required") == false);
+        CHECK(console::min_level() == "warn");
+
+        const auto cursor = string_or(read_entries("0"), "next_cursor");
+        REQUIRE(server.send(http::verb::post, "/config/reload", {}).result_int() == 200);
+        CHECK(server.call(http::verb::get, "/api/admin/v1/status", {}, "").result_int() == 401);
+
+        const auto page = read_entries(cursor);
+        const auto &entries = page.at("entries").as_array();
+        bool saw_401 = false;
+        for (const auto &item : entries) {
+            const auto &rec = item.as_object().at("record").as_object();
+            CHECK(string_or(rec, "level") != "info");
+            CHECK(string_or(rec, "level") != "debug");
+            if (string_or(rec, "event") == "http_request" && rec.at("status") == 401)
+                saw_401 = true;
+        }
+        CHECK(saw_401);
+    }
+
+    // 2. Hot-reload logging.level -> debug allows info/debug records again.
+    {
+        const auto cursor = string_or(read_entries("0"), "next_cursor");
+        auto patch = server.send(http::verb::patch, "/config",
+                                 {{"logging", json::object{{"level", "debug"}}}});
+        REQUIRE(patch.result_int() == 200);
+        CHECK(object(patch).at("applied") == true);
+        CHECK(console::min_level() == "debug");
+
+        const auto page = read_entries(cursor);
+        bool saw_config_saved = false;
+        for (const auto &item : page.at("entries").as_array()) {
+            const auto &rec = item.as_object().at("record").as_object();
+            if (string_or(rec, "event") == "config_saved") saw_config_saved = true;
+        }
+        CHECK(saw_config_saved);
+    }
+
+    // 3. Hot-reload logging.http_audit -> off suppresses even 401 and POST mutations.
+    {
+        auto patch = server.send(
+            http::verb::patch, "/config",
+            {{"logging", json::object{{"level", "info"}, {"http_audit", "off"}}}});
+        REQUIRE(patch.result_int() == 200);
+        CHECK(object(patch).at("applied") == true);
+
+        const auto cursor = string_or(read_entries("0"), "next_cursor");
+        CHECK(server.call(http::verb::get, "/api/admin/v1/status", {}, "").result_int() == 401);
+        REQUIRE(server.send(http::verb::post, "/config/reload", {}).result_int() == 200);
+
+        const auto page = read_entries(cursor, "events=http_request");
+        CHECK(page.at("entries").as_array().empty());
+    }
+
+    // 4. Hot-reload logging.http_audit -> errors logs 401 and POST mutations, but not GET 200.
+    {
+        auto patch = server.send(http::verb::patch, "/config",
+                                 {{"logging", json::object{{"http_audit", "errors"}}}});
+        REQUIRE(patch.result_int() == 200);
+
+        const auto cursor = string_or(read_entries("0"), "next_cursor");
+        REQUIRE(server.get("/status").result_int() == 200);
+        CHECK(server.call(http::verb::get, "/api/admin/v1/status", {}, "").result_int() == 401);
+        REQUIRE(server.send(http::verb::post, "/config/reload", {}).result_int() == 200);
+
+        const auto page = read_entries(cursor, "events=http_request");
+        bool saw_get_200 = false;
+        bool saw_get_401 = false;
+        bool saw_post_reload = false;
+        for (const auto &item : page.at("entries").as_array()) {
+            const auto &rec = item.as_object().at("record").as_object();
+            const auto method = string_or(rec, "method");
+            const auto route = string_or(rec, "route");
+            const auto status = rec.at("status").as_int64();
+            if (method == "GET" && route == "/api/admin/v1/status" && status == 200)
+                saw_get_200 = true;
+            if (method == "GET" && route == "/api/admin/v1/status" && status == 401)
+                saw_get_401 = true;
+            if (method == "POST" && route == "/api/admin/v1/config/reload" && status == 200)
+                saw_post_reload = true;
+        }
+        CHECK_FALSE(saw_get_200);
+        CHECK(saw_get_401);
+        CHECK(saw_post_reload);
+    }
+
+    // 5. Hot-reload logging.http_audit -> all logs GET 200 /status without logging /logs or /logs/sources.
+    {
+        auto patch = server.send(http::verb::patch, "/config",
+                                 {{"logging", json::object{{"http_audit", "all"}}}});
+        REQUIRE(patch.result_int() == 200);
+
+        const auto cursor = string_or(read_entries("0"), "next_cursor");
+        REQUIRE(server.get("/status").result_int() == 200);
+        REQUIRE(server.get("/logs?limit=1").result_int() == 200);
+        REQUIRE(server.get("/logs/sources").result_int() == 200);
+
+        const auto page = read_entries(cursor, "events=http_request");
+        bool saw_get_status_200 = false;
+        bool saw_logs_route = false;
+        for (const auto &item : page.at("entries").as_array()) {
+            const auto &rec = item.as_object().at("record").as_object();
+            const auto method = string_or(rec, "method");
+            const auto route = string_or(rec, "route");
+            const auto status = rec.at("status").as_int64();
+            if (method == "GET" && route == "/api/admin/v1/status" && status == 200)
+                saw_get_status_200 = true;
+            if (route == "/api/admin/v1/logs" || route == "/api/admin/v1/logs/sources")
+                saw_logs_route = true;
+        }
+        CHECK(saw_get_status_200);
+        CHECK_FALSE(saw_logs_route);
+    }
+}
+
+TEST_CASE("timed in-memory debug_logging validates payloads, updates status/diagnostics, survives error level on close, and auto-expires",
+          "[http][admin][logging]") {
+    const std::string saved_console_level(console::min_level());
+    struct Guard {
+        std::string level;
+        ~Guard() {
+            set_debug_logging_test_timeout_ms(0);
+            console::set_min_level(level);
+        }
+    } guard{saved_console_level};
+
+    AdminServer server(true, {}, [](Config &cfg) {
+        cfg.logging.level = "error";
+        cfg.logging.http_audit = "off";
+    });
+
+    // Initial inactive state on /status and /diagnostics.
+    {
+        auto st = object(server.get("/status"));
+        CHECK(st.at("debug_logging_active") == false);
+        CHECK(st.at("debug_logging_remaining_seconds") == 0);
+
+        auto diag = object(server.get("/diagnostics"));
+        REQUIRE(diag.contains("debug_logging"));
+        const auto &dbg = diag.at("debug_logging").as_object();
+        CHECK(dbg.size() == 9);
+        CHECK(dbg.at("active") == false);
+        CHECK(dbg.at("started_at_ms") == 0);
+        CHECK(dbg.at("expires_at_ms") == 0);
+        CHECK(dbg.at("duration_seconds") == 0);
+        CHECK(dbg.at("remaining_seconds") == 0);
+        CHECK(dbg.at("effective_level") == "error");
+        CHECK(dbg.at("configured_level") == "error");
+        CHECK(dbg.at("effective_http_audit") == "off");
+        CHECK(dbg.at("configured_http_audit") == "off");
+    }
+
+    // Invalid payloads are rejected with 400 invalid_request.
+    const std::vector<json::object> bad_payloads = {
+        json::object{},
+        json::object{{"enabled", "true"}},
+        json::object{{"enabled", true}, {"duration_minutes", 5}, {"duration_seconds", 120}},
+        json::object{{"enabled", true}, {"duration_minutes", 0}},
+        json::object{{"enabled", true}, {"duration_minutes", 61}},
+        json::object{{"enabled", true}, {"duration_seconds", 59}},
+        json::object{{"enabled", true}, {"duration_seconds", 3601}},
+        json::object{{"enabled", false}, {"duration_minutes", 5}},
+        json::object{{"enabled", false}, {"duration_seconds", 120}},
+        json::object{{"enabled", true}, {"duration_minutes", nullptr}},
+        json::object{{"enabled", true}, {"duration_seconds", nullptr}},
+        json::object{{"enabled", false}, {"duration_minutes", nullptr}},
+        json::object{{"enabled", false}, {"duration_seconds", nullptr}},
+        json::object{{"enabled", true}, {"unknown_key", 1}},
+        json::object{{"enabled", true}, {"command", "stop"}},
+    };
+    for (const auto &bad : bad_payloads) {
+        auto res = server.send(http::verb::post, "/diagnostics/debug-logging", bad);
+        INFO(json::serialize(bad));
+        CHECK(res.result_int() == 400);
+        CHECK(string_or(object(res).at("error").as_object(), "reason") == "invalid_request");
+    }
+
+    // Enable with duration_minutes: 5.
+    {
+        auto res = server.send(http::verb::post, "/diagnostics/debug-logging",
+                               {{"enabled", true}, {"duration_minutes", 5}});
+        REQUIRE(res.result_int() == 200);
+        const auto dbg = object(res);
+        CHECK(dbg.size() == 9);
+        CHECK(dbg.at("active") == true);
+        CHECK(dbg.at("duration_seconds") == 300);
+        CHECK(dbg.at("started_at_ms").as_int64() > 0);
+        CHECK(dbg.at("expires_at_ms").as_int64() == dbg.at("started_at_ms").as_int64() + 300000);
+        CHECK(dbg.at("remaining_seconds").to_number<std::uint64_t>() > 0);
+        CHECK(dbg.at("remaining_seconds").to_number<std::uint64_t>() <= 300);
+        CHECK(dbg.at("effective_level") == "debug");
+        CHECK(dbg.at("configured_level") == "error");
+        CHECK(dbg.at("effective_http_audit") == "all");
+        CHECK(dbg.at("configured_http_audit") == "off");
+        CHECK(console::min_level() == "debug");
+
+        // /status, /diagnostics, and /diagnostics/export all reflect the active window.
+        auto st = object(server.get("/status"));
+        CHECK(st.at("debug_logging_active") == true);
+        CHECK(st.at("debug_logging_remaining_seconds").to_number<std::uint64_t>() > 0);
+
+        auto diag = object(server.get("/diagnostics"));
+        CHECK(diag.at("debug_logging").as_object().at("active") == true);
+        CHECK(diag.at("debug_logging").as_object().at("duration_seconds") == 300);
+
+        auto exp = object(server.send(http::verb::post, "/diagnostics/export", {}));
+        CHECK(exp.at("debug_logging").as_object().at("active") == true);
+        CHECK(exp.at("config").as_object().at("logging").as_object().at("level") == "error");
+
+        // Must never persist debug_logging into config.json on disk.
+        const auto on_disk = json::parse(read_file(server.config.config_file)).as_object();
+        CHECK_FALSE(on_disk.contains("debug_logging"));
+        CHECK(on_disk.at("logging").as_object().at("level") == "error");
+        CHECK(on_disk.at("logging").as_object().at("http_audit") == "off");
+
+        // Because effective_http_audit is "all" and effective_level is "debug", GET /status was audited.
+        REQUIRE(server.drain_logs());
+        const auto http_logs =
+            object(server.get("/logs?events=http_request&limit=100")).at("entries").as_array();
+        bool saw_status_200 = false;
+        for (const auto &item : http_logs) {
+            const auto &rec = item.as_object().at("record").as_object();
+            if (string_or(rec, "route") == "/api/admin/v1/status" && rec.at("status") == 200)
+                saw_status_200 = true;
+        }
+        CHECK(saw_status_200);
+    }
+
+    // Re-enable with duration_seconds: 120.
+    {
+        auto res = server.send(http::verb::post, "/diagnostics/debug-logging",
+                               {{"enabled", true}, {"duration_seconds", 120}});
+        REQUIRE(res.result_int() == 200);
+        const auto dbg = object(res);
+        CHECK(dbg.at("active") == true);
+        CHECK(dbg.at("duration_seconds") == 120);
+        CHECK(dbg.at("expires_at_ms").as_int64() == dbg.at("started_at_ms").as_int64() + 120000);
+    }
+
+    // Manual disable must persist debug_logging_changed(active=false, reason="manual") even when configured_level == "error".
+    {
+        REQUIRE(server.drain_logs());
+        const auto before_cursor = string_or(object(server.get("/logs?limit=500")), "next_cursor");
+        auto res = server.send(http::verb::post, "/diagnostics/debug-logging", {{"enabled", false}});
+        REQUIRE(res.result_int() == 200);
+        const auto dbg = object(res);
+        CHECK(dbg.at("active") == false);
+        CHECK(dbg.at("started_at_ms") == 0);
+        CHECK(dbg.at("expires_at_ms") == 0);
+        CHECK(dbg.at("duration_seconds") == 0);
+        CHECK(dbg.at("remaining_seconds") == 0);
+        CHECK(dbg.at("effective_level") == "error");
+        CHECK(dbg.at("effective_http_audit") == "off");
+        CHECK(console::min_level() == "error");
+
+        REQUIRE(server.drain_logs());
+        const auto entries =
+            object(server.get("/logs?cursor=" + before_cursor + "&events=debug_logging_changed&limit=50"))
+                .at("entries")
+                .as_array();
+        bool saw_manual_close = false;
+        for (const auto &item : entries) {
+            const auto &rec = item.as_object().at("record").as_object();
+            if (rec.at("active") == false && string_or(rec, "reason") == "manual")
+                saw_manual_close = true;
+        }
+        CHECK(saw_manual_close);
+
+        // Configured error/off filtering is restored.
+        const auto after_cursor = string_or(object(server.get("/logs?limit=500")), "next_cursor");
+        REQUIRE(server.get("/status").result_int() == 200);
+        REQUIRE(server.drain_logs());
+        CHECK(object(server.get("/logs?cursor=" + after_cursor + "&events=http_request&limit=50"))
+                  .at("entries")
+                  .as_array()
+                  .empty());
+    }
+
+    // Real steady_timer expiration restores configured level/http_audit and logs reason="expired".
+    {
+        set_debug_logging_test_timeout_ms(120);
+        REQUIRE(server.drain_logs());
+        const auto before_cursor = string_or(object(server.get("/logs?limit=500")), "next_cursor");
+        auto res = server.send(http::verb::post, "/diagnostics/debug-logging",
+                               {{"enabled", true}, {"duration_seconds", 60}});
+        REQUIRE(res.result_int() == 200);
+        CHECK(object(res).at("active") == true);
+
+        bool expired = false;
+        for (const auto deadline = Clock::now() + 4s; Clock::now() < deadline;) {
+            auto st = object(server.get("/status"));
+            if (st.at("debug_logging_active") == false) {
+                expired = true;
+                break;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        REQUIRE(expired);
+        CHECK(console::min_level() == "error");
+
+        auto diag = object(server.get("/diagnostics"));
+        CHECK(diag.at("debug_logging").as_object().at("active") == false);
+        CHECK(diag.at("debug_logging").as_object().at("effective_level") == "error");
+        CHECK(diag.at("debug_logging").as_object().at("effective_http_audit") == "off");
+
+        REQUIRE(server.drain_logs());
+        const auto entries =
+            object(server.get("/logs?cursor=" + before_cursor + "&events=debug_logging_changed&limit=50"))
+                .at("entries")
+                .as_array();
+        bool saw_expired_close = false;
+        for (const auto &item : entries) {
+            const auto &rec = item.as_object().at("record").as_object();
+            if (rec.at("active") == false && string_or(rec, "reason") == "expired")
+                saw_expired_close = true;
+        }
+        CHECK(saw_expired_close);
+
+        const auto on_disk = json::parse(read_file(server.config.config_file)).as_object();
+        CHECK_FALSE(on_disk.contains("debug_logging"));
+    }
+
+    // Hot-reloading logging config while debug_logging is active: expiry must restore the NEW config,
+    // and re-arming must prevent an older timer from expiring the newer window early.
+    {
+        set_debug_logging_test_timeout_ms(180);
+        REQUIRE(server.send(http::verb::post, "/diagnostics/debug-logging",
+                            {{"enabled", true}, {"duration_seconds", 60}})
+                    .result_int() == 200);
+        // Re-enable with a longer timeout; old 180ms timer must not close the new window.
+        set_debug_logging_test_timeout_ms(1200);
+        REQUIRE(server.send(http::verb::post, "/diagnostics/debug-logging",
+                            {{"enabled", true}, {"duration_seconds", 120}})
+                    .result_int() == 200);
+        // Hot-reload logging.level from "error" to "warn" and http_audit from "off" to "errors" while active.
+        REQUIRE(server.send(http::verb::patch, "/config",
+                            {{"logging", json::object{{"level", "warn"}, {"http_audit", "errors"}}}})
+                    .result_int() == 200);
+        std::this_thread::sleep_for(260ms);
+        // Old 180ms timer has passed, new 1200ms window must still be active.
+        CHECK(object(server.get("/status")).at("debug_logging_active") == true);
+
+        bool expired = false;
+        for (const auto deadline = Clock::now() + 4s; Clock::now() < deadline;) {
+            if (object(server.get("/status")).at("debug_logging_active") == false) {
+                expired = true;
+                break;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        REQUIRE(expired);
+        CHECK(console::min_level() == "warn");
+        const auto diag = object(server.get("/diagnostics"));
+        CHECK(diag.at("debug_logging").as_object().at("effective_level") == "warn");
+        CHECK(diag.at("debug_logging").as_object().at("configured_level") == "warn");
+        CHECK(diag.at("debug_logging").as_object().at("effective_http_audit") == "errors");
+        CHECK(diag.at("debug_logging").as_object().at("configured_http_audit") == "errors");
     }
 }

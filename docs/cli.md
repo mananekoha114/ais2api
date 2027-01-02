@@ -15,6 +15,7 @@ ais2api keys list
 ais2api stats | diagnostics
 ais2api models list
 ais2api config show | config validate | config reload
+ais2api logs [--tail N] [-f|--follow] [--level LEVEL] [--event E1,E2] [--request ID] [--account ID] [--grep TEXT] [--source NAME] [--json|--text]
 ais2api operations status ID
 ais2api --help
 ```
@@ -30,7 +31,8 @@ ais2api --help
 
   成功的 HTTP 请求不在控制台显示，失败的才显示。
 - 输出被重定向到文件或管道时（包括 `start` 写入的 `service.log`），命令结果仍为单行 JSON，日志仍为每行一条 JSON 记录，便于脚本处理。
-- `AIS2API_CONSOLE_FORMAT=json` 或 `text` 可强制指定格式（默认 `auto`）；设置 `NO_COLOR` 关闭颜色。管理 API 的日志接口不受影响。
+- `AIS2API_CONSOLE_FORMAT=json` 或 `text` 可强制指定格式（默认 `auto`）；设置 `NO_COLOR` 关闭颜色。`AIS2API_LOG_LEVEL=debug|info|warn|error`（不区分大小写，默认 `info`）控制 `serve` 前台输出到 stderr 的最低日志级别，并覆盖配置文件中的 `logging.level`。管理 API 的日志接口不受影响。
+- `ais2api logs` 直接流式输出日志行（NDJSON 或文本），不包裹外层命令结果对象；出错时仍向 stderr 输出结构化错误并返回退出码 1。
 - 所有输出都会隐藏密钥。
 
 ## 初始化与服务生命周期
@@ -161,6 +163,51 @@ ais2api operations status OPERATION_ID
 - **models list**：服务运行时请求实时发现并保存完整结果，可能启动浏览器；失败报错并保留之前保存的结果。客户端模型列表只读取本地，不发起发现。服务未运行时本命令只能返回 `configured_models`。
 
 模型发现和账号探测以排队的异步操作执行，使状态查询和停止命令保持响应。命令行每 200 毫秒查询一次结果，最多等待 120 秒；仍未完成时以 `operation_pending` 退出，可以用返回的 ID 执行 `operations status` 继续查询。操作结果只临时保留。
+
+## 日志查看（logs）
+
+```text
+ais2api logs
+ais2api logs --tail 200 --level warn
+ais2api logs -f --event http_request,generation --text
+ais2api logs --request chatcmpl-1 --json
+ais2api logs --source service -f --grep timeout
+```
+
+### 选项说明
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--tail N` | `100` | 返回末尾最多 `N` 条匹配记录/行，范围 `1..2000`（结构化 `journal` 匹配结果累计最多返回 2 MiB，原始日志源单次最多扫描末尾 1 MiB；若原始日志截断且未凑满会向 stderr 提示） |
+| `-f`, `--follow` | 关闭 | 持续跟踪新增日志；收到 Ctrl+C / `SIGINT` / `SIGTERM` 后正常退出（退出码 0） |
+| `--level LEVEL` | 无 | 最低严重级别：`debug`、`info`、`warn`、`error`（不区分大小写，仅 `journal` 可用） |
+| `--event E1,E2` | 无 | 按事件名精确过滤，支持逗号分隔或重复传入，单名不超过 64 字符、总数不超过 64 个（仅 `journal` 可用） |
+| `--request ID` | 无 | 按 `request_id` 精确过滤（仅 `journal` 可用） |
+| `--account ID` | 无 | 按 `account_id` 精确过滤（仅 `journal` 可用） |
+| `--grep TEXT` | 无 | 不区分大小写的子串匹配；结构化 `journal` 与原始日志源均支持 |
+| `--source NAME` | `journal` | 日志源：`journal` 读取结构化日志；其他值按原始日志源读取（如 `service`、`management`、`browser-*.log`、`camoufox-*.log`） |
+| `--json` | 自动 | 强制输出每行一条 JSON（NDJSON）；与 `--text` 互斥 |
+| `--text` | 自动 | 强制输出人类可读文本；与 `--json` 互斥 |
+
+全局选项（如 `--config`、`--data-dir`）同样可写在 `logs` 之前或之后。以上日志专用选项不能用于其他子命令。
+
+### 离线与在线读取
+
+- `logs` 直接读取 `data_dir` 下的日志文件，**不获取实例锁**，服务运行或停止时均可执行。
+- 当 `--source journal` 且 `<data_dir>/management.log` 尚未生成时，命令不会创建空日志文件：非跟踪模式直接空输出并退出（退出码 0）；`-f` 模式会以 200 毫秒间隔轮询等待文件出现，期间可随时被中断。
+- 原始日志源严格通过白名单枚举（`service`、`management` 及 `logs/` 下的 `browser-*.log` / `camoufox-*.log`），绝不直接拼接用户输入路径；传入路径穿越（如 `../config.json`）或未知名称将返回 `404 log_missing`。原始日志源不支持 `--level`、`--event`、`--request`、`--account`（传入会返回 `400 invalid_filter`），支持 `--grep` 按行不区分大小写过滤。
+
+### 轮转安全的持续跟踪（`-f` / `--follow`）
+
+- **结构化 `journal`**：初始读取末尾 `--tail` 条记录并记录全局字节游标（跨 `management.log` 与连续轮转的 `management.<k>.log` 代际），随后按游标增量拉取，轮转发生时自动衔接不丢行、不重复，并对跨进程轮转导致的短暂读取竞争自动重试；若日志文件被外部清空重建，会自动从头重同步并向 stderr 提示。
+- **原始日志源**：跟踪字节偏移与文件头 128 字节指纹（读取前后双重核验）；文件被截断或被新文件（即便新文件大于等于旧文件）替换时自动重置到新文件开头继续输出，未以换行符结束的半行会缓存至完整换行到达后再输出（超过 256 KiB 的单行会分段刷出）。
+
+### 输出格式与 `AIS2API_LOG_LEVEL`
+
+- 未显式指定 `--json` 或 `--text` 时，沿用 `AIS2API_CONSOLE_FORMAT` 与 stdout 终端检测：交互式 TTY 默认 `--text`，管道或文件重定向默认 `--json`。
+- **结构化 `journal`**：`--json` 每行输出一条原始 JSON 记录对象；`--text` 使用与控制台一致的中文格式化（在支持颜色的终端自动着色，受 `NO_COLOR` 控制），且会显示常规 2xx `http_request` 记录（便于查看 `http_audit=all` 的审计日志）。
+- **原始日志源**：`--text` 原样输出匹配行；`--json` 每行输出 `{"source":"<NAME>","line":"<LINE>"}`。
+- **`AIS2API_LOG_LEVEL`**：接受 `debug`、`info`、`warn`、`error`（不区分大小写），在配置加载时覆盖 `logging.level`（`config show` 可见），并在 `ais2api serve` 启动时生效，控制服务写往 stderr 的控制台最低级别。`ais2api logs` 读取的是已落盘日志，按命令行 `--level` 独立过滤。
 
 ## 本地控制通道
 

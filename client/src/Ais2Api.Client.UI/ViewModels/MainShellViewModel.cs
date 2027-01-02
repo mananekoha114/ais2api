@@ -150,6 +150,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         Logs = new LogsViewModel(context);
         Config = new ConfigViewModel(context);
         Diagnostics = new DiagnosticsViewModel(context);
+        Logs.DebugLogging.SetPageVisible(false);
+        Diagnostics.DebugLogging.SetPageVisible(false);
         Settings = new SettingsViewModel(context);
         More = new MoreViewModel(context, this);
 
@@ -1823,35 +1825,18 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
 
         _activeEventSubscription?.Dispose();
         _boundSession = session;
-        _activeEventSubscription = session.OnEvent("*", DispatchAcpEvent);
+        _activeEventSubscription = session.OnEvent("*", envelope => DispatchAcpEvent(session, envelope));
 
-        _ = SubscribeStandardTopicsSafeAsync(session);
+        _ = ClientNotificationCenter.SubscribeStandardTopicsSafeAsync(session);
     }
 
-    private static async Task SubscribeStandardTopicsSafeAsync(AcpSessionClient session)
+    private void DispatchAcpEvent(AcpSessionClient sourceSession, AcpEventPushEnvelope envelope)
     {
-        try
+        if (!ReferenceEquals(_boundSession, sourceSession))
         {
-            if (session.State == AcpConnectionState.Connected && !session.PasswordChangeRequired)
-            {
-                await session.SubscribeEventsAsync(
-                [
-                    AcpTopics.ServiceState,
-                    AcpTopics.RequestLive,
-                    AcpTopics.AccountState,
-                    AcpTopics.OperationProgress,
-                    AcpTopics.ConfigChanged,
-                ]).ConfigureAwait(false);
-            }
+            return;
         }
-        catch
-        {
-            // Subscription is best-effort for mocks or restricted default-password sessions.
-        }
-    }
 
-    private void DispatchAcpEvent(AcpEventPushEnvelope envelope)
-    {
         switch (envelope.Topic)
         {
             case AcpTopics.RequestLive:
@@ -1894,6 +1879,11 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
                     _ = DashboardQueue.RefreshAsync();
                 }
 
+                break;
+
+            case AcpTopics.DiagnosticsDebugLoggingChanged:
+                Logs.HandleDebugLoggingChangedEvent(envelope, sourceSession);
+                Diagnostics.HandleDebugLoggingChangedEvent(envelope, sourceSession);
                 break;
         }
     }
@@ -1982,6 +1972,8 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         if (!isVisible)
         {
             _healthTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Logs.DebugLogging.SetPageVisible(false);
+            Diagnostics.DebugLogging.SetPageVisible(false);
             if (ReferenceEquals(CurrentPage, Logs))
             {
                 _ = Logs.SuspendTailForBackgroundAsync();
@@ -1994,7 +1986,14 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         _ = RefreshHealthAsync();
         if (ReferenceEquals(CurrentPage, Logs))
         {
+            Logs.DebugLogging.SetPageVisible(true);
+            _ = Logs.DebugLogging.RefreshAsync();
             _ = Logs.ResumeTailFromBackgroundAsync();
+        }
+        else if (ReferenceEquals(CurrentPage, Diagnostics))
+        {
+            Diagnostics.DebugLogging.SetPageVisible(true);
+            _ = Diagnostics.DebugLogging.RefreshAsync();
         }
     }
 
@@ -2017,6 +2016,7 @@ public sealed partial class MainShellViewModel : ObservableObject, IShellModalHo
         _connectionRecorder.Dispose();
         _activeEventSubscription?.Dispose();
         NotificationCenter.Dispose();
+        Diagnostics.Dispose();
         await Logs.DisposeAsync().ConfigureAwait(false);
         await _context.Workspace.DisposeAsync().ConfigureAwait(false);
     }

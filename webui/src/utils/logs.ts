@@ -22,6 +22,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   config_saved: '配置已保存',
   admin_password_changed: '管理密码已修改',
   journal_rotated: '日志已轮换',
+  debug_logging_changed: '调试日志状态变更',
   runtime_leftovers_removed: '已清理残留的临时目录',
   request_history_error: '请求记录写入失败',
   maintenance_started: '维护任务开始',
@@ -169,6 +170,10 @@ export function eventLabel(record: Record<string, unknown>): string {
     if (error === 'cancelled') return '生成已取消'
     if (error) return '生成失败'
     return '生成完成'
+  }
+  if (event === 'debug_logging_changed') {
+    if (record.active === true) return '调试日志已开启'
+    if (record.active === false) return '调试日志已关闭'
   }
   return EVENT_LABELS[event] ?? ''
 }
@@ -513,6 +518,24 @@ export function summarizeJournal(record: Record<string, unknown>): string {
 
     case 'config_saved':
       return record.restart_required === true ? '需要重启生效' : '已热更新生效'
+
+    case 'debug_logging_changed': {
+      const active = record.active === true
+      const duration = num(record.duration_seconds)
+      const reason = str(record.reason)
+      const reasonLabel = reason === 'expired' ? '到期自动关闭' : reason === 'manual' ? '手动操作' : reason
+      const durationLabel =
+        active && duration !== undefined && duration > 0
+          ? `时长 ${duration % 60 === 0 ? `${duration / 60} 分钟` : formatDuration(duration)}`
+          : ''
+      return (
+        joinParts([
+          active ? '已开启限时调试日志' : record.active === false ? '已关闭限时调试日志' : '',
+          durationLabel,
+          reasonLabel,
+        ]) || fallbackSummarize(record)
+      )
+    }
 
     case 'browser_recycled':
       return record.force === true ? '强制回收浏览器' : '常规回收浏览器'

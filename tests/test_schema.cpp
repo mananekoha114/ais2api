@@ -102,10 +102,11 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     // 2. Enforce strict bidirectional key-set equality across Config::to_json() and all 3 schemas
     const json::object runtime_config = Config{}.to_json();
     const std::set<std::string> runtime_top_keys = object_keys(runtime_config);
-    CHECK(runtime_top_keys.size() == 35);
+    CHECK(runtime_top_keys.size() == 36);
     CHECK_FALSE(runtime_top_keys.contains("browser_backend"));
     CHECK(runtime_top_keys.contains("default_account_backend"));
     CHECK(runtime_top_keys.contains("proxy_pool"));
+    CHECK(runtime_top_keys.contains("logging"));
     CHECK(object_keys(config_schema_props) == runtime_top_keys);
     CHECK(object_keys(openapi_config_props) == runtime_top_keys);
     CHECK(object_keys(acp_config_props) == runtime_top_keys);
@@ -274,6 +275,44 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
         CHECK(entry_props.at("relay").as_object().at("default").is_null());
     }
 
+    // 2b (cont.). Verify logging sub-properties stay in sync across Config::to_json() and all 3 schemas
+    const auto &runtime_logging = runtime_config.at("logging").as_object();
+    const auto &config_logging = config_schema_props.at("logging").at("properties").as_object();
+    const auto &openapi_logging = openapi_config_props.at("logging").at("properties").as_object();
+    const auto &acp_logging = acp_config_props.at("logging").at("properties").as_object();
+    const std::set<std::string> runtime_logging_keys = object_keys(runtime_logging);
+    CHECK(runtime_logging_keys.size() == 5);
+    CHECK(object_keys(config_logging) == runtime_logging_keys);
+    CHECK(object_keys(openapi_logging) == runtime_logging_keys);
+    CHECK(object_keys(acp_logging) == runtime_logging_keys);
+    for (const auto &entry : config_logging) {
+        const std::string key(entry.key());
+        CAPTURE(key);
+        REQUIRE(openapi_logging.contains(key));
+        REQUIRE(acp_logging.contains(key));
+        CHECK(openapi_logging.at(key).at("type") == entry.value().at("type"));
+        CHECK(acp_logging.at(key).at("type") == entry.value().at("type"));
+        CHECK(openapi_logging.at(key).at("default") == entry.value().at("default"));
+        CHECK(acp_logging.at(key).at("default") == entry.value().at("default"));
+        CHECK(runtime_logging.at(key) == entry.value().at("default"));
+    }
+    const json::array expected_log_levels = {"debug", "info", "warn", "error"};
+    const json::array expected_http_audits = {"off", "errors", "all"};
+    for (const auto *lg_schema : {&config_schema_props.at("logging").as_object(),
+                                  &openapi_config_props.at("logging").as_object(),
+                                  &acp_config_props.at("logging").as_object()}) {
+        CHECK(lg_schema->at("type") == "object");
+        CHECK(lg_schema->at("additionalProperties") == false);
+        const auto &lg_props = lg_schema->at("properties").as_object();
+        CHECK(lg_props.at("level").as_object().at("enum").as_array() == expected_log_levels);
+        CHECK(lg_props.at("http_audit").as_object().at("enum").as_array() == expected_http_audits);
+        CHECK(lg_props.at("rotate_mb").as_object().at("minimum").as_int64() == 1);
+        CHECK(lg_props.at("rotate_mb").as_object().at("maximum").as_int64() == 128);
+        CHECK(lg_props.at("keep_files").as_object().at("minimum").as_int64() == 1);
+        CHECK(lg_props.at("keep_files").as_object().at("maximum").as_int64() == 10);
+        CHECK(lg_props.at("mirror_to_service_log").as_object().at("type") == "boolean");
+    }
+
     // 2c. Verify /logs, /logs/stream, and ACP LogsReadParams / LogPage / RawLogPage stay in sync
     const std::set<std::string> expected_log_params = {
         "cursor", "limit",      "source",     "tail", "tail_bytes",
@@ -350,10 +389,17 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     CHECK(vmeta.at("min_passphrase_bytes").as_int64() ==
           static_cast<std::int64_t>(vault::kMinPassphraseBytes));
 
-    // 5. Verify all 5 event topics and key RPC methods
+    // 5. Verify all 6 event topics and key RPC methods
     const auto &topics = acp_schema.at("x-event-topics").as_array();
-    CHECK(topics.size() == 5);
+    CHECK(topics.size() == 6);
     for (const auto &t : topics) CHECK(acp::valid_event_topic(t.as_string()));
+    CHECK(acp::valid_event_topic("diagnostics.debug_logging.changed"));
+    CHECK(acp_schema.at("$defs")
+              .at("EventPush")
+              .at("properties")
+              .at("topic")
+              .at("enum")
+              .as_array() == topics);
 
     std::set<std::string> methods;
     for (const auto &m : acp_schema.at("x-rpc-methods").as_array())
@@ -362,7 +408,8 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
                                  "service.stop", "events.subscribe", "logs.tail", "queue.snapshot",
                                  "queue.cancel", "queue.drain", "vault.export", "vault.import",
                                  "browser.recycle", "domain.usage.timeseries",
-                                 "domain.proxies.status", "domain.proxies.check"}) {
+                                 "domain.proxies.status", "domain.proxies.check",
+                                 "domain.diagnostics.debug_logging"}) {
         CAPTURE(required);
         CHECK(methods.contains(required));
     }
@@ -397,6 +444,26 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
     CHECK(next_pp.proxy_pool.failover_policy == "sticky_failover");
     CHECK(next_pp.proxy_pool.proxies.size() == 1u);
     CHECK_FALSE(restart_required(prev, next_pp));
+
+    CHECK(prev.logging.level == "info");
+    CHECK(prev.logging.http_audit == "errors");
+    CHECK(prev.logging.rotate_mb == 8u);
+    CHECK(prev.logging.keep_files == 2u);
+    CHECK(prev.logging.mirror_to_service_log == false);
+    const json::object logging_patch{
+        {"logging",
+         json::object{{"level", "debug"},
+                      {"http_audit", "all"},
+                      {"rotate_mb", 16},
+                      {"keep_files", 4},
+                      {"mirror_to_service_log", true}}}};
+    Config next_lg = prev.patched(logging_patch);
+    CHECK(next_lg.logging.level == "debug");
+    CHECK(next_lg.logging.http_audit == "all");
+    CHECK(next_lg.logging.rotate_mb == 16u);
+    CHECK(next_lg.logging.keep_files == 4u);
+    CHECK(next_lg.logging.mirror_to_service_log == true);
+    CHECK_FALSE(restart_required(prev, next_lg));
 
     // 7. Verify RuntimeSummary schema is identical across OpenAPI and ACP v2
     const auto &acp_defs = acp_schema.at("$defs").as_object();
@@ -602,5 +669,95 @@ TEST_CASE("management.openapi.json and acp-v2.schema.json stay in sync", "[schem
         CHECK(account_props->at("proxy_status").as_object().at("readOnly") == true);
         CHECK(account_props->at("proxy_status").as_object().at("enum").as_array() ==
               expected_account_proxy_statuses);
+    }
+
+    // 10. Verify debug_logging REST endpoint, ACP RPC/event schemas, diagnostics & status fields stay in sync
+    REQUIRE(openapi_paths.contains("/diagnostics/debug-logging"));
+    const auto &debug_log_post =
+        openapi_paths.at("/diagnostics/debug-logging").at("post").as_object();
+    CHECK(debug_log_post.at("requestBody").at("required") == true);
+    CHECK(debug_log_post.at("requestBody")
+              .at("content")
+              .at("application/json")
+              .at("schema")
+              .at("$ref") == "#/components/schemas/DebugLoggingRequest");
+    CHECK(debug_log_post.at("responses")
+              .at("200")
+              .at("content")
+              .at("application/json")
+              .at("schema")
+              .at("$ref") == "#/components/schemas/DebugLoggingState");
+    CHECK(debug_log_post.at("responses").as_object().contains("400"));
+
+    REQUIRE(openapi_schemas.contains("DebugLoggingState"));
+    REQUIRE(acp_defs.contains("DebugLoggingState"));
+    CHECK(openapi_schemas.at("DebugLoggingState") == acp_defs.at("DebugLoggingState"));
+    const std::set<std::string> expected_debug_state_keys = {
+        "active",           "started_at_ms",         "expires_at_ms",
+        "duration_seconds", "remaining_seconds",     "effective_level",
+        "configured_level", "effective_http_audit",  "configured_http_audit",
+    };
+    const auto &debug_state_obj = openapi_schemas.at("DebugLoggingState").as_object();
+    CHECK(debug_state_obj.at("additionalProperties") == false);
+    CHECK(object_keys(debug_state_obj.at("properties").as_object()) == expected_debug_state_keys);
+    CHECK(debug_state_obj.at("required").as_array().size() == expected_debug_state_keys.size());
+
+    REQUIRE(openapi_schemas.contains("DebugLoggingRequest"));
+    REQUIRE(acp_defs.contains("DebugLoggingParams"));
+    const auto &openapi_dbg_req = openapi_schemas.at("DebugLoggingRequest").as_object();
+    const auto &acp_dbg_params = acp_defs.at("DebugLoggingParams").as_object();
+    CHECK(openapi_dbg_req.at("additionalProperties") == false);
+    CHECK(acp_dbg_params.at("additionalProperties") == false);
+    const std::set<std::string> expected_dbg_req_keys = {"enabled", "duration_minutes",
+                                                         "duration_seconds"};
+    CHECK(object_keys(openapi_dbg_req.at("properties").as_object()) == expected_dbg_req_keys);
+    CHECK(object_keys(acp_dbg_params.at("properties").as_object()) == expected_dbg_req_keys);
+    for (const auto *req_props : {&openapi_dbg_req.at("properties").as_object(),
+                                  &acp_dbg_params.at("properties").as_object()}) {
+        CHECK(req_props->at("enabled").as_object().at("type") == "boolean");
+        CHECK(req_props->at("duration_minutes").as_object().at("minimum").as_int64() == 1);
+        CHECK(req_props->at("duration_minutes").as_object().at("maximum").as_int64() == 60);
+        CHECK(req_props->at("duration_seconds").as_object().at("minimum").as_int64() == 60);
+        CHECK(req_props->at("duration_seconds").as_object().at("maximum").as_int64() == 3600);
+    }
+
+    REQUIRE(acp_defs.contains("DebugLoggingChangedEvent"));
+    const auto &dbg_event_obj = acp_defs.at("DebugLoggingChangedEvent").as_object();
+    CHECK(dbg_event_obj.at("additionalProperties") == false);
+    const auto &dbg_event_props = dbg_event_obj.at("properties").as_object();
+    REQUIRE(dbg_event_props.contains("reason"));
+    const json::array expected_dbg_reasons = {"manual", "expired"};
+    CHECK(dbg_event_props.at("reason").as_object().at("enum").as_array() == expected_dbg_reasons);
+    CHECK(dbg_event_props.size() == expected_debug_state_keys.size() + 1);
+
+    CHECK(openapi_diag_props.at("debug_logging").as_object().at("$ref") ==
+          "#/components/schemas/DebugLoggingState");
+    CHECK(openapi_paths.at("/diagnostics/export")
+              .at("post")
+              .at("responses")
+              .at("200")
+              .at("content")
+              .at("application/json")
+              .at("schema")
+              .at("properties")
+              .at("debug_logging")
+              .at("$ref") == "#/components/schemas/DebugLoggingState");
+    CHECK(acp_diag_props.at("debug_logging").as_object().at("$ref") == "#/$defs/DebugLoggingState");
+
+    const auto &openapi_status_props =
+        openapi_schemas.at("Status").as_object().at("properties").as_object();
+    REQUIRE(acp_defs.contains("ServiceStatus"));
+    const auto &acp_status_props =
+        acp_defs.at("ServiceStatus").as_object().at("properties").as_object();
+    for (const auto *status_props : {&openapi_status_props, &acp_status_props}) {
+        REQUIRE(status_props->contains("debug_logging_active"));
+        REQUIRE(status_props->contains("debug_logging_remaining_seconds"));
+        CHECK(status_props->at("debug_logging_active").as_object().at("type") == "boolean");
+        CHECK(status_props->at("debug_logging_remaining_seconds").as_object().at("type") ==
+              "integer");
+        CHECK(status_props->at("debug_logging_remaining_seconds")
+                  .as_object()
+                  .at("minimum")
+                  .as_int64() == 0);
     }
 }

@@ -325,6 +325,35 @@ public static class ConfigValidator
             ValidateProxyPool(proxyPool, config.BrowserProxyRelay ?? GatewayConfigDefaults.BrowserProxyRelay, baseline, issues);
         }
 
+        if (config.Logging is LoggingConfigDto logging)
+        {
+            if (logging.Level is string level &&
+                level is not ("debug" or "info" or "warn" or "error"))
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "logging.level",
+                    Locale.T("必须是 debug、info、warn 或 error。", "Must be debug, info, warn, or error.")));
+            }
+
+            if (logging.HttpAudit is string httpAudit &&
+                httpAudit is not ("off" or "errors" or "all"))
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "logging.http_audit",
+                    Locale.T("必须是 off、errors 或 all。", "Must be off, errors, or all.")));
+            }
+
+            if (logging.RotateMb is int rotateMb && (rotateMb < 1 || rotateMb > 128))
+            {
+                issues.Add(new ConfigValidationIssue("logging.rotate_mb", Range(1, 128)));
+            }
+
+            if (logging.KeepFiles is int keepFiles && (keepFiles < 1 || keepFiles > 10))
+            {
+                issues.Add(new ConfigValidationIssue("logging.keep_files", Range(1, 10)));
+            }
+        }
+
         return new ConfigValidationResult(issues);
     }
 

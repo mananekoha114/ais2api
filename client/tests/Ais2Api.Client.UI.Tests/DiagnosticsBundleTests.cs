@@ -89,6 +89,12 @@ public sealed class DiagnosticsBundleTests : IDisposable
         Assert.Equal("ok", manifest[DiagnosticsBundleService.ServiceLogPath]);
         Assert.Equal("ok", manifest[DiagnosticsBundleService.BrowserLogPath]);
         Assert.Equal("skipped:empty", manifest[DiagnosticsBundleService.EventsPath]);
+
+        using JsonDocument manifestDoc = JsonDocument.Parse(zip["manifest.json"]);
+        JsonElement dbgMeta = manifestDoc.RootElement.GetProperty("debug_logging");
+        Assert.False(dbgMeta.GetProperty("active").GetBoolean());
+        Assert.Equal("info", dbgMeta.GetProperty("effective_level").GetString());
+        Assert.Equal("errors", dbgMeta.GetProperty("configured_http_audit").GetString());
     }
 
     [Fact]

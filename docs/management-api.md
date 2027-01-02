@@ -49,7 +49,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 | GET | `/auth/check` | 验证密码，返回 `password_change_required` |
 | POST | `/auth/password` | 修改管理密码，正文 `{"password": "..."}`，立即生效 |
 | GET | `/version`、`/capabilities` | 版本与能力 |
-| GET | `/status` | 服务状态、队列、正在生成的账号、`logging_healthy`、`pending_logs`、`deprecations`（当前版本为空数组） |
+| GET | `/status` | 服务状态、队列、正在生成的账号、`logging_healthy`、`pending_logs`、`debug_logging_active`、`debug_logging_remaining_seconds`、`deprecations`（当前版本为空数组） |
 | POST | `/service/stop` | 停止本地服务，返回 202 |
 
 ### 账号
@@ -137,10 +137,24 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 | GET、POST | `/quotas`、`/quotas/refresh` | 每日额度表的来源状态与生效表、后台检查更新 |
 | GET、DELETE | `/operations/{id}` | 读取异步操作结果，或处理后释放 |
 | GET | `/logs/sources`、`/logs`、`/logs/stream` | 日志来源、历史与实时流，见下文 |
-| GET | `/diagnostics` | 管理员查看的完整诊断（隐藏密钥，含本机路径、账号状态与 `proxy_pool` 6 字段安全汇总） |
-| POST | `/diagnostics/export` | 安全诊断报告，只含白名单字段（含 `proxy_pool` 6 字段汇总，不含节点地址或凭据），可附在问题反馈中 |
+| GET | `/diagnostics` | 管理员查看的完整诊断（隐藏密钥，含本机路径、账号状态、`proxy_pool` 6 字段安全汇总与 `debug_logging` 实时状态） |
+| POST | `/diagnostics/export` | 安全诊断报告，只含白名单字段（含 `proxy_pool` 6 字段汇总与 `debug_logging` 实时状态，不含节点地址或凭据），可附在问题反馈中 |
+| POST | `/diagnostics/debug-logging` | 开启、延长或立即关闭限时内存调试日志（`DebugLoggingState`），不修改 `config.json`，到期自动恢复 |
 
-`GET /diagnostics`（及 ACP `domain.diagnostics.summary`）与 `POST /diagnostics/export` 均包含 `proxy_pool` 安全摘要对象，仅含 6 个统计与策略字段：`enabled`、`failover_policy`、`count`、`enabled_count`、`healthy_count`、`unhealthy_count`，绝不包含代理主机名、端口、URL 或凭据。
+`GET /diagnostics`（及 ACP `domain.diagnostics.summary`）与 `POST /diagnostics/export` 均包含 `proxy_pool` 安全摘要对象（仅含 6 个统计与策略字段：`enabled`、`failover_policy`、`count`、`enabled_count`、`healthy_count`、`unhealthy_count`，绝不包含代理主机名、端口、URL 或凭据）以及 `debug_logging` 实时状态快照（`DebugLoggingState`）。
+
+### 限时调试日志 `POST /diagnostics/debug-logging`
+
+用于在排查故障时临时将服务内存中的日志级别提升为 `debug`、并将 HTTP 审计范围提升为 `all`，**绝不写入 `config.json`**；到期或进程重启后自动回落到配置的 `logging.level` 与 `logging.http_audit`，开启期间所有脱敏规则保持不变（绝不记录请求体、Cookie 或密钥）。
+
+- 请求体（`DebugLoggingRequest`）：
+  - 开启/延长：`{"enabled": true, "duration_minutes": 10}`（`duration_minutes` 允许 `1..60`，常用预设 5 / 10 / 30；或使用 `duration_seconds` `60..3600`，两者互斥，省略时长时默认 10 分钟）。
+  - 立即关闭：`{"enabled": false}`（关闭时禁止传入 `duration_minutes` 或 `duration_seconds`，否则返回 `400 invalid_request`）。
+- 响应体（`DebugLoggingState`，9 字段）：`active`、`started_at_ms`、`expires_at_ms`、`duration_seconds`、`remaining_seconds`、`effective_level`、`configured_level`、`effective_http_audit`、`configured_http_audit`。
+- **ACP v2 对应接口与实时推送**：
+  - RPC `domain.diagnostics.debug_logging`：传空对象 `{}` 为只读查询，返回当前 `DebugLoggingState`；传 `enabled`（及可选时长）开启、延长或关闭。
+  - 推送事件主题 `diagnostics.debug_logging.changed`：载荷包含全部 9 个 `DebugLoggingState` 字段及 `reason`（`"manual"` | `"expired"`），用于跨端实时同步倒计时与到期自动关闭。
+  - `GET /status`（及 ACP `domain.status`）同步暴露轻量字段 `debug_logging_active`（布尔）与 `debug_logging_remaining_seconds`（整数秒）。
 
 `GET /diagnostics` 的 `events` 是按后端统计的排查计数：`backends.<后端>.<事件>` 给出 `total`、`last_7_days`、`today`（按 UTC 日期）和 `last_at`，`since` 是上次重置统计的时间（Unix 秒）。后端为 `camoufox`、`spidermonkey`，或自定义后端的 `custom`；事件有 `permission_denied`（403，包括随后被救回的）、`login_redirect`、`auth_cooldown`、`permission_cooldown`、`login_expired`、`terms_required`、`session_rebuild`、`browser_restart` 与 `backend_switch`（自动后端 6 小时切换）。`DELETE /stats` 会一并清零。
 
@@ -153,6 +167,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 - `upstream_congestion`：`reason`（`mixed_503_429` 或 `multi_account_429`）、`code`、`reverted_accounts`、`window_seconds`（同时记入 `recent`）。
 - `cooldown_probe`：`kind`（放行探针对应的冷却类型）。
 - `proxy_health_changed`：代理池节点健康状态迁移；导出时间线白名单仅保留 `from`、`to`、`code` 与 `consecutive_failures`（省略 `proxy_id` 与地址；本地 `management.log` 中额外记录 `proxy_id`）。
+- `debug_logging_changed`：限时调试日志开启、关闭或到期恢复；导出时间线白名单仅保留 `active`、`duration_seconds` 与 `reason`（`manual` | `expired`）。
 
 报告 `format` 为 2。
 
@@ -202,8 +217,8 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 - `GET /config` 返回当前运行的脱敏配置 `config`、文件路径和 `restart_required`。有待重启的修改时，`saved_config` 包含脱敏后的待生效配置。
 - PATCH 会在原子保存前校验修改后的完整配置。未知字段、类型错误、无效限额以及把脱敏占位符 `***` 当作密钥或全局 `proxy` 凭据提交都会被拒绝（`400 invalid_config`）。提交表单时请省略未修改的脱敏密钥字段；对于 `proxy_pool.proxies`，若某个已存在 `id` 原样回传了与服务端当前存储 URL 脱敏结果完全一致的地址，网关会自动保留原凭据，而对新建或已改主机/端口的条目提交脱敏地址会被拒绝。
-- `limits`、`cooldown`、`downloads`、`catalogs` 与 `proxy_pool` 按子项局部合并（`proxy_pool.proxies` 数组整体替换）；`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models`、`admin_origins` 与 `api_origins` 整体替换。要删除某个别名，提交不含它的完整对象。
-- 需要重启的字段（仅 7 项）：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay` 与 `headless`。其余全部字段（含 `proxy_pool`）均支持热更新。
+- `limits`、`cooldown`、`downloads`、`catalogs`、`proxy_pool` 与 `logging` 按子项局部合并（`proxy_pool.proxies` 数组整体替换）；`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models`、`admin_origins` 与 `api_origins` 整体替换。要删除某个别名，提交不含它的完整对象。
+- 需要重启的字段（仅 7 项）：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay` 与 `headless`。其余全部字段（含 `proxy_pool` 与 `logging`）均支持热更新。
 - 响应包含 `saved`、`applied` 与 `restart_required`。只要包含任一需重启的差异，整份配置就作为待重启配置保存，不会部分应用；之后的 PATCH 以待重启配置为基础，保留之前保存的修改。把所有需重启的字段改回运行值后，完整结果会立即应用。重启时加载保存的配置，环境变量覆盖在启动和重新加载时依然生效。
 
 部分字段的补充说明：
@@ -216,6 +231,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 - `limits.response_header_seconds`：整数，1–4294967295，默认 `120`，立即生效（同时作用于 SpiderMonkey 与 Camoufox 的下一次生成请求）。限制等待上游 `GenerateContent` 返回响应头的最长时间（秒），超时返回 `504 upstream_timeout`；收到响应头后，非流式请求受 `limits.generation_seconds` 约束，流式请求受 `limits.stream_idle_seconds` 约束。
 - `cooldown`：对象，全部 11 个子项（含 `terms_seconds`）均支持局部 PATCH 与热更新（无需重启），包含 `enabled`（默认 `true`）、`rate_limit_minute_seconds`（0–86400，默认 `60`）、`rate_limit_model_seconds`（0–86400，默认 `20`）、`rate_limit_day_seconds`（0–86400，默认 `60`）、`daily_reset_cooldown_enabled`（默认 `true`）、`permission_seconds`（0–86400，默认 `300`）、`auth_seconds`（0–86400，默认 `300`）、`terms_seconds`（0–86400，默认 `3600`）、`respect_retry_after`（默认 `true`）、`probe_interval_seconds`（0–3600，默认 `20`）与 `congestion_window_seconds`（0–300，默认 `30`）。关闭 `cooldown.enabled` 后立即停止写入并跳过所有临时/配额/权限/鉴权/条款冷却，保留 `disabled`、`expired`、订阅等级过滤与单次请求内防重复切号。详见 [配置参考](configuration.md#账号冷却-cooldown)。
 - `proxy_pool`：对象，全部子项支持局部 PATCH 与热更新（无需重启），详见 [配置参考](configuration.md#代理池-proxy_pool)。
+- `logging`：对象，全部 5 个子项（`level`、`http_audit`、`rotate_mb`、`keep_files`、`mirror_to_service_log`）支持局部 PATCH 与热更新（无需重启），详见 [配置参考](configuration.md#日志-logging)。
 
 ## 日志与断点续读
 
@@ -225,7 +241,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 - 省略 `source` 或传 `source=journal` 时读取结构化的管理日志（journal）。
 - `GET /logs/sources` 列出原始日志来源，每项给出 `id`、`kind`（`"service"` | `"browser"` | `"raw_journal"`）、`bytes` 和最后写入时间 `modified`（Unix 秒）。浏览器日志按 `modified` 倒序排列（最新会话在前）。请使用返回的来源标识，不要自行拼接文件路径。
-- 后台 `start` 将 stderr 重定向到 `service.log` 时，已持久化到 `management.log` 的结构化 JSON 行不会再重复镜像写入 `service.log`（`service.log` 仅保留进程启动、崩溃与非结构化 stderr）；交互终端、管道和 Docker 容器中的 stderr 输出保持不变。
+- 后台 `start` 将 stderr 重定向到 `service.log` 时，默认（`logging.mirror_to_service_log = false`）不再把已持久化到 `management.log` 的结构化 JSON 行重复镜像写入 `service.log`（`service.log` 仅保留进程启动、崩溃与非结构化 stderr）；如需镜像可热开启 `logging.mirror_to_service_log`。交互终端、管道和 Docker 容器中的 stderr 输出保持不变。
 - 原始数据以 base64 传输，可以无损传递任意字节和被拆开的 UTF-8 序列。游标是不透明的，且只对所属来源有效，不要混用。
 
 ### 结构化记录格式与默认降噪
@@ -240,14 +256,14 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 `GET /logs` 支持以下参数（全部可选，向后兼容）：
 
 - 顺序分页：`cursor`（默认 `0`）与 `limit`（1–500，默认 100）。管理日志每批最多 256 KiB；原始来源每批最多传输 48 KiB，返回 `next_cursor` 与 `has_more`。读取管理日志不会等待 fsync。
-- 结构化尾部读取：`tail`（1–2000，仅适用于 journal，与显式 `cursor` 互斥）。从文件尾部反向分块扫描（跨连续的 `management.1.log`），按时间正序返回最近 N 条匹配记录，同时返回 `next_cursor`（文件末尾游标）、`has_more: false` 与 `oldest_cursor`。
+- 结构化尾部读取：`tail`（1–2000，仅适用于 journal，与显式 `cursor` 互斥）。从文件尾部反向分块扫描（跨连续的 `management.1.log`…`management.<N>.log` 归档代际），按时间正序返回最近 N 条匹配记录，同时返回 `next_cursor`（文件末尾游标）、`has_more: false` 与 `oldest_cursor`。
 - 原始来源尾部读取：`tail_bytes`（1–1048576，仅适用于原始源，与显式 `cursor` 互斥）。从文件末尾回退指定字节并自动对齐到下一个行首；跳过文件头部时返回 `truncated_head: true`，后续可继续使用 `next_cursor` 分页或跟随。
 - 服务端筛选（仅适用于 journal，可与 `cursor` 或 `tail` 组合）：
   - `min_level`：`debug` | `info` | `warn` | `error`
   - `events`：逗号分隔的事件名（如 `generation,account_failure`）
   - `request_id`、`account_id`：精确匹配
   - `q`：不区分大小写的子串搜索
-- 日志会一直保留到本地显式删除。`management.log` 超过 8 MiB 时轮转为 `management.1.log`（保留一份），游标在轮转后仍单调递增；后台运行时 `service.log` 超过 8 MiB 也会复制为 `service.1.log` 后截断。
+- 日志会一直保留到本地显式删除。`management.log` 超过 `logging.rotate_mb`（默认 8 MiB，范围 1–128）时按多代轮转为 `management.1.log`…`management.<N>.log`（最多保留 `logging.keep_files` 份，默认 2、范围 1–10），游标在轮转后仍单调递增；后台运行时 `service.log` 超过 8 MiB 也会复制为 `service.1.log` 后截断。
 - 原始来源文件变小时返回 `409 log_truncated`，请从头重新打开。
 
 ### 实时流

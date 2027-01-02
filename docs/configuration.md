@@ -146,6 +146,18 @@
 - **账号绑定持久化**：账号与出口代理的绑定持久化保存在 `data/state.sqlite3` 的 `account_proxies` 表中，区分管理员显式固定（`pinned`）与首次使用时的自动粘性分配。`.ais2vault` 导出/导入仅保留显式固定的 `proxy_id`，不包含任何代理密码。
 - **双后端集成与健康日志**：SpiderMonkey 按生效代理 URL 隔离会话；Camoufox 在切换账号或配置导致生效代理 URL 或 `relay` 设置变化时自动重启浏览器与本机转发代理。节点在 `unknown`、`healthy`、`degraded`、`unhealthy` 之间状态变化时写入 `proxy_health_changed` 结构化日志（仅记录 `proxy_id`、前后状态、连续失败数与安全错误码，绝不记录代理地址或凭据）。
 
+### 日志 `logging`
+
+顶层可**热更新**配置节（保存或 `ais2api config reload` 后立即生效，无需重启），控制结构化事件日志的写入级别、HTTP 审计范围、多代轮转策略及是否镜像写入 `service.log`。管理 API PATCH 按 `logging` 子项局部合并。
+
+| 字段 | 类型与默认值 | 生效方式 | 说明 |
+|---|---|---|---|
+| `level` | 字符串，`"info"` | 热更新 | 事件日志（`management.log`）与控制台输出的最低级别，可选 `"debug"`、`"info"`、`"warn"`、`"error"`。低于该级别的记录不落盘；开启限时调试日志时，内存中会临时覆盖为 `"debug"`，到期或关闭后自动恢复为配置值。 |
+| `http_audit` | 字符串，`"errors"` | 热更新 | HTTP 审计事件（`http_request`）的记录范围，可选 `"off"`（完全关闭）、`"errors"`（默认，仅记录 4xx/5xx、管理写操作与鉴权/数据面失败）或 `"all"`（记录全部常规 HTTP 请求）。开启限时调试日志时内存中临时覆盖为 `"all"`。 |
+| `rotate_mb` | 整数 1–128，`8` | 热更新 | `management.log` 达到该大小（MiB）后触发轮转。 |
+| `keep_files` | 整数 1–10，`2` | 热更新 | 轮转后最多保留的归档代际数（`management.1.log` … `management.<N>.log`）；超出上限的最旧文件会被删除，日志游标跨代际单调递增。 |
+| `mirror_to_service_log` | 布尔，`false` | 热更新 | 后台 `start` 将 stderr 重定向到 `service.log` 时，是否额外把写入 `management.log` 的结构化 JSON 行镜像复制一份到 `service.log`。默认 `false` 以避免双份磁盘写入；仅当外部采集器只监控 `service.log` 时开启。 |
+
 ## 环境变量与命令行参数
 
 | 字段 | 环境变量 | 命令行参数 |
@@ -187,20 +199,22 @@
 | `cooldown` | `AIS2API_COOLDOWN`（JSON 对象） | — |
 | `cooldown.*` 各项 | `AIS2API_COOLDOWN_ENABLED`、`AIS2API_COOLDOWN_MINUTE_SECONDS`、`AIS2API_COOLDOWN_MODEL_SECONDS`、`AIS2API_COOLDOWN_DAY_SECONDS`、`AIS2API_COOLDOWN_DAILY_RESET_ENABLED`、`AIS2API_COOLDOWN_PERMISSION_SECONDS`、`AIS2API_COOLDOWN_AUTH_SECONDS`、`AIS2API_COOLDOWN_TERMS_SECONDS`、`AIS2API_COOLDOWN_RESPECT_RETRY_AFTER`、`AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS`、`AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS` | — |
 | `proxy_pool.*` 各项 | `AIS2API_PROXY_POOL_ENABLED`、`AIS2API_PROXY_POOL_FAILOVER_POLICY`、`AIS2API_PROXY_POOL_HEALTH_CHECK_INTERVAL_SECONDS`、`AIS2API_PROXY_POOL_HEALTH_CHECK_TIMEOUT_SECONDS`、`AIS2API_PROXY_POOL_HEALTH_CHECK_URL`、`AIS2API_PROXY_POOL_FAILURE_THRESHOLD`、`AIS2API_PROXY_POOL_RECOVERY_SECONDS` | — |
+| `logging` | `AIS2API_LOGGING`（JSON 对象） | — |
+| `logging.*` 各项 | `AIS2API_LOG_LEVEL`、`AIS2API_LOG_HTTP_AUDIT`、`AIS2API_LOG_ROTATE_MB`、`AIS2API_LOG_KEEP_FILES`、`AIS2API_LOG_MIRROR_TO_SERVICE_LOG` | — |
 
 说明：
 
-- 布尔与数字类环境变量按 JSON 解析，例如 `AIS2API_HEADLESS=false`、`AIS2API_PORT=18452`、`AIS2API_PROXY_POOL_ENABLED=true`；字符串类（如 `AIS2API_PROXY_POOL_FAILOVER_POLICY`、`AIS2API_PROXY_POOL_HEALTH_CHECK_URL`）直接按字符串读取。节点列表 `proxy_pool.proxies` 请在 `config.json` 或管理接口中配置。
-- 单个标量环境变量（如 `AIS2API_COOLDOWN_*`、`AIS2API_GITHUB_MIRROR`、`AIS2API_PRICING_URL`、`AIS2API_QUOTA_URL`、`AIS2API_MAX_CONNECTIONS` 等）的优先级高于对应的整块 JSON 对象环境变量（`AIS2API_COOLDOWN`、`AIS2API_DOWNLOADS`、`AIS2API_CATALOGS`、`AIS2API_LIMITS`）。
+- 布尔与数字类环境变量按 JSON 解析，例如 `AIS2API_HEADLESS=false`、`AIS2API_PORT=18452`、`AIS2API_PROXY_POOL_ENABLED=true`、`AIS2API_LOG_ROTATE_MB=16`、`AIS2API_LOG_KEEP_FILES=4`、`AIS2API_LOG_MIRROR_TO_SERVICE_LOG=true`；字符串类（如 `AIS2API_PROXY_POOL_FAILOVER_POLICY`、`AIS2API_PROXY_POOL_HEALTH_CHECK_URL`、`AIS2API_LOG_LEVEL`、`AIS2API_LOG_HTTP_AUDIT`）直接按字符串读取。节点列表 `proxy_pool.proxies` 请在 `config.json` 或管理接口中配置。
+- 单个标量环境变量（如 `AIS2API_COOLDOWN_*`、`AIS2API_LOG_*`、`AIS2API_GITHUB_MIRROR`、`AIS2API_PRICING_URL`、`AIS2API_QUOTA_URL`、`AIS2API_MAX_CONNECTIONS` 等）的优先级高于对应的整块 JSON 对象环境变量（`AIS2API_COOLDOWN`、`AIS2API_LOGGING`、`AIS2API_DOWNLOADS`、`AIS2API_CATALOGS`、`AIS2API_LIMITS`）。
 - 旧环境变量 `AIS2API_BROWSER_BACKEND` 仍作为 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 的兼容别名读取（其中 `cloakbrowser` 自动映射为 `auto`）；两者同时存在时以 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 为准。
 - `AIS2API_MODEL_ALIASES` 不以 `{` 开头时，按参考项目 `MODEL_MAPPING` 的写法解析：逗号分隔，每项按最后一个 `:` 分成别名与模型，例如 `fast:gemini-4-argon(low),web:gemini-3.8-flash-search`；同一别名写了多次时以第一项为准。
 - `AIS2API_API_KEY` 与 `AIS2API_COOKIE_IMPORT_KEY` 支持通过环境变量注入（适合容器与无状态部署），但与所有环境变量一样只影响本次运行，不会写回 `config.json`。
-- 控制台输出格式另由 `AIS2API_CONSOLE_FORMAT`（`auto` / `text` / `json`）和 `NO_COLOR` 控制，见 [命令行](cli.md#输出格式)。
+- 控制台输出格式另由 `AIS2API_CONSOLE_FORMAT`（`auto` / `text` / `json`）、`AIS2API_LOG_LEVEL` 和 `NO_COLOR` 控制，见 [命令行](cli.md#输出格式与-ais2api_log_level)。
 
 ## 热更新与重启
 
 - **需要重启**的字段（仅 7 项）：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`。
-- 其余全部字段（包括 `limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及所有新增的 `limits.*`、`cooldown.*`、`downloads.*`、`catalogs.*`、`proxy_pool.*`、`api_origins`、`default_account_backend`、`default_safety_threshold`、`expose_search_variants`、`backend_failover_seconds`）均支持**热更新**。热更新前会校验完整配置；校验失败时保留原配置。旧版配置中的 `browser_backend`、`browser_remote_allow_origins`、`browser_site_isolation` 会在加载时自动迁移或移除。
+- 其余全部字段（包括 `limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及所有新增的 `limits.*`、`cooldown.*`、`downloads.*`、`catalogs.*`、`proxy_pool.*`、`logging.*`、`api_origins`、`default_account_backend`、`default_safety_threshold`、`expose_search_variants`、`backend_failover_seconds`）均支持**热更新**。热更新前会校验完整配置；校验失败时保留原配置。旧版配置中的 `browser_backend`、`browser_remote_allow_origins`、`browser_site_isolation` 会在加载时自动迁移或移除。
 - `ais2api config reload` 重新读取配置文件和环境变量。存在需要重启的差异时返回 `restart_required`，不会只应用其中一部分。
 - 通过管理 API 或 WebUI 保存时，如果修改中包含需要重启的字段，整份配置会作为“待重启配置”保存到磁盘，当前进程继续使用原配置；之后的修改以待重启配置为基础叠加。详见 [管理 API](management-api.md#配置保存与重启)。
 

@@ -111,6 +111,7 @@ const std::map<std::string, std::vector<std::string_view>, std::less<>> &timelin
         {"model_discovery_not_scheduled", {}},
         {"maintenance_done", {}},
         {"admin_password_changed", {}},
+        {"debug_logging_changed", {"active", "duration_seconds", "reason"}},
         {"journal_rotated", {}},
         {"listening", {}},
         {"stopped", {}},
@@ -137,7 +138,7 @@ bool failure_record(const json::object &record) {
 json::object service_part(const json::object &status) {
     json::object out{{"running", !status.empty()}};
     copy(out, status, {"uptime_seconds", "active", "queued", "connections", "pending_logs", "logging_healthy",
-                       "usage_healthy", "ready"});
+                       "usage_healthy", "ready", "debug_logging_active", "debug_logging_remaining_seconds"});
     return out;
 }
 json::object runtime_part(const json::object &doctor) {
@@ -212,6 +213,13 @@ json::object browser_part(const json::object &diagnostics) {
     }
     return out;
 }
+std::string safe_log_level(std::string_view level, std::string_view fallback) {
+    return logs::valid_log_level(level) ? std::string(level) : std::string(fallback);
+}
+std::string safe_http_audit(std::string_view mode, std::string_view fallback) {
+    if (mode == "off" || mode == "errors" || mode == "all") return std::string(mode);
+    return std::string(fallback);
+}
 json::object config_part(const Config &config) {
     const auto source = config.to_json();
     json::object out;
@@ -230,7 +238,50 @@ json::object config_part(const Config &config) {
             if (entry.value().is_number()) part[entry.key()] = entry.value();
         out["limits"] = std::move(part);
     }
+    out["logging"] = json::object{
+        {"level", safe_log_level(config.logging.level, "info")},
+        {"http_audit", safe_http_audit(config.logging.http_audit, "errors")},
+        {"rotate_mb", static_cast<std::uint64_t>(config.logging.rotate_mb)},
+        {"keep_files", static_cast<std::uint64_t>(config.logging.keep_files)},
+        {"mirror_to_service_log", config.logging.mirror_to_service_log},
+    };
     return out;
+}
+json::object debug_logging_part(const Config &config, const json::object &live) {
+    auto nonneg = [](const json::object &obj, std::string_view key, std::uint64_t fallback) -> std::uint64_t {
+        if (auto value = obj.if_contains(key)) {
+            if (value->is_uint64()) return value->as_uint64();
+            if (value->is_int64() && value->as_int64() >= 0) return static_cast<std::uint64_t>(value->as_int64());
+        }
+        return fallback;
+    };
+    const std::string cfg_level = safe_log_level(config.logging.level, "info");
+    const std::string cfg_audit = safe_http_audit(config.logging.http_audit, "errors");
+    bool active = false;
+    if (auto value = live.if_contains("active"); value && value->is_bool()) active = value->as_bool();
+    std::string configured_level = cfg_level;
+    if (auto value = live.if_contains("configured_level"); value && value->is_string())
+        configured_level = safe_log_level(std::string_view(value->as_string()), cfg_level);
+    std::string configured_audit = cfg_audit;
+    if (auto value = live.if_contains("configured_http_audit"); value && value->is_string())
+        configured_audit = safe_http_audit(std::string_view(value->as_string()), cfg_audit);
+    std::string effective_level = active ? std::string("debug") : configured_level;
+    if (auto value = live.if_contains("effective_level"); value && value->is_string())
+        effective_level = safe_log_level(std::string_view(value->as_string()), effective_level);
+    std::string effective_audit = active ? std::string("all") : configured_audit;
+    if (auto value = live.if_contains("effective_http_audit"); value && value->is_string())
+        effective_audit = safe_http_audit(std::string_view(value->as_string()), effective_audit);
+    return {
+        {"active", active},
+        {"started_at_ms", active ? nonneg(live, "started_at_ms", 0) : static_cast<std::uint64_t>(0)},
+        {"expires_at_ms", active ? nonneg(live, "expires_at_ms", 0) : static_cast<std::uint64_t>(0)},
+        {"duration_seconds", active ? nonneg(live, "duration_seconds", 0) : static_cast<std::uint64_t>(0)},
+        {"remaining_seconds", active ? nonneg(live, "remaining_seconds", 0) : static_cast<std::uint64_t>(0)},
+        {"effective_level", std::move(effective_level)},
+        {"configured_level", std::move(configured_level)},
+        {"effective_http_audit", std::move(effective_audit)},
+        {"configured_http_audit", std::move(configured_audit)},
+    };
 }
 json::object proxy_pool_part(const Config &config, const json::object &live) {
     auto nonneg = [](const json::object &obj, std::string_view key, std::uint64_t fallback) -> std::uint64_t {
@@ -341,6 +392,13 @@ json::object safe_report(const DiagnosticsSources &sources) {
                         out["route"] = std::move(clean);
                 }
             }
+            if (event == "debug_logging_changed") {
+                if (auto reason = out.if_contains("reason");
+                    reason && (!reason->is_string() ||
+                               (reason->as_string() != "manual" && reason->as_string() != "expired"))) {
+                    out.erase("reason");
+                }
+            }
             for (auto key : counted_timeline_fields)
                 if (auto field = record.if_contains(key)) {
                     if (field->is_array()) out[key] = field->as_array().size();
@@ -385,6 +443,7 @@ json::object safe_report(const DiagnosticsSources &sources) {
             {"browser", browser_part(sources.browser)},
             {"config", config_part(sources.config)},
             {"proxy_pool", proxy_pool_part(sources.config, sources.proxy_pool)},
+            {"debug_logging", debug_logging_part(sources.config, sources.debug_logging)},
             {"events", events_part(sources.events)},
             {"accounts", std::move(accounts)},
             {"recent", std::move(recent)},

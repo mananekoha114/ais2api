@@ -52,6 +52,7 @@ std::map<std::string, std::string> child_overrides(const Config &effective) {
                       {"cooldown", "AIS2API_COOLDOWN"},
                       {"downloads", "AIS2API_DOWNLOADS"},
                       {"catalogs", "AIS2API_CATALOGS"},
+                      {"logging", "AIS2API_LOGGING"},
                       {"model_aliases", "AIS2API_MODEL_ALIASES"},
                       {"configured_models", "AIS2API_CONFIGURED_MODELS"},
                       {"model_defaults", "AIS2API_MODEL_DEFAULTS"},
@@ -118,6 +119,18 @@ std::map<std::string, std::string> child_overrides(const Config &effective) {
                       {"recovery_seconds", "AIS2API_PROXY_POOL_RECOVERY_SECONDS"}}) {
         const auto &value = proxy_pool.at(pair.first);
         if (value != base_proxy_pool.at(pair.first))
+            result[pair.second] =
+                value.is_string() ? std::string(value.as_string()) : json::serialize(value);
+    }
+    const auto &logging = actual.at("logging").as_object();
+    const auto &base_logging = base.at("logging").as_object();
+    for (auto pair : {std::pair{"level", "AIS2API_LOG_LEVEL"},
+                      {"http_audit", "AIS2API_LOG_HTTP_AUDIT"},
+                      {"rotate_mb", "AIS2API_LOG_ROTATE_MB"},
+                      {"keep_files", "AIS2API_LOG_KEEP_FILES"},
+                      {"mirror_to_service_log", "AIS2API_LOG_MIRROR_TO_SERVICE_LOG"}}) {
+        const auto &value = logging.at(pair.first);
+        if (value != base_logging.at(pair.first))
             result[pair.second] =
                 value.is_string() ? std::string(value.as_string()) : json::serialize(value);
     }

@@ -31,6 +31,8 @@ public sealed record StatusDto
     public bool? Ready { get; init; }
     public List<DeprecationDto>? Deprecations { get; init; }
     public string? Verification { get; init; }
+    public bool? DebugLoggingActive { get; init; }
+    public long? DebugLoggingRemainingSeconds { get; init; }
 }
 
 public sealed record VersionDto

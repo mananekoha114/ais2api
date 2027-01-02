@@ -459,6 +459,37 @@ internal sealed class MockAcpServer : IAsyncDisposable
     public static AcpRpcResponseEnvelope OkJson(string rawJson) =>
         new() { Ok = true, Data = JsonDocument.Parse(rawJson).RootElement.Clone() };
 
+    public static AcpRpcResponseEnvelope Error(string code, string message, int status = 400) =>
+        new()
+        {
+            Ok = false,
+            Error = new AcpErrorPayload
+            {
+                Status = status,
+                Code = code,
+                Message = message,
+            },
+        };
+
+    private long _eventSeq;
+
+    public Task PushEventAsync<T>(
+        string topic,
+        T payload,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo,
+        CancellationToken cancellationToken = default)
+    {
+        var envelope = new AcpEventPushEnvelope
+        {
+            Topic = topic,
+            Seq = Interlocked.Increment(ref _eventSeq),
+            TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Data = JsonSerializer.SerializeToElement(payload, typeInfo),
+        };
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, AcpJsonContext.Default.AcpEventPushEnvelope);
+        return _serverTransport.WriteFrameAsync(new AcpFrame(AcpFrameType.EventPush, 0, bytes), cancellationToken).AsTask();
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _cts.CancelAsync().ConfigureAwait(false);
@@ -481,12 +512,32 @@ internal sealed class ManualTimeProvider : TimeProvider
     private readonly Lock _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private DateTimeOffset _now = new(2026, 11, 30, 0, 0, 0, TimeSpan.Zero);
+    private long _monotonicTicks;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp()
+    {
+        lock (_gate)
+        {
+            return _monotonicTicks;
+        }
+    }
 
     public override DateTimeOffset GetUtcNow()
     {
         lock (_gate)
         {
             return _now;
+        }
+    }
+
+    /// <summary>Simulates a wall-clock jump (for example NTP step backwards) without rewinding monotonic time.</summary>
+    public void SetWallClock(DateTimeOffset utcNow)
+    {
+        lock (_gate)
+        {
+            _now = utcNow;
         }
     }
 
@@ -516,10 +567,10 @@ internal sealed class ManualTimeProvider : TimeProvider
 
     public void Advance(TimeSpan delta)
     {
-        DateTimeOffset target;
+        long targetTicks;
         lock (_gate)
         {
-            target = _now + delta;
+            targetTicks = _monotonicTicks + delta.Ticks;
         }
 
         while (true)
@@ -527,15 +578,19 @@ internal sealed class ManualTimeProvider : TimeProvider
             ManualTimer? next;
             lock (_gate)
             {
-                next = _timers.Where(t => t.DueAt <= target).MinBy(static t => t.DueAt);
+                next = _timers.Where(t => t.DueAtTicks <= targetTicks).MinBy(static t => t.DueAtTicks);
                 if (next is null)
                 {
-                    _now = target;
+                    long rem = targetTicks - _monotonicTicks;
+                    _monotonicTicks = targetTicks;
+                    _now += TimeSpan.FromTicks(rem);
                     return;
                 }
 
-                _now = next.DueAt!.Value;
-                next.DueAt = next.Period > TimeSpan.Zero ? _now + next.Period : null;
+                long step = next.DueAtTicks!.Value - _monotonicTicks;
+                _monotonicTicks = next.DueAtTicks.Value;
+                _now += TimeSpan.FromTicks(step);
+                next.DueAtTicks = next.Period > TimeSpan.Zero ? _monotonicTicks + next.Period.Ticks : null;
             }
 
             next.Fire();
@@ -544,7 +599,9 @@ internal sealed class ManualTimeProvider : TimeProvider
 
     private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
     {
-        public DateTimeOffset? DueAt { get; set; }
+        public long? DueAtTicks { get; set; }
+
+        public long? DueAt => DueAtTicks;
 
         public TimeSpan Period { get; private set; }
 
@@ -559,7 +616,7 @@ internal sealed class ManualTimeProvider : TimeProvider
                     return false;
                 }
 
-                DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                DueAtTicks = dueTime == Timeout.InfiniteTimeSpan ? null : owner._monotonicTicks + dueTime.Ticks;
                 Period = period == Timeout.InfiniteTimeSpan ? TimeSpan.Zero : period;
                 return true;
             }

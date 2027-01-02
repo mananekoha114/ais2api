@@ -793,6 +793,33 @@ public sealed class FormattersTests
         }
     }
 
+    [Fact]
+    public void DebugLoggingChangedEvent_FormatsBilingualLabelAndSummaries()
+    {
+        var enabled = ParseDict("""{"event":"debug_logging_changed","level":"info","active":true,"duration_seconds":600,"reason":"manual"}""");
+        var expired = ParseDict("""{"event":"debug_logging_changed","level":"info","active":false,"reason":"expired"}""");
+
+        Assert.Equal("调试日志状态变更", GatewayFormatters.EventDisplayLabel(enabled));
+        Assert.Equal(LogEventCategory.System, GatewayFormatters.JournalCategory("debug_logging_changed"));
+        string zhEnabled = GatewayFormatters.SummarizeJournal(enabled);
+        Assert.Contains("已开启", zhEnabled);
+        Assert.Contains("手动操作", zhEnabled);
+        string zhExpired = GatewayFormatters.SummarizeJournal(expired);
+        Assert.Contains("已关闭", zhExpired);
+        Assert.Contains("到期自动关闭", zhExpired);
+
+        using (Locale.Override(ClientLanguage.En))
+        {
+            Assert.Equal("Debug logging changed", GatewayFormatters.EventDisplayLabel(enabled));
+            string enEnabled = GatewayFormatters.SummarizeJournal(enabled);
+            Assert.Contains("Enabled", enEnabled);
+            Assert.Contains("Manual", enEnabled);
+            string enExpired = GatewayFormatters.SummarizeJournal(expired);
+            Assert.Contains("Disabled", enExpired);
+            Assert.Contains("Auto-expired", enExpired);
+        }
+    }
+
     private static Dictionary<string, JsonElement> ParseDict(string json)
     {
         using JsonDocument doc = JsonDocument.Parse(json);

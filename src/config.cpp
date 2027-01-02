@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include "ais2api/config.hpp"
+#include "ais2api/logs.hpp"
 #include "ais2api/tier_quota.hpp"
 #include "ais2api/protocol.hpp"
 #include "ais2api/runtime.hpp"
@@ -241,6 +242,12 @@ json::object Config::to_json(bool portable_paths) const {
             {"failure_threshold", proxy_pool.failure_threshold},
             {"recovery_seconds", proxy_pool.recovery_seconds},
             {"proxies", std::move(proxy_pool_entries)}}},
+          {"logging",
+           {{"level", logging.level},
+            {"http_audit", logging.http_audit},
+            {"rotate_mb", logging.rotate_mb},
+            {"keep_files", logging.keep_files},
+            {"mirror_to_service_log", logging.mirror_to_service_log}}},
           {"model_aliases", model_aliases},
           {"configured_models", configured_models},
           {"model_defaults", model_defaults},
@@ -351,6 +358,7 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
                     {"AIS2API_COOLDOWN", "cooldown"},
                     {"AIS2API_DOWNLOADS", "downloads"},
                     {"AIS2API_CATALOGS", "catalogs"},
+                    {"AIS2API_LOGGING", "logging"},
                     {"AIS2API_MODEL_ALIASES", "model_aliases"},
                     {"AIS2API_CONFIGURED_MODELS", "configured_models"},
                     {"AIS2API_MODEL_DEFAULTS", "model_defaults"},
@@ -474,6 +482,35 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
       throw Error(400, "invalid_config", "proxy_pool must be an object");
     merge(e.at("proxy_pool").as_object(), proxy_pool_env);
   }
+  json::object logging_env;
+  for (auto pair : {std::pair{"AIS2API_LOG_LEVEL", "level"},
+                    {"AIS2API_LOG_HTTP_AUDIT", "http_audit"}}) {
+    if (env_exists(pair.first)) {
+      auto value = env(pair.first);
+      for (char &ch : value)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      logging_env[pair.second] = std::move(value);
+    }
+  }
+  for (auto pair : {std::pair{"AIS2API_LOG_ROTATE_MB", "rotate_mb"},
+                    {"AIS2API_LOG_KEEP_FILES", "keep_files"},
+                    {"AIS2API_LOG_MIRROR_TO_SERVICE_LOG", "mirror_to_service_log"}}) {
+    auto value = env(pair.first);
+    if (env_exists(pair.first)) {
+      try {
+        logging_env[pair.second] = json::parse(value);
+      } catch (...) {
+        throw Error(400, "invalid_config", "Invalid logging environment value");
+      }
+    }
+  }
+  if (!logging_env.empty()) {
+    if (!e.if_contains("logging"))
+      e["logging"] = json::object{};
+    if (!e.at("logging").is_object())
+      throw Error(400, "invalid_config", "AIS2API_LOGGING must be an object");
+    merge(e.at("logging").as_object(), logging_env);
+  }
   merge(o, e);
   merge(o, overrides);
   auto result = parse_config(std::move(c), std::move(o));
@@ -492,7 +529,7 @@ static Config parse_config(Config c, json::object o) {
              "ignore_unsupported_parameters", "search_model_drop_functions",
              "expose_search_variants", "default_safety_threshold", "backend_failover_seconds",
              "browser_idle_seconds", "limits", "cooldown", "downloads", "catalogs", "proxy_pool",
-             "model_aliases", "configured_models", "model_defaults", "tier_quotas",
+             "logging", "model_aliases", "configured_models", "model_defaults", "tier_quotas",
              "request_retention_days", "continuation_retry_enabled", "nonstream_keepalive_seconds"});
   auto text = [&](const char *k) {
     if (!o.at(k).is_string())
@@ -570,7 +607,8 @@ static Config parse_config(Config c, json::object o) {
   c.request_retention_days = static_cast<unsigned>(retention);
   if (!o.at("limits").is_object() || !o.at("cooldown").is_object() ||
       !o.at("downloads").is_object() || !o.at("catalogs").is_object() ||
-      !o.at("proxy_pool").is_object() || !o.at("model_aliases").is_object() ||
+      !o.at("proxy_pool").is_object() || !o.at("logging").is_object() ||
+      !o.at("model_aliases").is_object() ||
       !o.at("configured_models").is_array() || !o.at("model_defaults").is_object() ||
       !o.at("tier_quotas").is_object())
     throw Error(400, "invalid_config", "Invalid configuration container");
@@ -715,6 +753,25 @@ static Config parse_config(Config c, json::object o) {
     }
     c.proxy_pool.proxies.push_back(std::move(entry));
   }
+  auto &lg = o.at("logging").as_object();
+  fields(lg, {"level", "http_audit", "rotate_mb", "keep_files", "mirror_to_service_log"});
+  if (!lg.at("level").is_string())
+    throw Error(400, "invalid_config", "logging.level must be a string");
+  c.logging.level = std::string(lg.at("level").as_string());
+  if (!lg.at("http_audit").is_string())
+    throw Error(400, "invalid_config", "logging.http_audit must be a string");
+  c.logging.http_audit = std::string(lg.at("http_audit").as_string());
+  const auto rotate_mb = number(lg.at("rotate_mb"));
+  if (rotate_mb < 1 || rotate_mb > 128)
+    throw Error(400, "invalid_config", "logging.rotate_mb must be 1..128");
+  c.logging.rotate_mb = static_cast<unsigned>(rotate_mb);
+  const auto keep_files = number(lg.at("keep_files"));
+  if (keep_files < logs::Journal::min_keep_files || keep_files > logs::Journal::max_keep_files)
+    throw Error(400, "invalid_config", "logging.keep_files must be 1..10");
+  c.logging.keep_files = static_cast<unsigned>(keep_files);
+  if (!lg.at("mirror_to_service_log").is_bool())
+    throw Error(400, "invalid_config", "logging.mirror_to_service_log must be boolean");
+  c.logging.mirror_to_service_log = lg.at("mirror_to_service_log").as_bool();
   c.model_aliases = o.at("model_aliases").as_object();
   c.configured_models = o.at("configured_models").as_array();
   c.model_defaults = o.at("model_defaults").as_object();
@@ -739,7 +796,7 @@ Config Config::patched(const json::object& patch) const {
   for (const auto& entry : patch) {
     if ((entry.key() == "limits" || entry.key() == "cooldown" ||
          entry.key() == "downloads" || entry.key() == "catalogs" ||
-         entry.key() == "proxy_pool") &&
+         entry.key() == "proxy_pool" || entry.key() == "logging") &&
         entry.value().is_object())
       merge(o.at(entry.key()).as_object(), entry.value().as_object());
     else
@@ -788,7 +845,7 @@ Config Config::patched(const json::object& patch) const {
     const std::string_view next(value->as_string().data(), value->as_string().size());
     validate_admin_password(next, {});
   }
-  // Only limits, cooldown, downloads, catalogs, and proxy_pool merge recursively. Model maps and arrays replace the old value.
+  // Only limits, cooldown, downloads, catalogs, proxy_pool, and logging merge recursively. Model maps and arrays replace the old value.
   return parse_config(*this, std::move(o));
 }
 bool restart_required(const Config& previous, const Config& next) {
@@ -995,6 +1052,17 @@ void Config::validate() const {
                         "\" with relay enabled needs an http:// or socks5:// proxy URL");
     }
   }
+  if (logging.level != "debug" && logging.level != "info" &&
+      logging.level != "warn" && logging.level != "error")
+    throw Error(400, "invalid_config", "logging.level must be debug, info, warn, or error");
+  if (logging.http_audit != "off" && logging.http_audit != "errors" &&
+      logging.http_audit != "all")
+    throw Error(400, "invalid_config", "logging.http_audit must be off, errors, or all");
+  if (logging.rotate_mb < 1 || logging.rotate_mb > 128)
+    throw Error(400, "invalid_config", "logging.rotate_mb must be 1..128");
+  if (logging.keep_files < logs::Journal::min_keep_files ||
+      logging.keep_files > logs::Journal::max_keep_files)
+    throw Error(400, "invalid_config", "logging.keep_files must be 1..10");
 }
 std::optional<std::string> Config::authenticate(std::string_view secret) const {
   if (api_key.empty() || secret.empty() || secret.size() > 4096)

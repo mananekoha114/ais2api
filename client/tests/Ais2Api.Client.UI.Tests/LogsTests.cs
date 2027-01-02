@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
 using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
@@ -15,6 +16,7 @@ using Ais2Api.Acp.Transports;
 using Ais2Api.Client.Core.Diagnostics;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.Core.Localization;
+using Ais2Api.Client.Core.Workspace;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
 using Ais2Api.Client.UI.ViewModels;
@@ -416,6 +418,614 @@ public sealed class LogsTests
         Assert.Equal(string.Empty, logs.ExpandedJsonText);
 
         Assert.Equal("not json", LogsViewModel.IndentJson("not json"));
+    }
+
+    [Fact]
+    public async Task TimedDebugLogging_EnableCountdownDisableEventSync_AndZeroIdleTimers()
+    {
+        await using SyntheticGateway gateway = await SyntheticGateway.StartAsync();
+        var time = new ManualTimeProvider();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => gateway.ClientTransport, time: time);
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = WorkspaceConnectViewModel.LocalProfileId,
+            Name = "Local",
+            Kind = GatewayProfileKind.LocalIpc,
+            DataDir = "/synthetic-data",
+        });
+        ctx.Workspace.SetActiveGateway(WorkspaceConnectViewModel.LocalProfileId);
+        await ctx.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+
+        await using var logs = new LogsViewModel(ctx);
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.Equal(0, time.ScheduledTimerCount);
+
+        // Initial query stays inactive with 0 scheduled timers.
+        await logs.DebugLogging.RefreshAsync();
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.Equal(0, time.ScheduledTimerCount);
+        Assert.Contains("level=info", logs.DebugLogging.EffectiveSummaryText);
+        Assert.Contains("http_audit=errors", logs.DebugLogging.EffectiveSummaryText);
+
+        // Enable 5 min -> active, countdown starts, 1 timer scheduled.
+        await logs.DebugLogging.Enable5MinutesAsync();
+        ctx.Notifications.DismissAll();
+        Assert.True(logs.DebugLogging.IsActive);
+        Assert.Equal(300L, logs.DebugLogging.RemainingSeconds);
+        Assert.Equal("05:00", logs.DebugLogging.CountdownText);
+        Assert.Equal("debug", logs.DebugLogging.EffectiveLevel);
+        Assert.Equal("all", logs.DebugLogging.EffectiveHttpAudit);
+        Assert.True(logs.DebugLogging.IsCountdownTimerRunning);
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        // Advance 15 seconds -> countdown decrements to 04:45.
+        time.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(285L, logs.DebugLogging.RemainingSeconds);
+        Assert.Equal("04:45", logs.DebugLogging.CountdownText);
+
+        // Deactivate page -> timer stops immediately (0% idle CPU off-page).
+        await logs.DeactivateAsync();
+        Assert.False(logs.DebugLogging.IsCountdownTimerRunning);
+        Assert.Equal(0, time.ScheduledTimerCount);
+
+        // Re-show page -> timer resumes with elapsed time accounted for.
+        logs.DebugLogging.SetPageVisible(true);
+        Assert.True(logs.DebugLogging.IsCountdownTimerRunning);
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        // Extend to 30 min.
+        await logs.DebugLogging.Enable30MinutesAsync();
+        ctx.Notifications.DismissAll();
+        Assert.Equal(1800L, logs.DebugLogging.RemainingSeconds);
+        Assert.Equal("30:00", logs.DebugLogging.CountdownText);
+
+        // Disable immediately -> sends {"enabled":false} without null duration fields, stops timer.
+        await logs.DebugLogging.DisableAsync();
+        ctx.Notifications.DismissAll();
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.Equal(0L, logs.DebugLogging.RemainingSeconds);
+        Assert.False(logs.DebugLogging.IsCountdownTimerRunning);
+        Assert.Equal(0, time.ScheduledTimerCount);
+        Assert.False(logs.DebugLogging.HasError);
+
+        // ACP event push enables and expires cleanly.
+        logs.HandleDebugLoggingChangedEvent(new AcpEventPushEnvelope
+        {
+            Topic = AcpTopics.DiagnosticsDebugLoggingChanged,
+            Seq = 1,
+            TimestampMs = 1000,
+            Data = JsonSerializer.SerializeToElement(new DebugLoggingChangedEventDto
+            {
+                Active = true,
+                DurationSeconds = 600,
+                RemainingSeconds = 600,
+                EffectiveLevel = "debug",
+                ConfiguredLevel = "info",
+                EffectiveHttpAudit = "all",
+                ConfiguredHttpAudit = "errors",
+                Reason = "manual",
+            }, AcpJsonContext.Default.DebugLoggingChangedEventDto),
+        });
+        Assert.True(logs.DebugLogging.IsActive);
+        Assert.Equal("10:00", logs.DebugLogging.CountdownText);
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        logs.HandleDebugLoggingChangedEvent(new AcpEventPushEnvelope
+        {
+            Topic = AcpTopics.DiagnosticsDebugLoggingChanged,
+            Seq = 2,
+            TimestampMs = 601000,
+            Data = JsonSerializer.SerializeToElement(new DebugLoggingChangedEventDto
+            {
+                Active = false,
+                DurationSeconds = 0,
+                RemainingSeconds = 0,
+                EffectiveLevel = "info",
+                ConfiguredLevel = "info",
+                EffectiveHttpAudit = "errors",
+                ConfiguredHttpAudit = "errors",
+                Reason = "expired",
+            }, AcpJsonContext.Default.DebugLoggingChangedEventDto),
+        });
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.False(logs.DebugLogging.IsCountdownTimerRunning);
+        Assert.Equal(0, time.ScheduledTimerCount);
+        Assert.Empty(gateway.UnhandledMethods);
+        await ctx.Workspace.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TimedDebugLogging_LegacyGatewayTopicRejection_RetainsCoreTopicsAcrossReconnect()
+    {
+        var serverSubscribedBatches = new List<string[]>();
+        int connectionCount = 0;
+        MockAcpServer? activeServer = null;
+
+        async Task<AcpRpcResponseEnvelope?> HandleLegacy(string method, JsonElement? parameters, uint _, DuplexPipeAcpTransport __)
+        {
+            if (method == AcpMethods.EventsSubscribe)
+            {
+                string[] topics = parameters is { ValueKind: JsonValueKind.Object } obj &&
+                                  obj.TryGetProperty("topics", out JsonElement t) &&
+                                  t.ValueKind == JsonValueKind.Array
+                    ? [.. t.EnumerateArray().Select(static e => e.GetString() ?? string.Empty)]
+                    : [];
+                if (topics.Contains(AcpTopics.DiagnosticsDebugLoggingChanged, StringComparer.Ordinal))
+                {
+                    return MockAcpServer.Error("invalid_topic", "unknown event topic", 400);
+                }
+
+                lock (serverSubscribedBatches)
+                {
+                    serverSubscribedBatches.Add(topics);
+                }
+
+                return MockAcpServer.Ok(new EventsSubscriptionResponse { Subscribed = [.. topics] }, AcpJsonContext.Default.EventsSubscriptionResponse);
+            }
+
+            return MockAcpServer.OkJson("{}");
+        }
+
+        IAcpTransport CreateTransport()
+        {
+            var (client, server) = DuplexPipeAcpTransport.CreatePair();
+            var mock = new MockAcpServer(server, HandleLegacy);
+            activeServer = mock;
+            Interlocked.Increment(ref connectionCount);
+            _ = mock.StartAsync();
+            return client;
+        }
+
+        await using var session = new AcpSessionClient(
+            new AcpSessionOptions
+            {
+                TransportFactory = CreateTransport,
+                AutoReconnect = true,
+                ReconnectDelays = [TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(50)],
+            });
+        await session.ConnectAsync();
+
+        await ClientNotificationCenter.SubscribeStandardTopicsSafeAsync(session);
+
+        // Verify all 5 core topics were recorded locally despite the optional debug_logging topic returning 400 invalid_topic.
+        EventsSubscriptionResponse current = await session.SubscribeEventsAsync([]);
+        Assert.Contains(AcpTopics.ServiceState, current.Subscribed);
+        Assert.Contains(AcpTopics.RequestLive, current.Subscribed);
+        Assert.Contains(AcpTopics.AccountState, current.Subscribed);
+        Assert.Contains(AcpTopics.OperationProgress, current.Subscribed);
+        Assert.Contains(AcpTopics.ConfigChanged, current.Subscribed);
+        Assert.DoesNotContain(AcpTopics.DiagnosticsDebugLoggingChanged, current.Subscribed);
+
+        // Drop the first server transport to force reconnect -> all 5 core topics must be re-subscribed automatically.
+        await activeServer!.DisposeAsync();
+        await TestWait.UntilAsync(
+            () =>
+            {
+                if (Volatile.Read(ref connectionCount) < 2 || session.State != AcpConnectionState.Connected)
+                {
+                    return false;
+                }
+
+                lock (serverSubscribedBatches)
+                {
+                    return serverSubscribedBatches.Count >= 2;
+                }
+            },
+            "reconnected session should automatically re-subscribe all 5 core topics");
+
+        string[] reconnectedBatch;
+        lock (serverSubscribedBatches)
+        {
+            reconnectedBatch = serverSubscribedBatches[^1];
+        }
+
+        Assert.Contains(AcpTopics.ServiceState, reconnectedBatch);
+        Assert.Contains(AcpTopics.AccountState, reconnectedBatch);
+        Assert.Contains(AcpTopics.ConfigChanged, reconnectedBatch);
+    }
+
+    [Fact]
+    public async Task TimedDebugLogging_LegacyGatewayMethodNotFound_ClearsStateAndHidesQuietly()
+    {
+        var (client, server) = DuplexPipeAcpTransport.CreatePair();
+        await using var mock = new MockAcpServer(server, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.DiagnosticsDebugLogging)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(
+                    MockAcpServer.Error("acp_method_not_found", "method not found", 404));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await mock.StartAsync();
+
+        var time = new ManualTimeProvider();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((_, _) => client, time: time);
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = WorkspaceConnectViewModel.LocalProfileId,
+            Name = "Legacy",
+            Kind = GatewayProfileKind.LocalIpc,
+            DataDir = "/legacy-data",
+        });
+        ctx.Workspace.SetActiveGateway(WorkspaceConnectViewModel.LocalProfileId);
+        await ctx.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+
+        await using var logs = new LogsViewModel(ctx);
+        // Seed a stale active state first to ensure acp_method_not_found clears it and stops its timer.
+        logs.DebugLogging.ApplyState(new DebugLoggingStateDto
+        {
+            Active = true,
+            DurationSeconds = 300,
+            RemainingSeconds = 300,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        });
+        Assert.True(logs.DebugLogging.IsActive);
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        await logs.DebugLogging.RefreshAsync();
+
+        Assert.False(logs.DebugLogging.IsSupported);
+        Assert.False(logs.DebugLogging.HasError);
+        Assert.False(logs.DebugLogging.HasState);
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.False(logs.DebugLogging.CanEnable);
+        Assert.False(logs.DebugLogging.CanDisable);
+        Assert.Equal(0, time.ScheduledTimerCount);
+        await ctx.Workspace.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TimedDebugLogging_RpcTimeoutDoesNotCrash_AndLogsActivateStartsTailFirst()
+    {
+        // Part 1: real AcpSessionClient RPC timeout throws TaskCanceledException -> Enable/Disable/Refresh catch and report timeout.
+        var (client, server) = DuplexPipeAcpTransport.CreatePair();
+        await using var slowMock = new MockAcpServer(server, async (method, _, _, _) =>
+        {
+            if (method == AcpMethods.DiagnosticsDebugLogging)
+            {
+                await Task.Delay(500);
+                return MockAcpServer.OkJson("{}");
+            }
+
+            return MockAcpServer.OkJson("{}");
+        });
+        await slowMock.StartAsync();
+
+        await using var timeoutSession = new AcpSessionClient(
+            new AcpSessionOptions
+            {
+                TransportFactory = () => client,
+                RpcTimeout = TimeSpan.FromMilliseconds(60),
+                AutoReconnect = false,
+            });
+        await timeoutSession.ConnectAsync();
+
+        var (ctx1, _, _, _, _, _) = TestContextFactory.Create((_, _) => throw new InvalidOperationException());
+        using var vm = new DebugLoggingControlViewModel(ctx1, () => timeoutSession);
+
+        await vm.RefreshAsync();
+        Assert.True(vm.HasError);
+        Assert.Equal(Tr.DebugLoggingTimeoutError, vm.ErrorMessage);
+
+        await vm.Enable5MinutesAsync();
+        Assert.True(vm.HasError);
+        Assert.Equal(Tr.DebugLoggingTimeoutError, vm.ErrorMessage);
+        Assert.False(vm.IsBusy);
+
+        vm.ApplyState(new DebugLoggingStateDto
+        {
+            Active = true,
+            DurationSeconds = 300,
+            RemainingSeconds = 300,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        });
+        await vm.DisableAsync();
+        Assert.True(vm.HasError);
+        Assert.Equal(Tr.DebugLoggingTimeoutError, vm.ErrorMessage);
+        Assert.False(vm.IsBusy);
+
+        // Part 2: LogsViewModel.ActivateAsync starts log tail BEFORE optional debug_logging query returns.
+        var debugGate = new TaskCompletionSource<AcpRpcResponseEnvelope?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (client2, server2) = DuplexPipeAcpTransport.CreatePair();
+        await using var tailMock = new MockAcpServer(server2, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.LogsSources)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                    new LogSourcesResponse { Sources = [] }, AcpJsonContext.Default.LogSourcesResponse));
+            }
+
+            if (method == AcpMethods.LogsTail)
+            {
+                // Stream stays open (returning null avoids sending a closing RpcResponse frame).
+                return Task.FromResult<AcpRpcResponseEnvelope?>(null);
+            }
+
+            if (method == AcpMethods.DiagnosticsDebugLogging)
+            {
+                return debugGate.Task;
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await tailMock.StartAsync();
+
+        var (ctx2, _, _, _, _, _) = TestContextFactory.Create((_, _) => client2);
+        ctx2.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = WorkspaceConnectViewModel.LocalProfileId,
+            Name = "Local",
+            Kind = GatewayProfileKind.LocalIpc,
+            DataDir = "/tail-first-data",
+        });
+        ctx2.Workspace.SetActiveGateway(WorkspaceConnectViewModel.LocalProfileId);
+        await ctx2.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+
+        await using var logs = new LogsViewModel(ctx2);
+        Task activateTask = logs.ActivateAsync();
+        await TestWait.UntilAsync(() => logs.IsStreaming, "log tail should start before debug_logging query resolves");
+        debugGate.TrySetResult(MockAcpServer.Error("acp_method_not_found", "not found", 404));
+        await activateTask;
+        Assert.True(logs.IsStreaming);
+        await ctx2.Workspace.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TimedDebugLogging_GatewaySwitchClearsStateAndIgnoresStaleResponsesFromPreviousGateway()
+    {
+        var staleGateA = new TaskCompletionSource<AcpRpcResponseEnvelope?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int queryCountA = 0;
+
+        var activeStateA = new DebugLoggingStateDto
+        {
+            Active = true,
+            DurationSeconds = 600,
+            RemainingSeconds = 600,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        };
+        var inactiveStateB = new DebugLoggingStateDto
+        {
+            Active = false,
+            DurationSeconds = 0,
+            RemainingSeconds = 0,
+            EffectiveLevel = "warn",
+            ConfiguredLevel = "warn",
+            EffectiveHttpAudit = "off",
+            ConfiguredHttpAudit = "off",
+        };
+
+        var (clientA, serverA) = DuplexPipeAcpTransport.CreatePair();
+        await using var mockA = new MockAcpServer(serverA, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.DiagnosticsDebugLogging)
+            {
+                int call = Interlocked.Increment(ref queryCountA);
+                if (call == 1)
+                {
+                    return Task.FromResult<AcpRpcResponseEnvelope?>(
+                        MockAcpServer.Ok(activeStateA, AcpJsonContext.Default.DebugLoggingStateDto));
+                }
+
+                return staleGateA.Task;
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await mockA.StartAsync();
+
+        var (clientB, serverB) = DuplexPipeAcpTransport.CreatePair();
+        await using var mockB = new MockAcpServer(serverB, (method, _, _, _) =>
+        {
+            if (method == AcpMethods.DiagnosticsDebugLogging)
+            {
+                return Task.FromResult<AcpRpcResponseEnvelope?>(
+                    MockAcpServer.Ok(inactiveStateB, AcpJsonContext.Default.DebugLoggingStateDto));
+            }
+
+            return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+        });
+        await mockB.StartAsync();
+
+        var time = new ManualTimeProvider();
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create((profile, _) => profile.Id == "gw-a" ? clientA : clientB, time: time);
+        ctx.Workspace.AddProfile(new GatewayProfile { Id = "gw-a", Name = "Gateway A", Kind = GatewayProfileKind.LocalIpc, DataDir = "/gw-a" });
+        ctx.Workspace.AddProfile(new GatewayProfile { Id = "gw-b", Name = "Gateway B", Kind = GatewayProfileKind.LocalIpc, DataDir = "/gw-b" });
+        ctx.Workspace.SetActiveGateway("gw-a");
+        await ctx.Workspace.ConnectAsync("gw-a");
+        await ctx.Workspace.ConnectAsync("gw-b");
+        AcpSessionClient sessionA = ctx.Workspace.GetGateway("gw-a")!.Session!;
+
+        await using var logs = new LogsViewModel(ctx);
+        await logs.DebugLogging.RefreshAsync();
+        Assert.True(logs.DebugLogging.IsActive);
+        Assert.Equal("debug", logs.DebugLogging.EffectiveLevel);
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        // Start a slow refresh on gateway A, then switch to connected gateway B.
+        Task staleRefreshA = logs.DebugLogging.RefreshAsync();
+        ctx.Workspace.SetActiveGateway("gw-b");
+
+        await TestWait.UntilAsync(
+            () => logs.DebugLogging.HasState && logs.DebugLogging.EffectiveLevel == "warn" && !logs.DebugLogging.IsActive,
+            "switching to gateway B should clear A's state and load B's inactive state");
+        Assert.Equal(0, time.ScheduledTimerCount);
+
+        // Now resolve the stale in-flight RPC and send a stale event from A -> must NOT overwrite B!
+        staleGateA.TrySetResult(MockAcpServer.Ok(activeStateA, AcpJsonContext.Default.DebugLoggingStateDto));
+        await staleRefreshA;
+        logs.HandleDebugLoggingChangedEvent(
+            new AcpEventPushEnvelope
+            {
+                Topic = AcpTopics.DiagnosticsDebugLoggingChanged,
+                Seq = 99,
+                TimestampMs = 2000,
+                Data = JsonSerializer.SerializeToElement(new DebugLoggingChangedEventDto
+                {
+                    Active = true,
+                    DurationSeconds = 600,
+                    RemainingSeconds = 600,
+                    EffectiveLevel = "debug",
+                    ConfiguredLevel = "info",
+                    EffectiveHttpAudit = "all",
+                    ConfiguredHttpAudit = "errors",
+                    Reason = "manual",
+                }, AcpJsonContext.Default.DebugLoggingChangedEventDto),
+            },
+            sessionA);
+
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.Equal("warn", logs.DebugLogging.EffectiveLevel);
+        Assert.Equal(0, time.ScheduledTimerCount);
+        await ctx.Workspace.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TimedDebugLogging_ReconnectRefreshesActiveState_MonotonicClockAndHiddenWindowAndExpiryRetryWork()
+    {
+        bool failExpiryQueries = false;
+        int debugCalls = 0;
+        var activeState = new DebugLoggingStateDto
+        {
+            Active = true,
+            DurationSeconds = 300,
+            RemainingSeconds = 300,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        };
+        var shortActiveState = new DebugLoggingStateDto
+        {
+            Active = true,
+            DurationSeconds = 300,
+            RemainingSeconds = 2,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        };
+
+        var activeServers = new List<MockAcpServer>();
+        IAcpTransport MakeTransport(GatewayProfile profile, string? key)
+        {
+            var (client, server) = DuplexPipeAcpTransport.CreatePair();
+            var mock = new MockAcpServer(server, (method, _, _, _) =>
+            {
+                if (method == AcpMethods.DiagnosticsDebugLogging)
+                {
+                    Interlocked.Increment(ref debugCalls);
+                    if (failExpiryQueries)
+                    {
+                        return Task.FromResult<AcpRpcResponseEnvelope?>(
+                            MockAcpServer.Error("internal_error", "temporary failure", 500));
+                    }
+
+                    return Task.FromResult<AcpRpcResponseEnvelope?>(
+                        MockAcpServer.Ok(activeState, AcpJsonContext.Default.DebugLoggingStateDto));
+                }
+
+                if (method == AcpMethods.LogsSources)
+                {
+                    return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.Ok(
+                        new LogSourcesResponse { Sources = [] }, AcpJsonContext.Default.LogSourcesResponse));
+                }
+
+                if (method == AcpMethods.LogsTail)
+                {
+                    return Task.FromResult<AcpRpcResponseEnvelope?>(null);
+                }
+
+                return Task.FromResult<AcpRpcResponseEnvelope?>(MockAcpServer.OkJson("{}"));
+            });
+            activeServers.Add(mock);
+            _ = mock.StartAsync();
+            return client;
+        }
+
+        var time = new ManualTimeProvider();
+        var visibility = new MutableVisibilitySource(isVisible: false);
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(MakeTransport, time: time, visibility: visibility);
+        ctx.Workspace.AddProfile(new GatewayProfile
+        {
+            Id = WorkspaceConnectViewModel.LocalProfileId,
+            Name = "Local",
+            Kind = GatewayProfileKind.LocalIpc,
+            DataDir = "/reconnect-data",
+        });
+        ctx.Workspace.SetActiveGateway(WorkspaceConnectViewModel.LocalProfileId);
+        await ctx.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+
+        await using var logs = new LogsViewModel(ctx);
+        // P2-2: activating while window is hidden must NOT start a countdown timer even when gateway is active.
+        await logs.ActivateAsync();
+        Assert.True(logs.DebugLogging.IsActive);
+        Assert.Equal(0, time.ScheduledTimerCount);
+
+        // Bringing window to foreground starts the countdown timer.
+        visibility.IsVisibleInForeground = true;
+        logs.DebugLogging.SetPageVisible(true);
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        // P2-1: wall-clock rewind (e.g. NTP step -1 hour) must NOT freeze countdown.
+        time.SetWallClock(time.GetUtcNow() - TimeSpan.FromHours(1));
+        time.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal(290L, logs.DebugLogging.RemainingSeconds);
+
+        // P1-5: disconnect clears state & timer; reconnect while page is visible automatically re-queries and restores active state.
+        await ctx.Workspace.DisconnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+        Assert.False(logs.DebugLogging.IsConnected);
+        Assert.False(logs.DebugLogging.IsActive);
+        Assert.Equal(0, time.ScheduledTimerCount);
+
+        await ctx.Workspace.ConnectAsync(WorkspaceConnectViewModel.LocalProfileId);
+        await TestWait.UntilAsync(
+            () => logs.DebugLogging.IsConnected &&
+                  logs.DebugLogging.IsActive &&
+                  logs.DebugLogging.RemainingSeconds == 300 &&
+                  logs.DebugLogging.IsCountdownTimerRunning,
+            "reconnecting while visible should automatically refresh and restore active debug logging");
+        Assert.Equal(1, time.ScheduledTimerCount);
+
+        // P2-3: expiry sync failing repeatedly performs bounded 3 retries (2s apart), marks uncertain, and leaves 0 timers.
+        failExpiryQueries = true;
+        int callsBeforeExpiry = Volatile.Read(ref debugCalls);
+        logs.DebugLogging.ApplyState(shortActiveState);
+        time.Advance(TimeSpan.FromSeconds(2));
+        await TestWait.UntilAsync(() => Volatile.Read(ref debugCalls) >= callsBeforeExpiry + 1, "initial expiry sync");
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            await TestWait.UntilAsync(() => time.ScheduledTimerCount == 1, $"expiry retry {attempt} timer scheduled");
+            int expected = callsBeforeExpiry + 1 + attempt;
+            time.Advance(TimeSpan.FromSeconds(2));
+            await TestWait.UntilAsync(() => Volatile.Read(ref debugCalls) >= expected, $"expiry retry {attempt}");
+        }
+
+        await TestWait.UntilAsync(() => logs.DebugLogging.IsSyncUncertain, "retries exhausted marks sync uncertain");
+        Assert.Equal(Tr.DebugLoggingUncertainBadge, logs.DebugLogging.StatusBadgeText);
+        Assert.Equal(0, time.ScheduledTimerCount);
+
+        // Advancing further produces no additional polling.
+        int callsAfterExhausted = Volatile.Read(ref debugCalls);
+        time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(callsAfterExhausted, Volatile.Read(ref debugCalls));
+
+        await ctx.Workspace.DisposeAsync();
+        foreach (MockAcpServer s in activeServers)
+        {
+            await s.DisposeAsync();
+        }
     }
 
     private static byte[] JournalPage(params (int Cursor, string Record)[] records) =>

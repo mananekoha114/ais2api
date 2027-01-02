@@ -8,8 +8,9 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogsView from './LogsView.vue'
 import type { LogBatch, ReadLogStreamOptions } from '../api/logs'
+import type { DebugLoggingState } from '../api/types'
 
-const backend = vi.hoisted(() => ({ get: vi.fn() }))
+const backend = vi.hoisted(() => ({ get: vi.fn(), setDebugLogging: vi.fn() }))
 const streamMock = vi.hoisted(() => ({
   readLogStream: vi.fn(),
   readLogs: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../api/client', () => ({
     }
   },
   api: backend,
+  setDebugLogging: backend.setDebugLogging,
   describeError: (error: Error) => error.message,
 }))
 
@@ -144,9 +146,22 @@ const sampleEntries = [
   },
 ]
 
+const inactiveDebugLogging: DebugLoggingState = {
+  active: false,
+  started_at_ms: 0,
+  expires_at_ms: 0,
+  duration_seconds: 0,
+  remaining_seconds: 0,
+  effective_level: 'info',
+  configured_level: 'info',
+  effective_http_audit: 'errors',
+  configured_http_audit: 'errors',
+}
+
 beforeEach(() => {
   activeStreamOptions = null
   uiMock.downloadFile.mockReset()
+  backend.setDebugLogging.mockReset()
   backend.get.mockReset().mockImplementation((path: string) => {
     if (path === '/logs/sources') {
       return Promise.resolve({
@@ -156,6 +171,9 @@ beforeEach(() => {
           { id: 'browser-2026', bytes: 2048, kind: 'browser', modified: 1765000020 },
         ],
       })
+    }
+    if (path === '/diagnostics') {
+      return Promise.resolve({ debug_logging: inactiveDebugLogging })
     }
     return Promise.resolve({})
   })
@@ -559,5 +577,453 @@ describe('LogsView', () => {
       wrapper = undefined
       vi.useRealTimers()
     }
+  })
+
+  it('supports timed debug logging presets (5/10/30m), immediate stop, and error display', async () => {
+    const makeActive = (minutes: number): DebugLoggingState => ({
+      active: true,
+      started_at_ms: 1765000000000,
+      expires_at_ms: 1765000000000 + minutes * 60 * 1000,
+      duration_seconds: minutes * 60,
+      remaining_seconds: minutes * 60,
+      effective_level: 'debug',
+      configured_level: 'info',
+      effective_http_audit: 'all',
+      configured_http_audit: 'errors',
+    })
+
+    const view = await mountLogs()
+    const bar = () => view.get('.debug-logging-bar')
+    expect(bar().text()).toContain('限时调试日志')
+    expect(bar().text()).toContain('开关状态仅在内存生效')
+    expect(bar().text()).toContain('不写入 config.json')
+    expect(bar().text()).toContain('仍会写入日志文件')
+    expect(bar().text()).toContain('未开启')
+    expect(bar().findAll('button').map((b) => b.text().trim())).toEqual(['5 分钟', '10 分钟', '30 分钟'])
+
+    for (const minutes of [5, 10, 30] as const) {
+      backend.setDebugLogging.mockResolvedValueOnce(makeActive(minutes))
+      const btn = bar().findAll('button').find((b) => b.text().trim() === `${minutes} 分钟`)!
+      await btn.trigger('click')
+      await flushPromises()
+      expect(backend.setDebugLogging).toHaveBeenLastCalledWith({ enabled: true, duration_minutes: minutes })
+      expect(bar().text()).toContain(`${String(minutes).padStart(2, '0')}:00`)
+      expect(bar().text()).toContain('debug')
+      expect(bar().text()).toContain('all')
+    }
+
+    // Countdown badge itself does not spam polite live region; live region announces discrete state
+    expect(bar().find('.countdown-badge').attributes('aria-live')).toBe('off')
+    expect(bar().find('[role="status"][aria-live="polite"]').text()).toBe('限时调试日志已开启')
+
+    // Routine HTTP hidden hint appears while debug logging is active and can unhide in one click
+    expect(bar().text()).toContain('已隐藏常规 HTTP 请求')
+    const showAllBtn = bar().findAll('button').find((b) => b.text().includes('显示全部 HTTP'))!
+    await showAllBtn.trigger('click')
+    await flushPromises()
+    expect(bar().text()).not.toContain('已隐藏常规 HTTP 请求')
+
+    // Immediate stop button disables debug logging without duration fields
+    backend.setDebugLogging.mockResolvedValueOnce(inactiveDebugLogging)
+    const stopBtn = bar().findAll('button').find((b) => b.text().includes('立即关闭'))!
+    await stopBtn.trigger('click')
+    await flushPromises()
+    expect(backend.setDebugLogging).toHaveBeenLastCalledWith({ enabled: false })
+    expect(bar().text()).toContain('未开启')
+    expect(bar().findAll('button').some((b) => b.text().includes('立即关闭'))).toBe(false)
+
+    // API error surfaces error banner cleanly
+    backend.setDebugLogging.mockRejectedValueOnce(new Error('backend unavailable'))
+    const fiveBtn = bar().findAll('button').find((b) => b.text().trim() === '5 分钟')!
+    await fiveBtn.trigger('click')
+    await flushPromises()
+    expect(bar().text()).toContain('backend unavailable')
+  })
+
+  it('ticks active countdown every second, refreshes once on local expiry, and clears interval on unmount', async () => {
+    vi.useFakeTimers()
+    let diagCalls = 0
+    backend.get.mockReset().mockImplementation((path: string) => {
+      if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+      if (path === '/diagnostics') {
+        diagCalls++
+        if (diagCalls === 1) {
+          return Promise.resolve({
+            debug_logging: {
+              active: true,
+              started_at_ms: 1765000000000,
+              expires_at_ms: 1765000003000,
+              duration_seconds: 300,
+              remaining_seconds: 3,
+              effective_level: 'debug',
+              configured_level: 'info',
+              effective_http_audit: 'all',
+              configured_http_audit: 'errors',
+            } satisfies DebugLoggingState,
+          })
+        }
+        return Promise.resolve({ debug_logging: inactiveDebugLogging })
+      }
+      return Promise.resolve({})
+    })
+
+    try {
+      const view = await mountLogs()
+      const bar = () => view.get('.debug-logging-bar')
+      expect(bar().find('.countdown-badge').text()).toContain('00:03')
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(bar().find('.countdown-badge').text()).toContain('00:02')
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(bar().find('.countdown-badge').text()).toContain('00:01')
+
+      // Reaching 0 refreshes /diagnostics once and transitions to inactive without further ticks
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushPromises()
+      expect(diagCalls).toBe(2)
+      expect(bar().text()).toContain('未开启')
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(diagCalls).toBe(2)
+
+      // Re-enabling starts an interval that is cleared on unmount
+      backend.setDebugLogging.mockResolvedValueOnce({
+        active: true,
+        started_at_ms: 1765000010000,
+        expires_at_ms: 1765000310000,
+        duration_seconds: 300,
+        remaining_seconds: 300,
+        effective_level: 'debug',
+        configured_level: 'info',
+        effective_http_audit: 'all',
+        configured_http_audit: 'errors',
+      } satisfies DebugLoggingState)
+      await bar().findAll('button').find((b) => b.text().trim() === '5 分钟')!.trigger('click')
+      await flushPromises()
+      expect(bar().find('.countdown-badge').text()).toContain('05:00')
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+      view.unmount()
+      wrapper = undefined
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(diagCalls).toBe(2)
+    } finally {
+      wrapper?.unmount()
+      wrapper = undefined
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores stale in-flight /diagnostics GET after POST toggles debug logging', async () => {
+    let resolvePendingDiag!: (value: unknown) => void
+    let capturedSignal: AbortSignal | undefined
+    backend.get.mockReset().mockImplementation((path: string, opts?: { signal?: AbortSignal }) => {
+      if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+      if (path === '/diagnostics') {
+        capturedSignal = opts?.signal
+        return new Promise((resolve) => {
+          resolvePendingDiag = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const view = await mountLogs()
+    const bar = () => view.get('.debug-logging-bar')
+    expect(bar().text()).toContain('读取中')
+
+    const activeState: DebugLoggingState = {
+      active: true,
+      started_at_ms: 1765000000000,
+      expires_at_ms: 1765000300000,
+      duration_seconds: 300,
+      remaining_seconds: 300,
+      effective_level: 'debug',
+      configured_level: 'info',
+      effective_http_audit: 'all',
+      configured_http_audit: 'errors',
+    }
+    backend.setDebugLogging.mockResolvedValueOnce(activeState)
+    await bar().findAll('button').find((b) => b.text().trim() === '5 分钟')!.trigger('click')
+    await flushPromises()
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(bar().find('.countdown-badge').text()).toContain('05:00')
+
+    // Even if the in-flight GET ignores AbortSignal and resolves with stale inactive state, active state stays intact
+    resolvePendingDiag({ debug_logging: inactiveDebugLogging })
+    await flushPromises()
+    expect(bar().find('.countdown-badge').text()).toContain('05:00')
+    expect(bar().text()).toContain('立即关闭')
+  })
+
+  it('retries bounded expiry sync on failure or remaining=0, surfaces uncertain state, and clears retry timer on unmount', async () => {
+    vi.useFakeTimers()
+    let diagCalls = 0
+    const expiringState: DebugLoggingState = {
+      active: true,
+      started_at_ms: 1765000000000,
+      expires_at_ms: 1765000001000,
+      duration_seconds: 300,
+      remaining_seconds: 1,
+      effective_level: 'debug',
+      configured_level: 'info',
+      effective_http_audit: 'all',
+      configured_http_audit: 'errors',
+    }
+    const zeroRemainingActive: DebugLoggingState = {
+      ...expiringState,
+      remaining_seconds: 0,
+    }
+
+    try {
+      // Scenario A: expiry sync repeatedly fails -> 1 initial + 3 retries -> shows "状态待确认" + manual refresh button
+      backend.get.mockReset().mockImplementation((path: string) => {
+        if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+        if (path === '/diagnostics') {
+          diagCalls++
+          if (diagCalls === 1) return Promise.resolve({ debug_logging: expiringState })
+          if (diagCalls <= 5) return Promise.reject(new Error('network down'))
+          return Promise.resolve({ debug_logging: inactiveDebugLogging })
+        }
+        return Promise.resolve({})
+      })
+
+      const view = await mountLogs()
+      const bar = () => view.get('.debug-logging-bar')
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushPromises()
+      expect(diagCalls).toBe(2)
+
+      // 3 retries spaced by 2000ms each
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(diagCalls).toBe(3)
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(diagCalls).toBe(4)
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(diagCalls).toBe(5)
+      expect(bar().text()).toContain('状态待确认')
+
+      // Retries exhausted: advancing further triggers no extra polling
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(diagCalls).toBe(5)
+
+      // Manual refresh button recovers state cleanly
+      const refreshBtn = bar().findAll('button').find((b) => b.text().includes('刷新状态'))!
+      await refreshBtn.trigger('click')
+      await flushPromises()
+      expect(diagCalls).toBe(6)
+      expect(bar().text()).toContain('未开启')
+      expect(vi.getTimerCount()).toBe(0)
+
+      view.unmount()
+      wrapper = undefined
+
+      // Scenario B: expiry sync returns active:true, remaining_seconds:0 -> retries and converges; unmount clears pending retry
+      diagCalls = 0
+      backend.get.mockReset().mockImplementation((path: string) => {
+        if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+        if (path === '/diagnostics') {
+          diagCalls++
+          if (diagCalls === 1) return Promise.resolve({ debug_logging: expiringState })
+          if (diagCalls === 2) return Promise.resolve({ debug_logging: zeroRemainingActive })
+          return Promise.resolve({ debug_logging: inactiveDebugLogging })
+        }
+        return Promise.resolve({})
+      })
+
+      const view2 = await mountLogs()
+      const bar2 = () => view2.get('.debug-logging-bar')
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushPromises()
+      expect(diagCalls).toBe(2)
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(diagCalls).toBe(3)
+      expect(bar2().text()).toContain('未开启')
+      expect(vi.getTimerCount()).toBe(0)
+
+      // Re-trigger remaining=0 and unmount while retry timer is pending
+      diagCalls = 0
+      backend.get.mockReset().mockImplementation((path: string) => {
+        if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+        if (path === '/diagnostics') {
+          diagCalls++
+          return Promise.resolve({ debug_logging: zeroRemainingActive })
+        }
+        return Promise.resolve({})
+      })
+      view2.unmount()
+      wrapper = undefined
+
+      const view3 = await mountLogs()
+      await flushPromises()
+      // 1 initial /diagnostics load + 1 immediate expiry sync (which returned remaining=0 and scheduled retryTimer)
+      expect(diagCalls).toBe(2)
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+      view3.unmount()
+      wrapper = undefined
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(diagCalls).toBe(2)
+    } finally {
+      wrapper?.unmount()
+      wrapper = undefined
+      vi.useRealTimers()
+    }
+  })
+
+  it('recomputes deadline-based countdown across background throttling / system clock jump and visibilitychange', async () => {
+    vi.useFakeTimers()
+    const baseTime = new Date('2027-01-02T00:00:00Z')
+    vi.setSystemTime(baseTime)
+    let diagCalls = 0
+    backend.get.mockReset().mockImplementation((path: string) => {
+      if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+      if (path === '/diagnostics') {
+        diagCalls++
+        if (diagCalls === 1) {
+          return Promise.resolve({
+            debug_logging: {
+              active: true,
+              started_at_ms: baseTime.getTime(),
+              expires_at_ms: baseTime.getTime() + 60_000,
+              duration_seconds: 60,
+              remaining_seconds: 60,
+              effective_level: 'debug',
+              configured_level: 'info',
+              effective_http_audit: 'all',
+              configured_http_audit: 'errors',
+            } satisfies DebugLoggingState,
+          })
+        }
+        return Promise.resolve({ debug_logging: inactiveDebugLogging })
+      }
+      return Promise.resolve({})
+    })
+
+    const originalVis = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      const view = await mountLogs()
+      await vi.advanceTimersByTimeAsync(50)
+      const bar = () => view.get('.debug-logging-bar')
+      expect(bar().find('.countdown-badge').text()).toContain('01:00')
+      expect(vi.getTimerCount()).toBe(1)
+
+      // Simulate background tab sleep (45s elapses on wall clock without 45 interval ticks)
+      vi.setSystemTime(baseTime.getTime() + 45_000)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(bar().find('.countdown-badge').text()).toContain('00:15')
+      expect(diagCalls).toBe(1)
+
+      // Simulate sleep past expiry -> visibilitychange immediately zeroes and refreshes once
+      vi.setSystemTime(baseTime.getTime() + 65_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(diagCalls).toBe(2)
+      expect(bar().text()).toContain('未开启')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      if (originalVis) {
+        Object.defineProperty(document, 'visibilityState', originalVis)
+      } else {
+        delete (document as { visibilityState?: string }).visibilityState
+      }
+      wrapper?.unmount()
+      wrapper = undefined
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows unknown state and refresh action instead of inactive when initial /diagnostics fails', async () => {
+    let diagCalls = 0
+    let resolveRetry!: (value: unknown) => void
+    backend.get.mockReset().mockImplementation((path: string) => {
+      if (path === '/logs/sources') return Promise.resolve({ sources: [] })
+      if (path === '/diagnostics') {
+        diagCalls++
+        if (diagCalls === 1) return Promise.reject(new Error('offline'))
+        return new Promise((resolve) => {
+          resolveRetry = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const view = await mountLogs()
+    const bar = () => view.get('.debug-logging-bar')
+    expect(bar().text()).toContain('状态未知')
+    expect(bar().text()).not.toContain('未开启')
+
+    const findRefreshBtn = () => bar().findAll('button').find((b) => b.text().includes('刷新状态'))
+    await findRefreshBtn()!.trigger('click')
+    // Button stays mounted and disabled with spinner while manual refresh is in flight
+    expect(findRefreshBtn()).toBeDefined()
+    expect(findRefreshBtn()!.attributes('disabled')).toBeDefined()
+
+    resolveRetry({ debug_logging: inactiveDebugLogging })
+    await flushPromises()
+    expect(diagCalls).toBe(2)
+    expect(bar().text()).toContain('未开启')
+  })
+
+  it('renders debug_logging_changed journal events with Chinese title and summary', async () => {
+    streamMock.readLogStream.mockReset().mockImplementation((options: ReadLogStreamOptions) => {
+      activeStreamOptions = options
+      options.onOpen?.()
+      options.onBatch(
+        {
+          entries: [
+            {
+              cursor: '1',
+              record: {
+                id: 'dbg-1',
+                timestamp: 1765000001,
+                event: 'debug_logging_changed',
+                level: 'info',
+                active: true,
+                duration_seconds: 600,
+                reason: 'manual',
+              },
+            },
+            {
+              cursor: '2',
+              record: {
+                id: 'dbg-2',
+                timestamp: 1765000601,
+                event: 'debug_logging_changed',
+                level: 'info',
+                active: false,
+                reason: 'expired',
+              },
+            },
+          ],
+          next_cursor: '2',
+          has_more: false,
+        },
+        '2',
+      )
+      return new Promise<string>((resolve) => {
+        options.signal.addEventListener('abort', () => resolve('2'))
+      })
+    })
+
+    const view = await mountLogs()
+    await flushRaf()
+    const rows = view.findAll('.line.journal')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('调试日志已开启')
+    expect(rows[0].text()).toContain('时长 10 分钟')
+    expect(rows[0].text()).toContain('手动操作')
+    expect(rows[1].text()).toContain('调试日志已关闭')
+    expect(rows[1].text()).toContain('到期自动关闭')
   })
 })

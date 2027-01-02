@@ -43,12 +43,15 @@ public static partial class Tr
     public static string ConfigSectionCooldown => T("账号冷却", "Account cooldown");
     public static string ConfigSectionTransfer => T("传输限制", "Transfer limits");
     public static string ConfigSectionCookies => T("Cookie 导入与存储", "Cookie import and storage");
+    public static string ConfigSectionLogging => T("日志", "Logging");
     public static string ConfigSectionModels => T("模型与额度", "Models and quotas");
 
     // Units
     public static string UnitSeconds => T("秒", "seconds");
     public static string UnitDays => T("天", "days");
     public static string UnitBytes => T("字节", "bytes");
+    public static string UnitMiB => T("MiB", "MiB");
+    public static string UnitFiles => T("个文件", "files");
     public static string UnitTimes => T("次", "times");
     public static string UnitRequests => T("个请求", "requests");
     public static string UnitAccounts => T("个账号", "accounts");
@@ -249,6 +252,25 @@ public static partial class Tr
     public static string CookieImportTimeoutDescription => T("单次 Cookie 导入验证的时限（cookie_import_timeout_seconds），1–240。", "Time limit for verifying one cookie import (cookie_import_timeout_seconds), 1–240.");
     public static string RetentionHeader => T("请求明细保存天数", "Keep request details");
     public static string RetentionDescription => T("已结束请求明细的保存天数，累计用量和费用继续保留（request_retention_days），1–3650。", "Days to keep finished requests' details; totals and costs stay (request_retention_days), 1–3650.");
+
+    // Logging
+    public static string LoggingLevelHeader => T("默认日志级别", "Default log level");
+    public static string LoggingLevelDescription => T("控制事件日志写入与控制台输出的最低级别（logging.level）。保存后立即热生效，无需重启。", "Minimum severity written to the event journal and console (logging.level). Applies right away without restarting.");
+    public static string LoggingLevelDebug => T("debug（含调试明细）", "debug (verbose diagnostics)");
+    public static string LoggingLevelInfo => T("info（常规事件，默认）", "info (standard events, default)");
+    public static string LoggingLevelWarn => T("warn（仅警告与错误）", "warn (warnings and errors only)");
+    public static string LoggingLevelError => T("error（仅错误）", "error (errors only)");
+    public static string LoggingHttpAuditHeader => T("HTTP 审计日志", "HTTP audit logging");
+    public static string LoggingHttpAuditDescription => T("控制 http_request 事件记录范围（logging.http_audit）：关闭、仅记录 4xx/5xx 错误及管理写操作，或记录全部请求。热生效。", "Controls which http_request events are recorded (logging.http_audit): off, 4xx/5xx errors and admin writes, or all requests. Applies right away.");
+    public static string LoggingHttpAuditOff => T("off（关闭）", "off (disabled)");
+    public static string LoggingHttpAuditErrors => T("errors（错误与管理写操作，默认）", "errors (4xx/5xx & admin writes, default)");
+    public static string LoggingHttpAuditAll => T("all（全部 HTTP 请求）", "all (every HTTP request)");
+    public static string LoggingRotateMbHeader => T("单文件轮转上限", "Log rotation size");
+    public static string LoggingRotateMbDescription => T("management.log 达到此大小后触发轮转（logging.rotate_mb），1–128 MiB。热生效。", "Size threshold at which management.log rotates (logging.rotate_mb), 1–128 MiB. Applies right away.");
+    public static string LoggingKeepFilesHeader => T("保留历史文件数", "Rotated files to keep");
+    public static string LoggingKeepFilesDescription => T("轮转后最多保留的归档文件数量 management.1.log..N（logging.keep_files），1–10。热生效。", "Maximum archived journal files kept after rotation, management.1.log..N (logging.keep_files), 1–10. Applies right away.");
+    public static string LoggingMirrorToServiceLogHeader => T("镜像写入服务日志", "Mirror to service.log");
+    public static string LoggingMirrorToServiceLogDescription => T("将结构化事件日志额外复制一份写入 service.log（logging.mirror_to_service_log）；默认关闭以避免重复占用磁盘。热生效。", "Also copies structured journal lines into service.log (logging.mirror_to_service_log); off by default to avoid duplicate disk writes. Applies right away.");
 
     // Models and quotas
     public static string ModelAliasesHeader => T("模型别名", "Model aliases");

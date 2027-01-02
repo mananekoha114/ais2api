@@ -94,4 +94,32 @@ public static partial class Tr
             ? T($"{GatewayFormatters.FormatNumber(buffered)} 行", Locale.Plural(buffered, "line"))
             : T($"显示 {GatewayFormatters.FormatNumber(visible)} / {GatewayFormatters.FormatNumber(buffered)} 行",
                 $"{GatewayFormatters.FormatNumber(visible)} of {Locale.Plural(buffered, "line")}");
+
+    // Timed in-memory debug logging
+    public static string DebugLoggingTitle => T("限时调试日志", "Timed debug logging");
+    public static string DebugLoggingInactiveBadge => T("未开启", "Inactive");
+    public static string DebugLoggingRemaining(string countdown) => T($"调试中 · 剩余 {countdown}", $"Active · {countdown} left");
+    public static string DebugLoggingEnable5Min => T("开启 5 分钟", "5 min");
+    public static string DebugLoggingEnable10Min => T("开启 10 分钟", "10 min");
+    public static string DebugLoggingEnable30Min => T("开启 30 分钟", "30 min");
+    public static string DebugLoggingDisableNow => T("立即关闭", "Disable now");
+    public static string DebugLoggingPrivacyNotice => T(
+        "仅在网关内存中临时提升为 debug 级别与全量 HTTP 审计，到期或重启后自动恢复，不修改 config.json；脱敏规则保持生效，绝不记录请求体与 Cookie。",
+        "Temporarily enables debug level and full HTTP audit in gateway memory only; reverts automatically on expiry or restart without editing config.json. Redaction stays active and request bodies/cookies are never logged.");
+    public static string DebugLoggingNotConnected => T("连接网关后可临时开启限时调试日志。", "Connect to a gateway to control timed debug logging.");
+    public static string DebugLoggingEffectiveSummary(
+        string effectiveLevel,
+        string configuredLevel,
+        string effectiveAudit,
+        string configuredAudit) =>
+        T($"当前生效：level={effectiveLevel}（配置 {configuredLevel}）· http_audit={effectiveAudit}（配置 {configuredAudit}）",
+          $"Effective: level={effectiveLevel} (configured {configuredLevel}) · http_audit={effectiveAudit} (configured {configuredAudit})");
+    public static string DebugLoggingEnabledNotice(int minutes) =>
+        T($"已临时开启调试日志（{minutes} 分钟）", $"Timed debug logging enabled ({minutes} min)");
+    public static string DebugLoggingDisabledNotice =>
+        T("已关闭限时调试日志", "Timed debug logging disabled");
+    public static string DebugLoggingUncertainBadge =>
+        T("状态待确认", "Status unconfirmed");
+    public static string DebugLoggingTimeoutError =>
+        T("请求超时，请稍后刷新以确认网关当前的调试日志状态。", "Request timed out. Refresh to check the gateway's current debug logging state.");
 }

@@ -1,14 +1,20 @@
 // Copyright (c) 2026 Mana Nekoha (mananekoha114)
 // SPDX-License-Identifier: MPL-2.0
+#include "ais2api/console.hpp"
 #include "ais2api/logs.hpp"
 #include "ais2api/log_sources.hpp"
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
+#include <iostream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <thread>
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -602,4 +608,329 @@ TEST_CASE("Concurrent Journal opens tolerate transient writer contention", "[log
     REQUIRE(reader_error.empty());
     auto all = writer.read("0", 100);
     CHECK(all.at("entries").as_array().size() == 60);
+}
+
+TEST_CASE("Journal supports multi-generation keep_files rotation, continuous read/tail, and reconfigure pruning", "[logs]") {
+    LogDirectory dir;
+    logs::Journal journal(dir.path, 2048, 3, false);
+
+    // Emit enough records to rotate across management.log + management.1..3.log and evict generation 4+.
+    for (int i = 0; i < 120; ++i) {
+        journal.append({{"event", "multi_rot"}, {"seq", i}, {"pad", std::string(48, 'm')}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.log"));
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    REQUIRE(fs::exists(dir.path / "management.2.log"));
+    REQUIRE(fs::exists(dir.path / "management.3.log"));
+    CHECK_FALSE(fs::exists(dir.path / "management.4.log"));
+
+    // Forward read from cursor 0 starts at oldest retained generation (management.3.log)
+    // and reads continuously through management.2.log, management.1.log, management.log without gaps.
+    std::vector<std::int64_t> forward_seqs;
+    std::string cursor = "0";
+    for (bool more = true; more;) {
+        auto page = journal.read(cursor, 25);
+        for (const auto &entry : page.at("entries").as_array()) {
+            const auto &rec = entry.as_object().at("record").as_object();
+            if (string_or(rec, "event") == "multi_rot")
+                forward_seqs.push_back(rec.at("seq").as_int64());
+        }
+        const auto next = string_or(page, "next_cursor");
+        CHECK(std::stoull(next) >= std::stoull(cursor));
+        cursor = next;
+        more = bool_or(page, "has_more");
+    }
+    REQUIRE(forward_seqs.size() >= 40);
+    CHECK(forward_seqs.back() == 119);
+    for (std::size_t i = 1; i < forward_seqs.size(); ++i)
+        CHECK(forward_seqs[i] == forward_seqs[i - 1] + 1);
+
+    // Filtered forward read skips generations with zero matches without returning premature empty pages.
+    logs::LogFilter only_latest;
+    only_latest.events = {"only_in_active"};
+    journal.append({{"event", "only_in_active"}, {"marker", 1}});
+    const auto filtered_page = journal.read("0", 10, only_latest);
+    REQUIRE(filtered_page.at("entries").as_array().size() == 1);
+    CHECK(string_or(filtered_page.at("entries").as_array()[0].as_object().at("record").as_object(), "event") ==
+          "only_in_active");
+
+    // read_tail spans all retained generations chronologically.
+    logs::LogFilter multi_filter;
+    multi_filter.events = {"multi_rot"};
+    const auto tail = journal.read_tail(forward_seqs.size(), multi_filter);
+    const auto &tail_entries = tail.at("entries").as_array();
+    REQUIRE(tail_entries.size() == forward_seqs.size());
+    CHECK(tail_entries.front().as_object().at("record").as_object().at("seq") == forward_seqs.front());
+    CHECK(tail_entries.back().as_object().at("record").as_object().at("seq") == 119);
+
+    // Reopening offline with default constructor still discovers all 3 rotated generations automatically.
+    logs::Journal offline(dir.path);
+    const auto offline_tail = offline.read_tail(forward_seqs.size(), multi_filter);
+    CHECK(offline_tail.at("entries").as_array().size() == forward_seqs.size());
+
+    // Reconfiguring keep_files down to 1 immediately prunes management.2.log and management.3.log.
+    journal.reconfigure(2048, 1, false);
+    CHECK(fs::exists(dir.path / "management.1.log"));
+    CHECK_FALSE(fs::exists(dir.path / "management.2.log"));
+    CHECK_FALSE(fs::exists(dir.path / "management.3.log"));
+}
+
+TEST_CASE("Journal reconfigure toggles mirror_to_service_log without duplicating when false", "[logs]") {
+    LogDirectory dir;
+    fs::create_directories(dir.path);
+    const auto service = dir.path / "service.log";
+    // Ensure a valid stderr level allows info records when mirroring is turned on.
+    const std::string prev_level(console::min_level());
+    console::set_min_level("info");
+    struct RestoreLevel {
+        std::string level;
+        ~RestoreLevel() { console::set_min_level(level); }
+    } restore{prev_level};
+
+#ifdef _WIN32
+    const int fd = _wopen(service.c_str(), _O_WRONLY | _O_CREAT | _O_APPEND | _O_BINARY,
+                          _S_IREAD | _S_IWRITE);
+    REQUIRE(fd >= 0);
+    const int saved_fd = _dup(2);
+    REQUIRE(saved_fd >= 0);
+    struct StderrGuard {
+        int fd;
+        int saved_fd;
+        bool active = false;
+        void restore() {
+            if (active) {
+                std::cerr.flush();
+                _dup2(saved_fd, 2);
+                const auto restored = _get_osfhandle(2);
+                if (restored != -1) SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(restored));
+                active = false;
+            }
+            if (saved_fd >= 0) {
+                _close(saved_fd);
+                saved_fd = -1;
+            }
+            if (fd >= 0) {
+                _close(fd);
+                fd = -1;
+            }
+        }
+        ~StderrGuard() { restore(); }
+    } stderr_guard{fd, saved_fd, false};
+
+    HANDLE os_handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    REQUIRE(os_handle != INVALID_HANDLE_VALUE);
+    std::cerr.flush();
+    REQUIRE(_dup2(fd, 2) == 0);
+    SetStdHandle(STD_ERROR_HANDLE, os_handle);
+    stderr_guard.active = true;
+
+    logs::Journal journal(dir.path, 65536, 2, false);
+    journal.append({{"event", "suppressed_by_default"}});
+    std::cerr.flush();
+    CHECK(fs::file_size(service) == 0);
+    journal.reconfigure(65536, 2, true);
+    journal.append({{"event", "mirror_enabled_record"}});
+    std::cerr.flush();
+    stderr_guard.restore();
+    CHECK(fs::file_size(service) > 0);
+#else
+    const int file = ::open(service.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0600);
+    REQUIRE(file >= 0);
+    const int saved = ::dup(STDERR_FILENO);
+    REQUIRE(saved >= 0);
+    struct StderrGuard {
+        int fd;
+        int saved_fd;
+        bool active = false;
+        void restore() {
+            if (active) {
+                std::cerr.flush();
+                ::dup2(saved_fd, STDERR_FILENO);
+                active = false;
+            }
+            if (saved_fd >= 0) {
+                ::close(saved_fd);
+                saved_fd = -1;
+            }
+            if (fd >= 0) {
+                ::close(fd);
+                fd = -1;
+            }
+        }
+        ~StderrGuard() { restore(); }
+    } stderr_guard{file, saved, false};
+    REQUIRE(::dup2(file, STDERR_FILENO) >= 0);
+    stderr_guard.active = true;
+
+    logs::Journal journal(dir.path, 65536, 2, false);
+    journal.append({{"event", "suppressed_by_default"}});
+    CHECK(fs::file_size(service) == 0);
+    journal.reconfigure(65536, 2, true);
+    journal.append({{"event", "mirror_enabled_record"}});
+    stderr_guard.restore();
+    CHECK(fs::file_size(service) > 0);
+#endif
+    const auto entries = journal.read("0", 20).at("entries").as_array();
+    REQUIRE(entries.size() == 2);
+}
+
+TEST_CASE("Multi-generation rotation concurrent reads remain gap-free", "[logs]") {
+    LogDirectory dir;
+    // Large enough keep_files so every record stays in the retained window during the test.
+    logs::Journal journal(dir.path, 4096, 10, false);
+    constexpr int total_records = 160;
+    std::atomic<bool> writer_done{false};
+    std::string writer_error;
+
+    std::thread producer([&] {
+        try {
+            for (int i = 0; i < total_records; ++i) {
+                journal.append({{"event", "seq_item"}, {"seq", i}, {"pad", std::string(40, 'r')}});
+            }
+        } catch (const std::exception &ex) {
+            writer_error = ex.what();
+        }
+        writer_done.store(true, std::memory_order_release);
+    });
+
+    std::vector<std::int64_t> seen;
+    std::string cursor = "0";
+    std::string reader_error;
+    try {
+        while (true) {
+            const bool done_before = writer_done.load(std::memory_order_acquire);
+            auto page = journal.read(cursor, 15);
+            for (const auto &entry : page.at("entries").as_array()) {
+                const auto &rec = entry.as_object().at("record").as_object();
+                if (string_or(rec, "event") == "seq_item")
+                    seen.push_back(rec.at("seq").as_int64());
+            }
+            const auto next = string_or(page, "next_cursor");
+            CHECK(std::stoull(next) >= std::stoull(cursor));
+            cursor = next;
+            if (!bool_or(page, "has_more") && done_before) break;
+        }
+    } catch (const std::exception &ex) {
+        reader_error = ex.what();
+    }
+    producer.join();
+
+    INFO("writer_error=" << writer_error << " reader_error=" << reader_error);
+    REQUIRE(writer_error.empty());
+    REQUIRE(reader_error.empty());
+    REQUIRE(seen.size() == static_cast<std::size_t>(total_records));
+    for (int i = 0; i < total_records; ++i) CHECK(seen[static_cast<std::size_t>(i)] == i);
+}
+
+#ifdef _WIN32
+TEST_CASE("Windows rotation rollback preserves all retained generations when active file is held",
+          "[logs]") {
+    LogDirectory dir;
+    logs::Journal journal(dir.path, 2048, 2, false);
+    // Fill until both management.1.log and management.2.log exist.
+    int seq = 0;
+    while (!fs::exists(dir.path / "management.2.log") && seq < 120) {
+        journal.append({{"event", "fill"}, {"seq", seq++}, {"pad", std::string(64, 'f')}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    REQUIRE(fs::exists(dir.path / "management.2.log"));
+
+    const auto read_all_bytes = [](const fs::path &p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const std::string gen1_before = read_all_bytes(dir.path / "management.1.log");
+    const std::string gen2_before = read_all_bytes(dir.path / "management.2.log");
+
+    // Hold management.log open without FILE_SHARE_DELETE so rename(management.log -> .1) fails.
+    HANDLE reader_hold = CreateFileW((dir.path / "management.log").c_str(), GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(reader_hold != INVALID_HANDLE_VALUE);
+    struct HandleGuard {
+        HANDLE h;
+        ~HandleGuard() {
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    } hold_guard{reader_hold};
+
+    // Append enough data to trigger a rotation attempt while held.
+    for (int i = 0; i < 30; ++i) {
+        journal.append({{"event", "held"}, {"seq", seq++}, {"pad", std::string(64, 'h')}});
+    }
+
+    // Both retained generations must remain completely intact (lossless rollback).
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    REQUIRE(fs::exists(dir.path / "management.2.log"));
+    CHECK(read_all_bytes(dir.path / "management.1.log") == gen1_before);
+    CHECK(read_all_bytes(dir.path / "management.2.log") == gen2_before);
+}
+#endif
+
+TEST_CASE("Empty rotated generation file stops chain cleanly without 500 error", "[logs]") {
+    LogDirectory dir;
+    logs::Journal journal(dir.path, 2048, 2, false);
+    for (int i = 0; i < 40; ++i) {
+        journal.append({{"event", "before_trunc"}, {"seq", i}, {"pad", std::string(64, 't')}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    // Truncate management.1.log to 0 bytes to simulate external clearing.
+    {
+        std::ofstream trunc(dir.path / "management.1.log", std::ios::binary | std::ios::trunc);
+        REQUIRE(trunc.good());
+    }
+    REQUIRE(fs::file_size(dir.path / "management.1.log") == 0);
+
+    // Neither read("0") nor read_tail() may treat a persistent 0-byte generation as a race.
+    const auto fwd = journal.read("0", 50);
+    REQUIRE_FALSE(fwd.at("entries").as_array().empty());
+    const auto tail = journal.read_tail(50);
+    REQUIRE_FALSE(tail.at("entries").as_array().empty());
+}
+
+TEST_CASE("Rotation fills an empty lower slot without evicting older generations", "[logs]") {
+    LogDirectory dir;
+    logs::Journal journal(dir.path, 2048, 2, false);
+    int seq = 0;
+    while (!fs::exists(dir.path / "management.2.log") && seq < 120) {
+        journal.append({{"event", "slot_fill"}, {"seq", seq++}, {"pad", std::string(64, 's')}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    REQUIRE(fs::exists(dir.path / "management.2.log"));
+    const auto read_all_bytes = [](const fs::path &p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const std::string gen2_before = read_all_bytes(dir.path / "management.2.log");
+
+    // Simulate a missing slot 1 (e.g. after an interrupted rollback) and trigger one rotation.
+    fs::remove(dir.path / "management.1.log");
+    REQUIRE_FALSE(fs::exists(dir.path / "management.1.log"));
+    for (int i = 0; i < 30 && !fs::exists(dir.path / "management.1.log"); ++i) {
+        journal.append({{"event", "refill"}, {"seq", seq++}, {"pad", std::string(64, 'r')}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    REQUIRE(fs::exists(dir.path / "management.2.log"));
+    // Generation 2 must not have been evicted because slot 1 was free.
+    CHECK(read_all_bytes(dir.path / "management.2.log") == gen2_before);
+}
+
+TEST_CASE("Successful rotation prunes stale evict backup files", "[logs]") {
+    LogDirectory dir;
+    logs::Journal journal(dir.path, 2048, 2, false);
+    int seq = 0;
+    while (!fs::exists(dir.path / "management.2.log") && seq < 120) {
+        journal.append({{"event", "evict_keep"}, {"seq", seq++}, {"pad", std::string(64, 'e')}});
+    }
+    REQUIRE(fs::exists(dir.path / "management.1.log"));
+    REQUIRE(fs::exists(dir.path / "management.2.log"));
+
+    const auto stale_evict = dir.path / "management.log.evict-deadbeef";
+    atomic_write(stale_evict, "{\"event\":\"stale\"}\n", true);
+    REQUIRE(fs::exists(stale_evict));
+
+    for (int i = 0; i < 40 && fs::exists(stale_evict); ++i) {
+        journal.append({{"event", "after_stale"}, {"seq", seq++}, {"pad", std::string(64, 'p')}});
+    }
+    CHECK_FALSE(fs::exists(stale_evict));
 }

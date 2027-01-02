@@ -1,5 +1,5 @@
 import { session, signOut } from '../stores/session'
-import type { ApiErrorBody, Operation } from './types'
+import type { ApiErrorBody, DebugLoggingRequest, DebugLoggingState, Operation } from './types'
 
 export const API_PREFIX = '/api/admin/v1'
 
@@ -149,6 +149,18 @@ export const api = {
   patch: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PATCH', path, { ...options, body }),
   put: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PUT', path, { ...options, body }),
   delete: <T>(path: string, options?: RequestOptions) => request<T>('DELETE', path, options),
+}
+
+export function setDebugLogging(
+  payload: DebugLoggingRequest,
+  options?: Omit<RequestOptions, 'body'>,
+): Promise<DebugLoggingState> {
+  const body: Record<string, unknown> = { enabled: payload.enabled }
+  if (payload.enabled) {
+    if (payload.duration_minutes !== undefined) body.duration_minutes = payload.duration_minutes
+    else if (payload.duration_seconds !== undefined) body.duration_seconds = payload.duration_seconds
+  }
+  return api.post<DebugLoggingState>('/diagnostics/debug-logging', body, options)
 }
 
 export const enc = encodeURIComponent

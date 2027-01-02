@@ -7,6 +7,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Diagnostics;
 using Xunit;
 
@@ -181,6 +182,56 @@ public sealed class DiagnosticsBundleBuilderTests
         Assert.True(Encoding.UTF8.GetByteCount(zip2["expand.log"]) <= 70);
         Assert.DoesNotContain('\uFFFD', zip2["expand.log"]);
         Assert.Equal("ok:truncated", Assert.Single(builder2.Sections).Status);
+    }
+
+    [Fact]
+    public void Build_IncludesAllowlistedDebugLoggingMetadata_InManifest()
+    {
+        var builder = new DiagnosticsBundleBuilder(Redactor, At);
+        builder.SetDebugLogging(new DebugLoggingStateDto
+        {
+            Active = true,
+            StartedAtMs = 1764345600000,
+            ExpiresAtMs = 1764346200000,
+            DurationSeconds = 600,
+            RemainingSeconds = 420,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        });
+
+        Dictionary<string, string> zip = ReadZip(builder.Build("0.3.0", "0.3.0"));
+        using JsonDocument manifest = JsonDocument.Parse(zip["manifest.json"]);
+        JsonElement dbg = manifest.RootElement.GetProperty("debug_logging");
+        Assert.True(dbg.GetProperty("active").GetBoolean());
+        Assert.Equal(1764345600000L, dbg.GetProperty("started_at_ms").GetInt64());
+        Assert.Equal(1764346200000L, dbg.GetProperty("expires_at_ms").GetInt64());
+        Assert.Equal(600L, dbg.GetProperty("duration_seconds").GetInt64());
+        Assert.Equal(420L, dbg.GetProperty("remaining_seconds").GetInt64());
+        Assert.Equal("debug", dbg.GetProperty("effective_level").GetString());
+        Assert.Equal("info", dbg.GetProperty("configured_level").GetString());
+        Assert.Equal("all", dbg.GetProperty("effective_http_audit").GetString());
+        Assert.Equal("errors", dbg.GetProperty("configured_http_audit").GetString());
+
+        // Non-allowlisted values are blanked so unexpected strings cannot leak into manifest.json.
+        var builder2 = new DiagnosticsBundleBuilder(Redactor, At);
+        byte[] zip2Bytes = builder2.Build("0.3.0", "0.3.0", new DebugLoggingStateDto
+        {
+            Active = false,
+            EffectiveLevel = "planted-secret-level",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "planted-secret-audit",
+            ConfiguredHttpAudit = "off",
+        });
+        Dictionary<string, string> zip2 = ReadZip(zip2Bytes);
+        Assert.DoesNotContain("planted-secret", zip2["manifest.json"], StringComparison.Ordinal);
+        using JsonDocument manifest2 = JsonDocument.Parse(zip2["manifest.json"]);
+        JsonElement dbg2 = manifest2.RootElement.GetProperty("debug_logging");
+        Assert.Equal(string.Empty, dbg2.GetProperty("effective_level").GetString());
+        Assert.Equal("info", dbg2.GetProperty("configured_level").GetString());
+        Assert.Equal(string.Empty, dbg2.GetProperty("effective_http_audit").GetString());
+        Assert.Equal("off", dbg2.GetProperty("configured_http_audit").GetString());
     }
 
     private static Dictionary<string, string> ReadZip(byte[] bytes)

@@ -51,6 +51,11 @@ public partial class DashboardQueueView : UserControl
     public DashboardQueueView() => InitializeComponent();
 }
 
+public partial class DebugLoggingBarView : UserControl
+{
+    public DebugLoggingBarView() => InitializeComponent();
+}
+
 public partial class AccountsView : UserControl
 {
     private AccountsViewModel? _boundViewModel;

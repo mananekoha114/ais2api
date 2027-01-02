@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import DebugLoggingBar from '../components/DebugLoggingBar.vue'
 import FIcon from '../components/FIcon.vue'
 import FInfoBar from '../components/FInfoBar.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import { api, describeError } from '../api/client'
-import type { Capabilities, DiagnosticsResponse } from '../api/types'
+import type { Capabilities, DebugLoggingState, DiagnosticsResponse } from '../api/types'
 import { refreshStatus } from '../stores/service'
 import { confirm, copyText, downloadFile, notify, notifyError } from '../stores/ui'
 import { failoverPolicyLabel } from '../utils/accounts'
@@ -32,27 +33,95 @@ const loadError = ref('')
 const exporting = ref(false)
 const showRaw = ref(false)
 const stopping = ref(false)
+let unmounted = false
+let loadSeq = 0
+let debugSeq = 0
+let debugRevision = 0
+let latestDebugState: DebugLoggingState | null = null
+
+function applyDebugState(next: DebugLoggingState) {
+  debugRevision += 1
+  latestDebugState = next
+  if (!data.value) return
+  data.value = {
+    ...data.value,
+    debug_logging: next,
+    status: data.value.status
+      ? {
+          ...data.value.status,
+          debug_logging_active: next.active,
+          debug_logging_remaining_seconds: next.remaining_seconds,
+        }
+      : data.value.status,
+  }
+}
+
+function mergeDiagnosticsForLoad(incoming: DiagnosticsResponse, revAtStart: number): DiagnosticsResponse {
+  if (revAtStart !== debugRevision && latestDebugState !== null) {
+    return {
+      ...incoming,
+      debug_logging: latestDebugState,
+      status: incoming.status
+        ? {
+            ...incoming.status,
+            debug_logging_active: latestDebugState.active,
+            debug_logging_remaining_seconds: latestDebugState.remaining_seconds,
+          }
+        : incoming.status,
+    }
+  }
+  latestDebugState = incoming.debug_logging ?? null
+  debugRevision += 1
+  return incoming
+}
 
 async function load() {
   loading.value = true
+  const seq = ++loadSeq
+  const rev = debugRevision
   try {
     const [d, c] = await Promise.all([api.get<DiagnosticsResponse>('/diagnostics'), api.get<Capabilities>('/capabilities').catch(() => null)])
-    data.value = d
+    if (unmounted || seq !== loadSeq) return
+    data.value = mergeDiagnosticsForLoad(d, rev)
     capabilities.value = c
     loadError.value = ''
   } catch (e) {
+    if (unmounted || seq !== loadSeq) return
     loadError.value = describeError(e)
   } finally {
-    loading.value = false
+    if (!unmounted && seq === loadSeq) loading.value = false
   }
 }
 onMounted(load)
+onBeforeUnmount(() => {
+  unmounted = true
+})
 
 const json = computed(() => JSON.stringify(data.value, null, 2))
 const sources = computed(() => data.value?.logs?.sources ?? [])
 const browser = computed(() => data.value?.browser)
 const runtime = computed(() => data.value?.runtime)
 const proxyPool = computed(() => data.value?.proxy_pool)
+const debugLogging = computed(() => data.value?.debug_logging ?? null)
+
+function onDebugLoggingUpdated(next: DebugLoggingState) {
+  applyDebugState(next)
+}
+
+async function refreshDebugLogging(): Promise<DebugLoggingState | null> {
+  const seq = ++debugSeq
+  const rev = debugRevision
+  try {
+    const next = await api.get<DiagnosticsResponse>('/diagnostics')
+    if (unmounted || seq !== debugSeq || rev !== debugRevision) return null
+    if (!next.debug_logging) return null
+    applyDebugState(next.debug_logging)
+    return next.debug_logging
+  } catch {
+    // Preserve current diagnostics snapshot if background expiry sync fails.
+    return null
+  }
+}
 const proxyPoolTone = computed(() => {
   const pp = proxyPool.value
   if (!pp || !pp.enabled) return ''
@@ -170,6 +239,13 @@ const capabilityList = computed(() =>
           v-if="data.google_verified === false"
           severity="info"
           message="google_verified = false：本地检查通过不等于上游可用，真实可用性需通过账号探测和实际生成确认。"
+        />
+
+        <DebugLoggingBar
+          :state="debugLogging"
+          :loading="loading"
+          :refresh="refreshDebugLogging"
+          @updated="onDebugLoggingUpdated"
         />
 
         <section class="settings-group">

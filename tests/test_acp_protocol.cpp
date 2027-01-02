@@ -7,6 +7,7 @@
 #include "ais2api/acp.hpp"
 #include "ais2api/backend.hpp"
 #include "ais2api/backend_router.hpp"
+#include "ais2api/console.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/store.hpp"
 #include "ais2api/vault.hpp"
@@ -1891,5 +1892,195 @@ TEST_CASE("ACP v2 domain.proxies status/check and account proxy_id RPCs", "[acp]
         REQUIRE(first_reply.at("ok") == true);
         CHECK(string_or(first_reply.at("data").as_object().at("proxies").as_array()[0].as_object(), "status") ==
               "healthy");
+    }
+}
+
+TEST_CASE("ACP v2 domain.diagnostics.debug_logging, summary/status fields, and diagnostics.debug_logging.changed event push",
+          "[acp][logging]") {
+    const std::string saved_console_level(console::min_level());
+    struct Guard {
+        std::string level;
+        ~Guard() {
+            set_debug_logging_test_timeout_ms(0);
+            console::set_min_level(level);
+        }
+    } guard{saved_console_level};
+
+    AcpTestServer server(true);
+    IpcClient ipc(acp::local_endpoint_address(server.config));
+    ipc.hello();
+
+    // Subscribe to diagnostics.debug_logging.changed.
+    auto sub = ipc.rpc(1, "events.subscribe",
+                       json::object{{"topics", json::array{"diagnostics.debug_logging.changed"}}});
+    REQUIRE(sub.at("ok") == true);
+    bool subscribed = false;
+    for (const auto &t : sub.at("data").as_object().at("subscribed").as_array()) {
+        if (t.is_string() && t.as_string() == "diagnostics.debug_logging.changed") subscribed = true;
+    }
+    CHECK(subscribed);
+
+    // 1. Read-only query + domain.status + domain.diagnostics.summary initial inactive state.
+    {
+        auto q = ipc.rpc(3, "domain.diagnostics.debug_logging", {});
+        REQUIRE(q.at("ok") == true);
+        const auto &dbg = q.at("data").as_object();
+        CHECK(dbg.size() == 9);
+        CHECK(dbg.at("active") == false);
+        CHECK(dbg.at("started_at_ms") == 0);
+        CHECK(dbg.at("expires_at_ms") == 0);
+        CHECK(dbg.at("duration_seconds") == 0);
+        CHECK(dbg.at("remaining_seconds") == 0);
+        CHECK(dbg.at("effective_level") == "info");
+        CHECK(dbg.at("configured_level") == "info");
+        CHECK(dbg.at("effective_http_audit") == "errors");
+        CHECK(dbg.at("configured_http_audit") == "errors");
+
+        auto st = ipc.rpc(5, "domain.status");
+        REQUIRE(st.at("ok") == true);
+        CHECK(st.at("data").as_object().at("debug_logging_active") == false);
+        CHECK(st.at("data").as_object().at("debug_logging_remaining_seconds") == 0);
+
+        auto sum = ipc.rpc(7, "domain.diagnostics.summary");
+        REQUIRE(sum.at("ok") == true);
+        const auto &sum_dbg = sum.at("data").as_object().at("debug_logging").as_object();
+        CHECK(sum_dbg.size() == 9);
+        CHECK(sum_dbg.at("active") == false);
+    }
+
+    // 2. Validation errors.
+    const std::vector<json::object> bad_params = {
+        json::object{{"duration_minutes", 5}},
+        json::object{{"enabled", "yes"}},
+        json::object{{"enabled", true}, {"duration_minutes", 5}, {"duration_seconds", 120}},
+        json::object{{"enabled", true}, {"duration_minutes", 0}},
+        json::object{{"enabled", true}, {"duration_minutes", 61}},
+        json::object{{"enabled", true}, {"duration_seconds", 59}},
+        json::object{{"enabled", true}, {"duration_seconds", 3601}},
+        json::object{{"enabled", false}, {"duration_seconds", 120}},
+        json::object{{"enabled", true}, {"duration_minutes", nullptr}},
+        json::object{{"enabled", true}, {"duration_seconds", nullptr}},
+        json::object{{"enabled", false}, {"duration_minutes", nullptr}},
+        json::object{{"enabled", false}, {"duration_seconds", nullptr}},
+        json::object{{"enabled", true}, {"unknown_field", true}},
+        json::object{{"command", "stop"}},
+    };
+    std::uint32_t next_sid = 11;
+    for (const auto &bad : bad_params) {
+        auto resp = ipc.rpc(next_sid, "domain.diagnostics.debug_logging", bad);
+        next_sid += 2;
+        INFO(json::serialize(bad));
+        CHECK(resp.at("ok") == false);
+        CHECK(resp.at("error").as_object().at("status") == 400);
+        CHECK(string_or(resp.at("error").as_object(), "code") == "invalid_request");
+    }
+
+    auto rpc_and_expect_event = [&](std::uint32_t sid, json::object params) {
+        ipc.write_raw(acp::encode_json_frame(
+            acp::FrameType::rpc_request, sid,
+            json::object{{"method", "domain.diagnostics.debug_logging"},
+                         {"params", std::move(params)}}));
+        std::optional<json::object> rpc_resp;
+        std::optional<json::object> ev_data;
+        for (int i = 0; i < 20 && !(rpc_resp && ev_data); ++i) {
+            auto f = ipc.read_frame();
+            if (f.header.type == acp::FrameType::rpc_response && f.header.stream_id == sid) {
+                rpc_resp = json::parse(f.payload).as_object();
+            } else if (f.header.type == acp::FrameType::event_push) {
+                auto ev = json::parse(f.payload).as_object();
+                if (string_or(ev, "topic") == "diagnostics.debug_logging.changed")
+                    ev_data = ev.at("data").as_object();
+            }
+        }
+        REQUIRE(rpc_resp.has_value());
+        REQUIRE(ev_data.has_value());
+        return std::pair<json::object, json::object>{std::move(*rpc_resp), std::move(*ev_data)};
+    };
+
+    // 3. Enable receives RPC response + manual push event, and updates status & summary.
+    {
+        auto [resp, ev] =
+            rpc_and_expect_event(next_sid, {{"enabled", true}, {"duration_minutes", 5}});
+        next_sid += 2;
+        REQUIRE(resp.at("ok") == true);
+        const auto &dbg = resp.at("data").as_object();
+        CHECK(dbg.at("active") == true);
+        CHECK(dbg.at("duration_seconds") == 300);
+        CHECK(dbg.at("effective_level") == "debug");
+        CHECK(dbg.at("effective_http_audit") == "all");
+
+        CHECK(ev.at("active") == true);
+        CHECK(ev.at("duration_seconds") == 300);
+        CHECK(ev.at("effective_level") == "debug");
+        CHECK(ev.at("effective_http_audit") == "all");
+        CHECK(string_or(ev, "reason") == "manual");
+
+        auto st = ipc.rpc(next_sid, "domain.status");
+        next_sid += 2;
+        REQUIRE(st.at("ok") == true);
+        CHECK(st.at("data").as_object().at("debug_logging_active") == true);
+        CHECK(st.at("data").as_object().at("debug_logging_remaining_seconds").to_number<std::uint64_t>() > 0);
+
+        auto sum = ipc.rpc(next_sid, "domain.diagnostics.summary");
+        next_sid += 2;
+        REQUIRE(sum.at("ok") == true);
+        CHECK(sum.at("data").as_object().at("debug_logging").as_object().at("active") == true);
+        CHECK(sum.at("data").as_object().at("debug_logging").as_object().at("duration_seconds") == 300);
+    }
+
+    // 4. Manual disable receives RPC response + manual push event.
+    {
+        auto [resp, ev] = rpc_and_expect_event(next_sid, {{"enabled", false}});
+        next_sid += 2;
+        REQUIRE(resp.at("ok") == true);
+        CHECK(resp.at("data").as_object().at("active") == false);
+        CHECK(resp.at("data").as_object().at("effective_level") == "info");
+        CHECK(resp.at("data").as_object().at("effective_http_audit") == "errors");
+
+        CHECK(ev.at("active") == false);
+        CHECK(ev.at("remaining_seconds") == 0);
+        CHECK(ev.at("effective_level") == "info");
+        CHECK(ev.at("effective_http_audit") == "errors");
+        CHECK(string_or(ev, "reason") == "manual");
+    }
+
+    // 5. Real timer expiration pushes diagnostics.debug_logging.changed with reason="expired".
+    {
+        set_debug_logging_test_timeout_ms(120);
+        auto [resp, enable_ev] =
+            rpc_and_expect_event(next_sid, {{"enabled", true}, {"duration_seconds", 60}});
+        next_sid += 2;
+        REQUIRE(resp.at("ok") == true);
+        CHECK(resp.at("data").as_object().at("active") == true);
+        CHECK(enable_ev.at("active") == true);
+        CHECK(string_or(enable_ev, "reason") == "manual");
+
+        std::optional<json::object> expired_ev;
+        for (int i = 0; i < 20 && !expired_ev; ++i) {
+            auto f = ipc.read_frame();
+            if (f.header.type == acp::FrameType::event_push) {
+                auto ev = json::parse(f.payload).as_object();
+                if (string_or(ev, "topic") == "diagnostics.debug_logging.changed") {
+                    const auto &data = ev.at("data").as_object();
+                    if (data.at("active") == false && string_or(data, "reason") == "expired")
+                        expired_ev = data;
+                }
+            }
+        }
+        REQUIRE(expired_ev.has_value());
+        CHECK(expired_ev->at("active") == false);
+        CHECK(expired_ev->at("started_at_ms") == 0);
+        CHECK(expired_ev->at("expires_at_ms") == 0);
+        CHECK(expired_ev->at("duration_seconds") == 0);
+        CHECK(expired_ev->at("remaining_seconds") == 0);
+        CHECK(expired_ev->at("effective_level") == "info");
+        CHECK(expired_ev->at("configured_level") == "info");
+        CHECK(expired_ev->at("effective_http_audit") == "errors");
+        CHECK(expired_ev->at("configured_http_audit") == "errors");
+
+        auto st = ipc.rpc(next_sid, "domain.status");
+        REQUIRE(st.at("ok") == true);
+        CHECK(st.at("data").as_object().at("debug_logging_active") == false);
+        CHECK(st.at("data").as_object().at("debug_logging_remaining_seconds") == 0);
     }
 }

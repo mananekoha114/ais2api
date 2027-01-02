@@ -296,10 +296,24 @@ json::object manage(Store& store, Config& config, const json::object& command, P
         sources.config = config;
         sources.accounts = store.account_status(config);
         sources.events = store.backend_events();
-        auto excerpt = recent_journal_records(logs::Journal(config.data_dir));
+        auto excerpt = recent_journal_records(logs::Journal(
+            config.data_dir,
+            static_cast<std::uint64_t>(config.logging.rotate_mb) * 1024ull * 1024ull,
+            config.logging.keep_files, config.logging.mirror_to_service_log));
         sources.journal = std::move(excerpt.failures);
         sources.timeline = std::move(excerpt.timeline);
         sources.logs = log_sources(config.data_dir);
+        sources.debug_logging = json::object{
+            {"active", false},
+            {"started_at_ms", static_cast<std::int64_t>(0)},
+            {"expires_at_ms", static_cast<std::int64_t>(0)},
+            {"duration_seconds", static_cast<std::uint64_t>(0)},
+            {"remaining_seconds", static_cast<std::uint64_t>(0)},
+            {"effective_level", config.logging.level},
+            {"configured_level", config.logging.level},
+            {"effective_http_audit", config.logging.http_audit},
+            {"configured_http_audit", config.logging.http_audit},
+        };
         sources.platform = runtime_platform();
         return safe_report(sources);
     }

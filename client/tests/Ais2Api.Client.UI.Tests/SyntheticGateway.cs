@@ -61,6 +61,41 @@ internal sealed class SyntheticGateway : IAsyncDisposable
 
     private int _rawLogReads;
 
+    private readonly object _debugLoggingGate = new();
+    private DebugLoggingStateDto _debugLogging = new()
+    {
+        Active = false,
+        StartedAtMs = 0,
+        ExpiresAtMs = 0,
+        DurationSeconds = 0,
+        RemainingSeconds = 0,
+        EffectiveLevel = "info",
+        ConfiguredLevel = "info",
+        EffectiveHttpAudit = "errors",
+        ConfiguredHttpAudit = "errors",
+    };
+
+    public DebugLoggingStateDto DebugLoggingState
+    {
+        get
+        {
+            lock (_debugLoggingGate)
+            {
+                return _debugLogging;
+            }
+        }
+        set
+        {
+            lock (_debugLoggingGate)
+            {
+                _debugLogging = value;
+            }
+        }
+    }
+
+    public Task PushEventAsync<TPayload>(string topic, TPayload payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo) =>
+        _server.PushEventAsync(topic, payload, typeInfo);
+
     public static async Task<SyntheticGateway> StartAsync()
     {
         (DuplexPipeAcpTransport client, DuplexPipeAcpTransport server) = DuplexPipeAcpTransport.CreatePair("ipc");
@@ -129,6 +164,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         AcpMethods.DomainStatus => MockAcpServer.Ok(Status(), Json.StatusDto),
         AcpMethods.QueueSnapshot => MockAcpServer.Ok(Queue(), Json.QueueSnapshotDto),
         AcpMethods.DiagnosticsSummary => MockAcpServer.Ok(Diagnostics(), Json.DiagnosticsSummaryDto),
+        AcpMethods.DiagnosticsDebugLogging => HandleDebugLogging(parameters),
         AcpMethods.ProxiesStatus => MockAcpServer.Ok(ProxyPoolStatus(), Json.ProxyPoolStatusDto),
         AcpMethods.ProxiesCheck => MockAcpServer.Ok(ProxyPoolStatus(), Json.ProxyPoolStatusDto),
         AcpMethods.AccountsList => MockAcpServer.Ok(AccountsList(), Json.AccountsListResponse),
@@ -176,20 +212,81 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             ? [.. value.EnumerateArray().Where(static e => e.ValueKind == JsonValueKind.String).Select(static e => e.GetString()!)]
             : [];
 
-    private StatusDto Status() => new()
+    private AcpRpcResponseEnvelope HandleDebugLogging(JsonElement? parameters)
     {
-        Running = true,
-        Ready = true,
-        Version = "0.2.0",
-        BuildMode = "release",
-        LoggingHealthy = true,
-        PendingLogs = 0,
-        UptimeSeconds = (2 * 86400) + (3 * 3600) + (17 * 60),
-        Active = true,
-        ActiveGenerationAccountId = "demo-01",
-        Queued = 2,
-        Connections = 3,
-    };
+        if (parameters is not { ValueKind: JsonValueKind.Object } p || !p.TryGetProperty("enabled", out JsonElement enabledEl))
+        {
+            return MockAcpServer.Ok(DebugLoggingState, Json.DebugLoggingStateDto);
+        }
+
+        bool enabled = enabledEl.ValueKind == JsonValueKind.True;
+        bool hasMinutes = p.TryGetProperty("duration_minutes", out JsonElement minsEl) && minsEl.ValueKind != JsonValueKind.Null;
+        bool hasSeconds = p.TryGetProperty("duration_seconds", out JsonElement secsEl) && secsEl.ValueKind != JsonValueKind.Null;
+
+        if (!enabled)
+        {
+            if (p.TryGetProperty("duration_minutes", out _) || p.TryGetProperty("duration_seconds", out _))
+            {
+                return MockAcpServer.Error("invalid_request", "duration_minutes and duration_seconds are not allowed when enabled is false");
+            }
+
+            DebugLoggingStateDto disabled = new()
+            {
+                Active = false,
+                StartedAtMs = 0,
+                ExpiresAtMs = 0,
+                DurationSeconds = 0,
+                RemainingSeconds = 0,
+                EffectiveLevel = "info",
+                ConfiguredLevel = "info",
+                EffectiveHttpAudit = "errors",
+                ConfiguredHttpAudit = "errors",
+            };
+            DebugLoggingState = disabled;
+            return MockAcpServer.Ok(disabled, Json.DebugLoggingStateDto);
+        }
+
+        long durationSeconds = hasSeconds
+            ? secsEl.GetInt64()
+            : hasMinutes
+                ? minsEl.GetInt64() * 60
+                : 600;
+        DebugLoggingStateDto active = new()
+        {
+            Active = true,
+            StartedAtMs = _nowMs,
+            ExpiresAtMs = _nowMs + (durationSeconds * 1000),
+            DurationSeconds = durationSeconds,
+            RemainingSeconds = durationSeconds,
+            EffectiveLevel = "debug",
+            ConfiguredLevel = "info",
+            EffectiveHttpAudit = "all",
+            ConfiguredHttpAudit = "errors",
+        };
+        DebugLoggingState = active;
+        return MockAcpServer.Ok(active, Json.DebugLoggingStateDto);
+    }
+
+    private StatusDto Status()
+    {
+        DebugLoggingStateDto dbg = DebugLoggingState;
+        return new StatusDto
+        {
+            Running = true,
+            Ready = true,
+            Version = "0.2.0",
+            BuildMode = "release",
+            LoggingHealthy = true,
+            PendingLogs = 0,
+            UptimeSeconds = (2 * 86400) + (3 * 3600) + (17 * 60),
+            Active = true,
+            ActiveGenerationAccountId = "demo-01",
+            Queued = 2,
+            Connections = 3,
+            DebugLoggingActive = dbg.Active,
+            DebugLoggingRemainingSeconds = dbg.RemainingSeconds,
+        };
+    }
 
     private static QueueSnapshotDto Queue() => new()
     {
@@ -272,6 +369,7 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             HealthyCount = 1,
             UnhealthyCount = 1,
         },
+        DebugLogging = DebugLoggingState,
     };
 
     private ProxyPoolStatusDto ProxyPoolStatus() => new()
@@ -604,6 +702,14 @@ internal sealed class SyntheticGateway : IAsyncDisposable
                         Relay = null,
                     },
                 ],
+            },
+            Logging = new LoggingConfigDto
+            {
+                Level = "info",
+                HttpAudit = "errors",
+                RotateMb = 8,
+                KeepFiles = 2,
+                MirrorToServiceLog = false,
             },
         };
 
