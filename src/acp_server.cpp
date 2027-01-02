@@ -440,7 +440,8 @@ bool valid_frame_type(std::uint8_t raw) {
 
 bool valid_event_topic(std::string_view topic) {
     return topic == "service.state" || topic == "request.live" || topic == "account.state" ||
-           topic == "operation.progress" || topic == "config.changed";
+           topic == "operation.progress" || topic == "config.changed" ||
+           topic == "diagnostics.debug_logging.changed";
 }
 
 std::array<std::uint8_t, kHeaderBytes> encode_header(const FrameHeader &header) {
@@ -1124,6 +1125,25 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                         if (e.code != "unknown_command") throw;
                         proxy_pool = ProxyPool(server.host_.config()).summary_json();
                     }
+                    json::object debug_logging;
+                    try {
+                        debug_logging =
+                            server.host_.control({{"command", "diagnostics.debug_logging"}});
+                    } catch (const Error &e) {
+                        if (e.code != "unknown_command") throw;
+                        const auto live_cfg = server.host_.config();
+                        debug_logging = json::object{
+                            {"active", false},
+                            {"started_at_ms", static_cast<std::int64_t>(0)},
+                            {"expires_at_ms", static_cast<std::int64_t>(0)},
+                            {"duration_seconds", static_cast<std::uint64_t>(0)},
+                            {"remaining_seconds", static_cast<std::uint64_t>(0)},
+                            {"effective_level", live_cfg.logging.level},
+                            {"configured_level", live_cfg.logging.level},
+                            {"effective_http_audit", live_cfg.logging.http_audit},
+                            {"configured_http_audit", live_cfg.logging.http_audit},
+                        };
+                    }
                     return json::object{
                         {"version", version()},
                         {"build_mode", build_mode()},
@@ -1134,6 +1154,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                         {"stats", server.host_.control({{"command", "stats"}})},
                         {"events", server.host_.control({{"command", "diagnostics.events"}})},
                         {"proxy_pool", std::move(proxy_pool)},
+                        {"debug_logging", std::move(debug_logging)},
                         {"logs", log_sources(data_dir)},
                         {"google_verified", false}};
                 });
@@ -1355,6 +1376,26 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             }
             if (method == "domain.config.reload")
                 return server.host_.control({{"command", "config.reload"}});
+            if (method == "domain.diagnostics.debug_logging") {
+                if (params.empty())
+                    return server.host_.control({{"command", "diagnostics.debug_logging"}});
+                for (const auto &entry : params) {
+                    const auto key = entry.key();
+                    if (key != "enabled" && key != "duration_minutes" && key != "duration_seconds")
+                        throw Error(400, "invalid_request",
+                                    "Unknown field in diagnostics.debug_logging params");
+                }
+                const auto *enabled = params.if_contains("enabled");
+                if (!enabled || !enabled->is_bool())
+                    throw Error(400, "invalid_request", "enabled boolean is required");
+                json::object cmd{{"command", "diagnostics.debug_logging"},
+                                 {"enabled", enabled->as_bool()}};
+                if (const auto *mins = params.if_contains("duration_minutes"))
+                    cmd["duration_minutes"] = *mins;
+                if (const auto *secs = params.if_contains("duration_seconds"))
+                    cmd["duration_seconds"] = *secs;
+                return server.host_.control(cmd);
+            }
             if (method == "events.subscribe") {
                 const auto *topics = params.if_contains("topics");
                 if (!topics || !topics->is_array())

@@ -42,6 +42,10 @@ class ControlServer {
 int serve(Config config);
 class GenerationBackend;
 int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend);
+// Test-only hook: when > 0, overrides the timed debug_logging steady_timer wait
+// duration in milliseconds (preserving duration_seconds validation and reporting);
+// 0 restores normal real-time expiration.
+void set_debug_logging_test_timeout_ms(std::int64_t timeout_ms);
 // Prepares `backend` ("camoufox" or "spidermonkey"), or by
 // default every backend the default and the stored accounts need.
 json::object setup_runtime(Config &config, bool approve_system_changes = false, std::string_view backend = {});
