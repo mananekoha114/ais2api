@@ -113,7 +113,7 @@ CookieImportResult probe_cookie_import(const json::object &request, unsigned max
     CookieImportResult result;
     unsigned attempted = 0;
     std::uint64_t skipped_partition = 0;
-    bool stopped = false, deadline_reached = false;
+    bool stopped = false, deadline_reached = false, unsupported = false;
     unsigned consecutive_failures = 0;
     Clock::duration longest_probe{};
     std::set<std::string> seen;
@@ -153,6 +153,13 @@ CookieImportResult probe_cookie_import(const json::object &request, unsigned max
                 throw Error(409, "identity_unverified", "Cookie account identity could not be verified");
             if (e.code == "region_blocked" || e.code == "cookie_region_blocked")
                 throw Error(403, "cookie_region_blocked", "AI Studio is unavailable in this region");
+            if (e.code == "account_unsupported" || e.code == "cookie_account_unsupported") {
+                if (explicit_auth)
+                    throw Error(403, "cookie_account_unsupported", "AI Studio does not support this account");
+                unsupported = true;
+                consecutive_failures = 0;
+                continue;
+            }
             if (e.status == 401) {
                 if (++consecutive_failures < max_consecutive_probe_failures) continue;
                 stopped = true;
@@ -199,7 +206,10 @@ CookieImportResult probe_cookie_import(const json::object &request, unsigned max
         result.accounts.push_back(std::move(a));
     }
     check_cancel(token);
-    if (result.accounts.empty()) throw Error(400, "cookie_not_authenticated", "Cookies are not authenticated");
+    if (result.accounts.empty()) {
+        if (unsupported) throw Error(403, "cookie_account_unsupported", "AI Studio does not support this account");
+        throw Error(400, "cookie_not_authenticated", "Cookies are not authenticated");
+    }
     result.details = {{"attempted", attempted},
                       {"truncated", !explicit_auth && (deadline_reached || (!stopped && attempted == limit))},
                       {"deadline_reached", deadline_reached},

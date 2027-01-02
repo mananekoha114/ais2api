@@ -98,6 +98,11 @@ struct Host {
     std::function<json::object()> pricing_refresh;
     std::function<json::object()> quotas_status;
     std::function<json::object()> quotas_refresh;
+    std::function<json::object()> proxies_status;
+    std::function<json::object(std::optional<std::string_view> proxy_id)> proxies_check;
+    std::function<void(std::optional<std::string> proxy_id,
+                       std::function<void(std::optional<json::object>, std::optional<Error>)> done)>
+        proxies_check_async;
     std::function<json::object()> queue_snapshot;
     std::function<json::object(std::string_view request_id)> queue_cancel;
     std::function<json::object(bool include_active)> queue_drain;

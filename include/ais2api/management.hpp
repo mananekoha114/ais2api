@@ -8,5 +8,6 @@
 #include "runtime.hpp"
 #include "store.hpp"
 namespace ais2api {
-json::object manage(Store& store, Config& config, const json::object& command);
+class ProxyPool;
+json::object manage(Store& store, Config& config, const json::object& command, ProxyPool* proxy_pool = nullptr);
 }

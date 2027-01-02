@@ -77,6 +77,7 @@ const std::map<std::string, std::vector<std::string_view>, std::less<>> &timelin
         {"template_refresh", {"code"}},
         {"session_recovery", {"code", "action"}},
         {"backend_switch", {"from_backend", "to_backend", "code"}},
+        {"proxy_health_changed", {"from", "to", "code", "consecutive_failures"}},
         {"account_failure", {"kind", "code", "upstream_status", "rpc_code", "quota_scope",
                              "retry_after", "cooldown_seconds", "daily_exhausted_estimate", "cooldown_disabled"}},
         {"upstream_retry", {"code", "upstream_status", "rpc_code", "quota_scope",
@@ -231,6 +232,30 @@ json::object config_part(const Config &config) {
     }
     return out;
 }
+json::object proxy_pool_part(const Config &config, const json::object &live) {
+    auto nonneg = [](const json::object &obj, std::string_view key, std::uint64_t fallback) -> std::uint64_t {
+        if (auto value = obj.if_contains(key)) {
+            if (value->is_uint64()) return value->as_uint64();
+            if (value->is_int64() && value->as_int64() >= 0) return static_cast<std::uint64_t>(value->as_int64());
+        }
+        return fallback;
+    };
+    std::uint64_t enabled_count = 0;
+    for (const auto &entry : config.proxy_pool.proxies)
+        if (entry.enabled) ++enabled_count;
+    bool enabled = config.proxy_pool.enabled;
+    if (auto value = live.if_contains("enabled"); value && value->is_bool()) enabled = value->as_bool();
+    std::string policy = config.proxy_pool.failover_policy == "sticky_failover" ? "sticky_failover" : "strict";
+    if (auto value = live.if_contains("failover_policy");
+        value && value->is_string() && (value->as_string() == "strict" || value->as_string() == "sticky_failover"))
+        policy = std::string(value->as_string());
+    return {{"enabled", enabled},
+            {"failover_policy", std::move(policy)},
+            {"count", nonneg(live, "count", config.proxy_pool.proxies.size())},
+            {"enabled_count", nonneg(live, "enabled_count", enabled_count)},
+            {"healthy_count", nonneg(live, "healthy_count", 0)},
+            {"unhealthy_count", nonneg(live, "unhealthy_count", 0)}};
+}
 json::object events_part(const json::object &events) {
     json::object out;
     copy(out, events, {"since"});
@@ -359,6 +384,7 @@ json::object safe_report(const DiagnosticsSources &sources) {
             {"runtime", runtime_part(sources.runtime)},
             {"browser", browser_part(sources.browser)},
             {"config", config_part(sources.config)},
+            {"proxy_pool", proxy_pool_part(sources.config, sources.proxy_pool)},
             {"events", events_part(sources.events)},
             {"accounts", std::move(accounts)},
             {"recent", std::move(recent)},

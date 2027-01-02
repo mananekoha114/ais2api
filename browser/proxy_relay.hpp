@@ -10,6 +10,7 @@
 #include <boost/asio.hpp>
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -61,6 +62,7 @@ public:
         std::lock_guard lock(mutex_);
         return last_error_;
     }
+    std::uint64_t failures() const noexcept { return failures_.load(std::memory_order_relaxed); }
     std::size_t tunnels() const { return tunnels_.load(); }
 
 private:
@@ -102,6 +104,7 @@ private:
     std::chrono::milliseconds half_close_timeout_;
     // Destroyed after io_, whose pending coroutines still decrement it.
     std::atomic<std::size_t> tunnels_{0};
+    std::atomic<std::uint64_t> failures_{0};
     mutable std::mutex mutex_;
     std::string last_error_;
     ProxyEndpoint upstream_;
@@ -112,6 +115,7 @@ private:
     void record(std::string reason) {
         std::lock_guard lock(mutex_);
         last_error_ = std::move(reason);
+        failures_.fetch_add(1, std::memory_order_relaxed);
     }
     boost::asio::awaitable<void> accept() {
         for (;;) {

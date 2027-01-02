@@ -9,7 +9,12 @@
 #include <boost/beast.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <array>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <thread>
+#include <vector>
 using namespace ais2api;
 namespace net = boost::asio;
 namespace http = boost::beast::http;
@@ -32,7 +37,8 @@ struct AdminServer {
     std::string importer = "synthetic-import-" + random_hex(12);
     std::jthread thread;
     std::exception_ptr failure;
-    explicit AdminServer(bool enabled = true) {
+    explicit AdminServer(bool enabled = true, std::unique_ptr<GenerationBackend> custom_backend = {},
+                         std::function<void(Config &)> customize = {}) {
         net::io_context io; tcp::acceptor port(io, {tcp::v4(), 0});
         config.port = port.local_endpoint().port(); port.close();
         config.data_dir = directory / "data"; config.config_file = directory / "config.json";
@@ -40,10 +46,12 @@ struct AdminServer {
         config.cookie_import_key = importer; config.configured_models = {"synthetic"};
         config.admin_origins = {"https://allowed.example"};
         config.catalogs.pricing_url.clear(); config.catalogs.quota_url.clear();
+        if (customize) customize(config);
         fs::create_directories(directory);
         atomic_write(config.config_file, json::serialize(config.to_json(true)), true);
-        thread = std::jthread([this] {
-            try { serve_with_backend(config, std::make_unique<AdminBackend>()); }
+        auto backend_ptr = custom_backend ? std::move(custom_backend) : std::make_unique<AdminBackend>();
+        thread = std::jthread([this, backend_ptr = std::move(backend_ptr)]() mutable {
+            try { serve_with_backend(config, std::move(backend_ptr)); }
             catch (...) { failure = std::current_exception(); }
         });
         bool ready = false;
@@ -698,4 +706,555 @@ TEST_CASE("management HTTP logs support tail, filters, tail_bytes, push SSE, cap
     REQUIRE(stream.until("config_saved", 2s));
     const auto latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - before).count();
     CHECK(latency_ms < 1500);
+}
+
+namespace {
+class LoopbackHttpProxy {
+  public:
+    explicit LoopbackHttpProxy(int status_code)
+        : acceptor_(io_, {net::ip::make_address("127.0.0.1"), 0}), status_code_(status_code) {
+        accept_next();
+        thread_ = std::jthread([this] { io_.run(); });
+    }
+    ~LoopbackHttpProxy() {
+        set_hold(false);
+        net::post(io_, [this] {
+            boost::system::error_code ignored;
+            acceptor_.close(ignored);
+        });
+        io_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    unsigned short port() const { return acceptor_.local_endpoint().port(); }
+    void set_hold(bool hold) {
+        std::vector<std::shared_ptr<tcp::socket>> to_reply;
+        {
+            std::lock_guard lock(mu_);
+            hold_ = hold;
+            if (!hold_) to_reply.swap(held_sockets_);
+        }
+        if (!to_reply.empty()) {
+            net::post(io_, [this, sockets = std::move(to_reply)] {
+                for (const auto &sock : sockets) write_reply(sock);
+            });
+        }
+    }
+    void reset_hits() {
+        std::lock_guard lock(mu_);
+        hits_ = 0;
+    }
+    bool wait_for_request(std::chrono::milliseconds timeout = 5000ms) {
+        std::unique_lock lock(mu_);
+        return cv_.wait_for(lock, timeout, [&] { return hits_ > 0; });
+    }
+
+  private:
+    void write_reply(const std::shared_ptr<tcp::socket> &sock) {
+        const int code = status_code_.load();
+        auto reply = std::make_shared<std::string>(
+            code == 200
+                ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                : "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        net::async_write(*sock, net::buffer(*reply),
+            [sock, reply](const boost::system::error_code &, std::size_t) {
+                boost::system::error_code ignored;
+                sock->shutdown(tcp::socket::shutdown_both, ignored);
+                sock->close(ignored);
+            });
+    }
+    void accept_next() {
+        auto sock = std::make_shared<tcp::socket>(io_);
+        acceptor_.async_accept(*sock, [this, sock](const boost::system::error_code &ec) {
+            if (ec) return;
+            accept_next();
+            auto req = std::make_shared<std::string>();
+            net::async_read_until(*sock, net::dynamic_buffer(*req, 8192), "\r\n\r\n",
+                [this, sock, req](const boost::system::error_code &rec, std::size_t) {
+                    if (rec) return;
+                    bool hold_now = false;
+                    {
+                        std::lock_guard lock(mu_);
+                        ++hits_;
+                        hold_now = hold_;
+                        if (hold_now) held_sockets_.push_back(sock);
+                    }
+                    cv_.notify_all();
+                    if (!hold_now) write_reply(sock);
+                });
+        });
+    }
+    net::io_context io_{1};
+    tcp::acceptor acceptor_;
+    std::atomic<int> status_code_{200};
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool hold_ = false;
+    std::size_t hits_ = 0;
+    std::vector<std::shared_ptr<tcp::socket>> held_sockets_;
+    std::jthread thread_;
+};
+
+class RecordingAdminBackend final : public GenerationBackend {
+  public:
+    explicit RecordingAdminBackend(std::shared_ptr<std::vector<std::string>> served,
+                                   std::shared_ptr<std::mutex> mu)
+        : served_(std::move(served)), mu_(std::move(mu)) {}
+    void generate(const Request &, const Account &account, const EventSink &emit, std::stop_token) override {
+        {
+            std::lock_guard lock(*mu_);
+            served_->push_back(account.id);
+        }
+        json::object chunk{
+            {"candidates",
+             json::array{json::object{
+                 {"content",
+                  json::object{{"role", "model"},
+                               {"parts", json::array{json::object{{"text", "served-" + account.id}}}}}},
+                 {"finishReason", "STOP"}}}}};
+        emit(GenerationEvent{GenerationEvent::Kind::chunk, std::move(chunk)});
+    }
+    json::array models(const Account &, std::stop_token = {}) override { return {}; }
+    json::object probe(const Account &, std::stop_token = {}) override { return {{"ok", true}}; }
+    json::object diagnostics() override { return {{"synthetic", true}}; }
+    void close() override {}
+
+  private:
+    std::shared_ptr<std::vector<std::string>> served_;
+    std::shared_ptr<std::mutex> mu_;
+};
+} // namespace
+
+TEST_CASE("management HTTP proxy pool status, check, diagnostics export, and strict scheduler filtering",
+          "[http][admin][proxy-pool]") {
+    LoopbackHttpProxy bad_proxy(502);
+    LoopbackHttpProxy good_proxy(200);
+    auto served = std::make_shared<std::vector<std::string>>();
+    auto served_mu = std::make_shared<std::mutex>();
+    AdminServer server(true, std::make_unique<RecordingAdminBackend>(served, served_mu));
+
+    // 1. Disabled/empty pool behavior & check payload validation.
+    {
+        auto status_res = server.get("/proxies");
+        REQUIRE(status_res.result_int() == 200);
+        const auto status_obj = object(status_res);
+        CHECK(status_obj.at("enabled") == false);
+        CHECK(status_obj.at("proxies").as_array().empty());
+
+        auto check_empty = server.send(http::verb::post, "/proxies/check", {});
+        REQUIRE(check_empty.result_int() == 200);
+        CHECK(object(check_empty).at("proxies").as_array().empty());
+
+        auto check_blank = server.send(http::verb::post, "/proxies/check", {{"proxy_id", ""}});
+        CHECK(check_blank.result_int() == 200);
+
+        auto check_missing = server.send(http::verb::post, "/proxies/check", {{"proxy_id", "missing"}});
+        CHECK(check_missing.result_int() == 404);
+        CHECK(check_missing.body().find("proxy_not_found") != std::string::npos);
+
+        auto check_unknown_field = server.send(http::verb::post, "/proxies/check", {{"extra", true}});
+        CHECK(check_unknown_field.result_int() == 400);
+        CHECK(check_unknown_field.body().find("invalid_command") != std::string::npos);
+
+        auto check_bad_type = server.send(http::verb::post, "/proxies/check", {{"proxy_id", 42}});
+        CHECK(check_bad_type.result_int() == 400);
+        CHECK(check_bad_type.body().find("invalid_command") != std::string::npos);
+    }
+
+    // 2. Hot-patch proxy_pool config (strict mode, threshold 1, loopback probe URL).
+    const std::string bad_url = "http://proxyuser:supersecretpass@127.0.0.1:" + std::to_string(bad_proxy.port());
+    const std::string good_url = "http://127.0.0.1:" + std::to_string(good_proxy.port());
+    const json::object pool_patch{
+        {"proxy_pool",
+         json::object{
+             {"enabled", true},
+             {"failover_policy", "strict"},
+             {"failure_threshold", 1},
+             {"recovery_seconds", 300},
+             {"health_check_interval_seconds", 0},
+             {"health_check_timeout_seconds", 5},
+             {"health_check_url", "http://127.0.0.1:80/probe"},
+             {"proxies",
+              json::array{
+                  json::object{{"id", "p-bad"}, {"name", "Bad Loopback"}, {"url", bad_url}, {"enabled", true}},
+                  json::object{{"id", "p-good"}, {"name", "Good Loopback"}, {"url", good_url}, {"enabled", true}},
+              }},
+         }}};
+    auto patch_res = server.send(http::verb::patch, "/config", pool_patch);
+    REQUIRE(patch_res.result_int() == 200);
+    CHECK(object(patch_res).at("applied") == true);
+    CHECK(object(patch_res).at("restart_required") == false);
+
+    // 3. Import two accounts and pin them via PATCH /api/admin/v1/accounts/{id}.
+    auto import_acc = [&](std::string name, std::string cookie_val) {
+        auto res = server.send(http::verb::post, "/accounts/import",
+                               {{"name", name}, {"input", "SAPISID=" + cookie_val}});
+        REQUIRE(res.result_int() == 200);
+        const auto body = object(res);
+        const auto &acc = body.at("accounts").as_array().front().as_object();
+        CHECK(acc.contains("proxy_id"));
+        CHECK(acc.contains("proxy_pinned"));
+        CHECK(acc.contains("effective_proxy_id"));
+        CHECK(acc.contains("proxy_status"));
+        return string_or(acc, "id");
+    };
+    const auto acc_bad = import_acc("bad-acct", "cookie-bad-1");
+    const auto acc_good = import_acc("good-acct", "cookie-good-2");
+
+    REQUIRE(server.send(http::verb::patch, "/accounts/" + acc_bad, {{"proxy_id", "p-bad"}}).result_int() == 200);
+    REQUIRE(server.send(http::verb::patch, "/accounts/" + acc_good, {{"proxy_id", "p-good"}}).result_int() == 200);
+    auto invalid_pin = server.send(http::verb::patch, "/accounts/" + acc_bad, {{"proxy_id", "no-such-proxy"}});
+    CHECK(invalid_pin.result_int() == 400);
+    CHECK(invalid_pin.body().find("invalid_proxy_id") != std::string::npos);
+
+    // 4. Verify GET /api/admin/v1/proxies redaction, credentials flag, and bound_accounts.
+    {
+        auto res = server.get("/proxies");
+        REQUIRE(res.result_int() == 200);
+        CHECK(res.body().find("supersecretpass") == std::string::npos);
+        CHECK(res.body().find("proxyuser") == std::string::npos);
+        const auto body = object(res);
+        CHECK(body.at("enabled") == true);
+        CHECK(string_or(body, "failover_policy") == "strict");
+        const auto &proxies = body.at("proxies").as_array();
+        REQUIRE(proxies.size() == 2);
+        const auto &p0 = proxies[0].as_object();
+        CHECK(string_or(p0, "id") == "p-bad");
+        CHECK(string_or(p0, "url_redacted") == "http://***@127.0.0.1:" + std::to_string(bad_proxy.port()));
+        CHECK(bool_or(p0, "has_credentials") == true);
+        CHECK(p0.at("bound_accounts") == 1);
+        const auto &p1 = proxies[1].as_object();
+        CHECK(string_or(p1, "id") == "p-good");
+        CHECK(bool_or(p1, "has_credentials") == false);
+        CHECK(p1.at("bound_accounts") == 1);
+    }
+
+    // 5. Verify GET /api/admin/v1/accounts exposes the 4 proxy fields.
+    auto find_acc = [](const json::array &arr, std::string_view id) -> json::object {
+        for (const auto &item : arr) {
+            if (string_or(item.as_object(), "id") == id) return item.as_object();
+        }
+        return {};
+    };
+    {
+        const auto accs = object(server.get("/accounts")).at("accounts").as_array();
+        const auto bad_view = find_acc(accs, acc_bad);
+        CHECK(string_or(bad_view, "proxy_id") == "p-bad");
+        CHECK(bool_or(bad_view, "proxy_pinned") == true);
+        CHECK(string_or(bad_view, "effective_proxy_id") == "p-bad");
+        CHECK(string_or(bad_view, "proxy_status") == "unknown");
+    }
+
+    // 6. Active health check via POST /api/admin/v1/proxies/check.
+    {
+        auto check_res = server.send(http::verb::post, "/proxies/check", {});
+        REQUIRE(check_res.result_int() == 200);
+        const auto check_body = object(check_res);
+        const auto &proxies = check_body.at("proxies").as_array();
+        REQUIRE(proxies.size() == 2);
+        CHECK(string_or(proxies[0].as_object(), "status") == "unhealthy");
+        CHECK(string_or(proxies[1].as_object(), "status") == "healthy");
+
+        auto single_check = server.send(http::verb::post, "/proxies/check", {{"proxy_id", "p-good"}});
+        REQUIRE(single_check.result_int() == 200);
+        CHECK(string_or(object(single_check).at("proxies").as_array()[1].as_object(), "status") == "healthy");
+    }
+
+    // 7. Diagnostics summary and export include safe 6-field proxy_pool with zero URL/credential leakage.
+    {
+        auto diag_res = server.get("/diagnostics");
+        REQUIRE(diag_res.result_int() == 200);
+        CHECK(diag_res.body().find("supersecretpass") == std::string::npos);
+        CHECK(diag_res.body().find("proxyuser") == std::string::npos);
+        const auto diag = object(diag_res);
+        REQUIRE(diag.contains("proxy_pool"));
+        const auto &dpp = diag.at("proxy_pool").as_object();
+        CHECK(dpp.size() == 6);
+        CHECK(dpp.at("enabled") == true);
+        CHECK(string_or(dpp, "failover_policy") == "strict");
+        CHECK(dpp.at("count") == 2);
+        CHECK(dpp.at("enabled_count") == 2);
+        CHECK(dpp.at("healthy_count") == 1);
+        CHECK(dpp.at("unhealthy_count") == 1);
+        const std::string dpp_raw = json::serialize(dpp);
+        CHECK(dpp_raw.find("supersecretpass") == std::string::npos);
+        CHECK(dpp_raw.find("proxyuser") == std::string::npos);
+        CHECK(dpp_raw.find(std::to_string(bad_proxy.port())) == std::string::npos);
+        CHECK(dpp_raw.find(std::to_string(good_proxy.port())) == std::string::npos);
+
+        auto report_res = server.send(http::verb::post, "/diagnostics/export");
+        REQUIRE(report_res.result_int() == 200);
+        CHECK(report_res.body().find("supersecretpass") == std::string::npos);
+        CHECK(report_res.body().find("proxyuser") == std::string::npos);
+        CHECK(report_res.body().find(std::to_string(bad_proxy.port())) == std::string::npos);
+        CHECK(report_res.body().find(std::to_string(good_proxy.port())) == std::string::npos);
+        const auto report = object(report_res);
+        REQUIRE(report.contains("proxy_pool"));
+        const auto &pp = report.at("proxy_pool").as_object();
+        CHECK(pp.size() == 6);
+        CHECK(pp.at("enabled") == true);
+        CHECK(string_or(pp, "failover_policy") == "strict");
+        CHECK(pp.at("count") == 2);
+        CHECK(pp.at("enabled_count") == 2);
+        CHECK(pp.at("healthy_count") == 1);
+        CHECK(pp.at("unhealthy_count") == 1);
+    }
+
+    // 8. Strict scheduler skips acc_bad (preferred, unhealthy p-bad) and serves via acc_good (healthy p-good).
+    REQUIRE(server.send(http::verb::post, "/accounts/" + acc_bad + "/activate").result_int() == 200);
+    const std::string chat_body = json::serialize(json::object{
+        {"model", "synthetic"},
+        {"messages", json::array{json::object{{"role", "user"}, {"content", "hello"}}}}});
+    {
+        auto gen = server.call(http::verb::post, "/v1/chat/completions", chat_body, server.api);
+        REQUIRE(gen.result_int() == 200);
+        CHECK(gen.body().find("served-" + acc_good) != std::string::npos);
+        std::lock_guard lock(*served_mu);
+        REQUIRE(served->size() == 1);
+        CHECK((*served)[0] == acc_good);
+    }
+    // Verify acc_bad was never blamed or cooled down.
+    {
+        const auto accs = object(server.get("/accounts")).at("accounts").as_array();
+        const auto bad_view = find_acc(accs, acc_bad);
+        CHECK(bad_view.at("failures").as_array().empty());
+        CHECK(string_or(bad_view, "proxy_status") == "unhealthy");
+    }
+
+    // 9. When all eligible accounts have unhealthy pool proxies, return 503 proxy_pool_exhausted.
+    REQUIRE(server.send(http::verb::patch, "/accounts/" + acc_good, {{"proxy_id", "p-bad"}}).result_int() == 200);
+    {
+        auto gen = server.call(http::verb::post, "/v1/chat/completions", chat_body, server.api);
+        CHECK(gen.result_int() == 503);
+        CHECK(gen.body().find("proxy_pool_exhausted") != std::string::npos);
+        std::lock_guard lock(*served_mu);
+        CHECK(served->size() == 1);
+    }
+    {
+        const auto accs = object(server.get("/accounts")).at("accounts").as_array();
+        CHECK(find_acc(accs, acc_bad).at("failures").as_array().empty());
+        CHECK(find_acc(accs, acc_good).at("failures").as_array().empty());
+    }
+}
+
+TEST_CASE("management HTTP POST /proxies/check returns 429 on concurrent manual full check without blocking /ready",
+          "[http][admin][proxy-pool]") {
+    LoopbackHttpProxy slow_proxy(200);
+    AdminServer server(true, {}, [](Config &cfg) {
+        fs::create_directories(cfg.data_dir);
+        const auto fake_browser = cfg.data_dir / "fake-browser";
+        atomic_write(fake_browser, "placeholder", true);
+        cfg.browser_executable = fake_browser;
+    });
+
+    REQUIRE(server.send(http::verb::post, "/accounts/import",
+                        {{"name", "ready-acct"}, {"input", "SAPISID=cookie-ready-1"}})
+                .result_int() == 200);
+
+    const std::string slow_url = "http://127.0.0.1:" + std::to_string(slow_proxy.port());
+    const json::object pool_patch{
+        {"proxy_pool",
+         json::object{
+             {"enabled", true},
+             {"failover_policy", "strict"},
+             {"failure_threshold", 1},
+             {"recovery_seconds", 300},
+             {"health_check_interval_seconds", 0},
+             {"health_check_timeout_seconds", 5},
+             {"health_check_url", "http://127.0.0.1:80/probe"},
+             {"proxies",
+              json::array{
+                  json::object{{"id", "p-slow"}, {"name", "Slow Loopback"}, {"url", slow_url}, {"enabled", true}},
+              }},
+         }}};
+    REQUIRE(server.send(http::verb::patch, "/config", pool_patch).result_int() == 200);
+
+    slow_proxy.reset_hits();
+    slow_proxy.set_hold(true);
+
+    http::response<http::string_body> first_res;
+    std::jthread first_check([&] {
+        first_res = server.send(http::verb::post, "/proxies/check", {});
+    });
+    struct ReleaseOnExit {
+        LoopbackHttpProxy &proxy;
+        ~ReleaseOnExit() { proxy.set_hold(false); }
+    } release_guard{slow_proxy};
+
+    REQUIRE(slow_proxy.wait_for_request(5000ms));
+
+    // Second manual full check must immediately return 429 instead of queueing behind the first probe.
+    auto second_res = server.send(http::verb::post, "/proxies/check", {});
+    CHECK(second_res.result_int() == 429);
+    CHECK(second_res.body().find("proxy_check_in_progress") != std::string::npos);
+
+    // /ready (cold after config patch, runs on bg_pool_) and GET /proxies stay responsive.
+    auto ready_res = server.call(http::verb::get, "/ready");
+    CHECK(ready_res.result_int() == 200);
+    CHECK(object(ready_res).at("ready") == true);
+
+    auto status_res = server.get("/proxies");
+    CHECK(status_res.result_int() == 200);
+
+    slow_proxy.set_hold(false);
+    first_check.join();
+    REQUIRE(first_res.result_int() == 200);
+    const auto first_body = object(first_res);
+    const auto &first_proxies = first_body.at("proxies").as_array();
+    REQUIRE(first_proxies.size() == 1);
+    CHECK(string_or(first_proxies[0].as_object(), "status") == "healthy");
+
+    // Once the first check finishes, the manual full check slot is released for subsequent checks.
+    auto after_res = server.send(http::verb::post, "/proxies/check", {});
+    CHECK(after_res.result_int() == 200);
+}
+
+namespace {
+struct RetryProxyFailState {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::string fail_account_id;
+    bool entered_first_attempt = false;
+    bool release_first_attempt = false;
+    bool failed_once = false;
+    std::vector<std::string> served;
+};
+
+class RetryProxyFailBackend final : public GenerationBackend {
+  public:
+    explicit RetryProxyFailBackend(std::shared_ptr<RetryProxyFailState> state) : state_(std::move(state)) {}
+    void generate(const Request &, const Account &account, const EventSink &emit, std::stop_token) override {
+        bool should_fail = false;
+        {
+            std::unique_lock lock(state_->mu);
+            state_->served.push_back(account.id);
+            if (!state_->failed_once && account.id == state_->fail_account_id) {
+                state_->failed_once = true;
+                state_->entered_first_attempt = true;
+                state_->cv.notify_all();
+                state_->cv.wait_for(lock, 5000ms, [&] { return state_->release_first_attempt; });
+                should_fail = true;
+            }
+        }
+        if (should_fail) {
+            throw Error(502, "upstream_error", "simulated transport failure on unhealthy proxy");
+        }
+        json::object chunk{
+            {"candidates",
+             json::array{json::object{
+                 {"content",
+                  json::object{{"role", "model"},
+                               {"parts", json::array{json::object{{"text", "served-" + account.id}}}}}},
+                 {"finishReason", "STOP"}}}}};
+        emit(GenerationEvent{GenerationEvent::Kind::chunk, std::move(chunk)});
+    }
+    json::array models(const Account &, std::stop_token = {}) override { return {}; }
+    json::object probe(const Account &, std::stop_token = {}) override { return {{"ok", true}}; }
+    json::object diagnostics() override { return {{"synthetic", true}}; }
+    void close() override {}
+
+  private:
+    std::shared_ptr<RetryProxyFailState> state_;
+};
+} // namespace
+
+TEST_CASE("strict scheduler refreshes proxy exclusions before same-account retry and switches to healthy account",
+          "[http][admin][proxy-pool]") {
+    LoopbackHttpProxy bad_proxy(502);
+    LoopbackHttpProxy good_proxy(200);
+    auto state = std::make_shared<RetryProxyFailState>();
+    AdminServer server(true, std::make_unique<RetryProxyFailBackend>(state));
+
+    const std::string bad_url = "http://127.0.0.1:" + std::to_string(bad_proxy.port());
+    const std::string good_url = "http://127.0.0.1:" + std::to_string(good_proxy.port());
+    const json::object pool_patch{
+        {"proxy_pool",
+         json::object{
+             {"enabled", true},
+             {"failover_policy", "strict"},
+             {"failure_threshold", 1},
+             {"recovery_seconds", 300},
+             {"health_check_interval_seconds", 0},
+             {"health_check_timeout_seconds", 5},
+             {"health_check_url", "http://127.0.0.1:80/probe"},
+             {"proxies",
+              json::array{
+                  json::object{{"id", "p-bad"}, {"name", "Bad Loopback"}, {"url", bad_url}, {"enabled", true}},
+                  json::object{{"id", "p-good"}, {"name", "Good Loopback"}, {"url", good_url}, {"enabled", true}},
+              }},
+         }}};
+    REQUIRE(server.send(http::verb::patch, "/config", pool_patch).result_int() == 200);
+
+    auto import_acc = [&](std::string name, std::string cookie_val) {
+        auto res = server.send(http::verb::post, "/accounts/import",
+                               {{"name", name}, {"input", "SAPISID=" + cookie_val}});
+        REQUIRE(res.result_int() == 200);
+        return string_or(object(res).at("accounts").as_array().front().as_object(), "id");
+    };
+    const auto acc_1 = import_acc("retry-bad-acct", "cookie-retry-1");
+    const auto acc_2 = import_acc("retry-good-acct", "cookie-retry-2");
+    REQUIRE(server.send(http::verb::patch, "/accounts/" + acc_1, {{"proxy_id", "p-bad"}}).result_int() == 200);
+    REQUIRE(server.send(http::verb::patch, "/accounts/" + acc_2, {{"proxy_id", "p-good"}}).result_int() == 200);
+    REQUIRE(server.send(http::verb::post, "/accounts/" + acc_1 + "/activate").result_int() == 200);
+
+    {
+        std::lock_guard lock(state->mu);
+        state->fail_account_id = acc_1;
+    }
+
+    const std::string chat_body = json::serialize(json::object{
+        {"model", "synthetic"},
+        {"messages", json::array{json::object{{"role", "user"}, {"content", "hello"}}}}});
+
+    http::response<http::string_body> gen_res;
+    std::jthread gen_thread([&] {
+        gen_res = server.call(http::verb::post, "/v1/chat/completions", chat_body, server.api);
+    });
+    struct ReleaseBackend {
+        std::shared_ptr<RetryProxyFailState> state;
+        ~ReleaseBackend() {
+            std::lock_guard lock(state->mu);
+            state->release_first_attempt = true;
+            state->cv.notify_all();
+        }
+    } release_backend{state};
+
+    {
+        std::unique_lock lock(state->mu);
+        REQUIRE(state->cv.wait_for(lock, 5000ms, [&] { return state->entered_first_attempt; }));
+    }
+
+    // While acc_1's first attempt is in flight, mark p-bad unhealthy and p-good healthy.
+    auto check_res = server.send(http::verb::post, "/proxies/check", {});
+    REQUIRE(check_res.result_int() == 200);
+    const auto check_body = object(check_res);
+    const auto &checked = check_body.at("proxies").as_array();
+    REQUIRE(checked.size() == 2);
+    CHECK(string_or(checked[0].as_object(), "status") == "unhealthy");
+    CHECK(string_or(checked[1].as_object(), "status") == "healthy");
+
+    // Release acc_1 so it throws 502 upstream_error -> retry_same.
+    {
+        std::lock_guard lock(state->mu);
+        state->release_first_attempt = true;
+        state->cv.notify_all();
+    }
+
+    gen_thread.join();
+    REQUIRE(gen_res.result_int() == 200);
+    CHECK(gen_res.body().find("served-" + acc_2) != std::string::npos);
+
+    {
+        std::lock_guard lock(state->mu);
+        REQUIRE(state->served.size() == 2);
+        CHECK(state->served[0] == acc_1);
+        CHECK(state->served[1] == acc_2);
+    }
+
+    const auto accs = object(server.get("/accounts")).at("accounts").as_array();
+    for (const auto &item : accs) {
+        if (string_or(item.as_object(), "id") == acc_1) {
+            CHECK(item.as_object().at("failures").as_array().empty());
+            CHECK(string_or(item.as_object(), "proxy_status") == "unhealthy");
+        }
+    }
 }

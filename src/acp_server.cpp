@@ -7,6 +7,7 @@
 #include "ais2api/acp.hpp"
 #include "ais2api/backend_router.hpp"
 #include "ais2api/log_sources.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/vault.hpp"
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/post.hpp>
@@ -986,6 +987,10 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                     start_probe_import(server, sid, params);
                     return;
                 }
+                if (method == "domain.proxies.check") {
+                    start_proxies_check(server, sid, params);
+                    return;
+                }
                 if (method == "service.stop") {
                     send_frame(encode_json_frame(FrameType::rpc_response, sid,
                                                  ok_payload(json::object{{"status", "stopping"}})));
@@ -1084,6 +1089,13 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                 dispatch_bg_rpc(server, sid, [&server] { return server.host_.quotas_refresh(); });
                 return true;
             }
+            if (method == "domain.proxies.status") {
+                dispatch_bg_rpc(server, sid, [&server] {
+                    if (server.host_.proxies_status) return server.host_.proxies_status();
+                    return ProxyPool(server.host_.config()).snapshot(&server.host_.store());
+                });
+                return true;
+            }
             if (method == "domain.logs.sources") {
                 auto data_dir = cfg.data_dir;
                 dispatch_bg_rpc(server, sid,
@@ -1105,6 +1117,13 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
             if (method == "domain.diagnostics.summary") {
                 auto data_dir = cfg.data_dir;
                 dispatch_bg_rpc(server, sid, [&server, data_dir = std::move(data_dir)] {
+                    json::object proxy_pool;
+                    try {
+                        proxy_pool = server.host_.control({{"command", "proxy_pool.summary"}});
+                    } catch (const Error &e) {
+                        if (e.code != "unknown_command") throw;
+                        proxy_pool = ProxyPool(server.host_.config()).summary_json();
+                    }
                     return json::object{
                         {"version", version()},
                         {"build_mode", build_mode()},
@@ -1114,6 +1133,7 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                         {"config", server.host_.control({{"command", "config.show"}})},
                         {"stats", server.host_.control({{"command", "stats"}})},
                         {"events", server.host_.control({{"command", "diagnostics.events"}})},
+                        {"proxy_pool", std::move(proxy_pool)},
                         {"logs", log_sources(data_dir)},
                         {"google_verified", false}};
                 });
@@ -1743,6 +1763,50 @@ struct AcpServer::Impl : std::enable_shared_from_this<AcpServer::Impl> {
                             ok_payload(result ? std::move(*result) : json::object{})));
                     });
                 });
+        }
+
+        void start_proxies_check(Impl &server, std::uint32_t sid, const json::object &params) {
+            std::optional<std::string> proxy_id;
+            for (const auto &field : params) {
+                if (field.key() != "proxy_id")
+                    throw Error(400, "invalid_command", "Unknown proxy check field");
+                if (!field.value().is_string())
+                    throw Error(400, "invalid_command", "proxy_id must be a string");
+                if (!field.value().as_string().empty())
+                    proxy_id = std::string(field.value().as_string().data(),
+                                           field.value().as_string().size());
+            }
+            if (server.host_.proxies_check_async) {
+                std::weak_ptr<Session> weak_self = shared_from_this();
+                std::weak_ptr<Impl> weak_srv = owner_;
+                server.host_.proxies_check_async(
+                    std::move(proxy_id),
+                    [weak_self, weak_srv, sid](std::optional<json::object> result,
+                                               std::optional<Error> err) mutable {
+                        auto srv = weak_srv.lock();
+                        if (!srv || srv->stopped_) return;
+                        net::post(srv->io_, [weak_self, sid, result = std::move(result),
+                                             err = std::move(err)]() mutable {
+                            auto self = weak_self.lock();
+                            if (!self || self->closed_ || self->revoked_) return;
+                            if (err) {
+                                self->send_frame(encode_json_frame(FrameType::rpc_response, sid,
+                                                                   error_payload(*err)));
+                                return;
+                            }
+                            self->send_frame(encode_json_frame(
+                                FrameType::rpc_response, sid,
+                                ok_payload(result ? std::move(*result) : json::object{})));
+                        });
+                    });
+                return;
+            }
+            dispatch_bg_rpc(server, sid, [&server, proxy_id = std::move(proxy_id)] {
+                const auto id_view =
+                    proxy_id ? std::optional<std::string_view>(*proxy_id) : std::nullopt;
+                if (server.host_.proxies_check) return server.host_.proxies_check(id_view);
+                return ProxyPool(server.host_.config()).check_now(id_view, &server.host_.store());
+            });
         }
 
         std::weak_ptr<Impl> owner_;

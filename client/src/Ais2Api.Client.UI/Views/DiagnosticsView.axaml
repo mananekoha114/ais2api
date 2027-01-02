@@ -135,6 +135,15 @@
                         ErrorText="{Binding ProxyErrorText}">
           <TextBlock Classes="value" Text="{Binding ProxyModeText}" />
         </c:SettingsCard>
+        <c:SettingsCard Icon="globe"
+                        Header="{x:Static l:Tr.ProxyPoolDiagnosticsHeader}"
+                        Description="{Binding ProxyPoolDetailText}"
+                        IsVisible="{Binding HasProxyPoolDiagnostics}">
+          <StackPanel Classes="state">
+            <c:StatusDot Tone="{Binding ProxyPoolStatusTone}" />
+            <TextBlock Classes="value" Text="{Binding ProxyPoolStatusText}" />
+          </StackPanel>
+        </c:SettingsCard>
         <c:SettingsCard Icon="arrow_sync" Header="{x:Static l:Tr.CookieRefreshHeader}" Description="{x:Static l:Tr.CookieRefreshDescription}">
           <TextBlock Classes="value" Text="{Binding CookieRefreshText}" />
         </c:SettingsCard>

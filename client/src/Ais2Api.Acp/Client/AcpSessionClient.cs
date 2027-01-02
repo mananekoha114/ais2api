@@ -372,9 +372,10 @@ public sealed class AcpSessionClient : IAsyncDisposable
         TParams? parameters,
         JsonTypeInfo<TParams>? paramsTypeInfo,
         JsonTypeInfo<TResult> resultTypeInfo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeoutOverride = null)
     {
-        AcpRpcResponseEnvelope envelope = await CallRawAsync(method, parameters, paramsTypeInfo, cancellationToken)
+        AcpRpcResponseEnvelope envelope = await CallRawAsync(method, parameters, paramsTypeInfo, cancellationToken, timeoutOverride)
             .ConfigureAwait(false);
 
         if (envelope.Data is null || envelope.Data.Value.ValueKind == JsonValueKind.Null)
@@ -401,9 +402,10 @@ public sealed class AcpSessionClient : IAsyncDisposable
     public Task<TResult> CallAsync<TResult>(
         string method,
         JsonTypeInfo<TResult> resultTypeInfo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeoutOverride = null)
     {
-        return CallAsync<AcpEmptyParams, TResult>(method, null, null, resultTypeInfo, cancellationToken);
+        return CallAsync<AcpEmptyParams, TResult>(method, null, null, resultTypeInfo, cancellationToken, timeoutOverride);
     }
 
     /// <summary>
@@ -413,7 +415,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
         string method,
         TParams? parameters,
         JsonTypeInfo<TParams>? paramsTypeInfo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeoutOverride = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         IAcpTransport transport = EnsureConnectedTransport();
@@ -430,9 +433,10 @@ public sealed class AcpSessionClient : IAsyncDisposable
             TouchActivity();
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (_options.RpcTimeout > TimeSpan.Zero && _options.RpcTimeout != Timeout.InfiniteTimeSpan)
+            TimeSpan effectiveTimeout = timeoutOverride ?? _options.RpcTimeout;
+            if (effectiveTimeout > TimeSpan.Zero && effectiveTimeout != Timeout.InfiniteTimeSpan)
             {
-                timeoutCts.CancelAfter(_options.RpcTimeout);
+                timeoutCts.CancelAfter(effectiveTimeout);
             }
 
             AcpRpcResponseEnvelope response = await pending.ResponseTcs.Task

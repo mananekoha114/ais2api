@@ -84,6 +84,11 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
     /// <summary>The relay proxy's last error, shown under the proxy card; empty when there is none.</summary>
     [ObservableProperty] private string _proxyErrorText = string.Empty;
 
+    [ObservableProperty] private bool _hasProxyPoolDiagnostics;
+    [ObservableProperty] private string _proxyPoolStatusText = "—";
+    [ObservableProperty] private SemanticTone _proxyPoolStatusTone = SemanticTone.Neutral;
+    [ObservableProperty] private string _proxyPoolDetailText = string.Empty;
+
     [ObservableProperty] private string _cookieRefreshText = "—";
     [ObservableProperty] private string _modelDiscoveryText = "—";
     [ObservableProperty] private string _eventsSinceText = "—";
@@ -141,6 +146,7 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
         ProxyErrorText = string.IsNullOrEmpty(b?.Proxy?.RelayError)
             ? string.Empty
             : Tr.ProxyRelayError(b.Proxy.RelayError);
+        ApplyProxyPool(summary.ProxyPool);
         CookieRefreshText = GatewayFormatters.CookieRefreshLabel(b?.CookieRefresh);
         ModelDiscoveryText = GatewayFormatters.ModelDiscoveryLabel(b?.ModelDiscovery);
         EventsSinceText = summary.Events?.Since is > 0
@@ -167,6 +173,57 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
                         GatewayFormatters.FormatTimestamp(count.LastAt)));
                 }
             }
+        }
+    }
+
+    private void ApplyProxyPool(ProxyPoolDiagnosticsDto? pool)
+    {
+        if (pool is null)
+        {
+            HasProxyPoolDiagnostics = false;
+            ProxyPoolStatusText = "—";
+            ProxyPoolStatusTone = SemanticTone.Neutral;
+            ProxyPoolDetailText = string.Empty;
+            return;
+        }
+
+        HasProxyPoolDiagnostics = true;
+        string policyLabel = GatewayFormatters.ProxyFailoverPolicyShortLabel(pool.FailoverPolicy);
+        ProxyPoolDetailText = Tr.ProxyPoolDiagnosticsDetail(
+            policyLabel,
+            pool.Count,
+            pool.EnabledCount,
+            pool.HealthyCount,
+            pool.UnhealthyCount);
+
+        if (!pool.Enabled)
+        {
+            ProxyPoolStatusText = Tr.ProxyPoolDiagnosticsDisabled;
+            ProxyPoolStatusTone = SemanticTone.Neutral;
+        }
+        else if (pool.UnhealthyCount > 0)
+        {
+            ProxyPoolStatusText = pool.EnabledCount > 0 && pool.UnhealthyCount == pool.EnabledCount
+                ? Tr.ProxyPoolDiagnosticsNoHealthy
+                : Tr.ProxyPoolDiagnosticsDegraded(pool.HealthyCount, pool.EnabledCount, pool.UnhealthyCount);
+            ProxyPoolStatusTone = SemanticTone.Critical;
+        }
+        else if (pool.EnabledCount > 0 && pool.HealthyCount == pool.EnabledCount)
+        {
+            ProxyPoolStatusText = Tr.ProxyPoolDiagnosticsHealthy(pool.HealthyCount, pool.EnabledCount);
+            ProxyPoolStatusTone = SemanticTone.Success;
+        }
+        else if (pool.HealthyCount == 0 && pool.UnhealthyCount == 0)
+        {
+            ProxyPoolStatusText = pool.EnabledCount == 0
+                ? Tr.ProxyPoolDiagnosticsNoEnabled
+                : Tr.ProxyPoolDiagnosticsPending(pool.EnabledCount);
+            ProxyPoolStatusTone = SemanticTone.Neutral;
+        }
+        else
+        {
+            ProxyPoolStatusText = Tr.ProxyPoolDiagnosticsPartial(pool.HealthyCount, pool.EnabledCount);
+            ProxyPoolStatusTone = SemanticTone.Caution;
         }
     }
 

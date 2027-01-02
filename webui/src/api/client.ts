@@ -31,6 +31,9 @@ const REASONS: Record<string, string> = {
   identity_unverified: '无法确认 Cookie 对应的账号身份。',
   cookie_not_authenticated: 'Cookie 未登录或已失效。',
   cookie_region_blocked: '当前地区无法使用 AI Studio。',
+  region_blocked: '当前地区无法使用 AI Studio。',
+  cookie_account_unsupported: 'AI Studio 不支持此账号。',
+  account_unsupported: 'AI Studio 不支持此账号。',
   cookie_terms_required: 'AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请先用此账号在普通浏览器中登录 AI Studio 并同意，再重新导入。',
   terms_required: 'AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请用此账号在普通浏览器中登录 AI Studio 并同意，然后清除该账号的冷却。',
   cookie_browser_not_configured: '导入需要已配置的浏览器，请运行 ais2api doctor 检查。',
@@ -46,6 +49,10 @@ const REASONS: Record<string, string> = {
     '默认管理密码 admin 只能在本机或局域网内使用。请在本机或局域网内登录并修改密码，或在 config.json 中直接设置 admin_key。',
   admin_password_invalid: '新密码不符合要求：需 8–4096 个可见 ASCII 字符（不含空格），且不能是 admin 或与当前密码相同。',
   invalid_password: '请求格式无效：只需提供新密码。',
+  proxy_pool_exhausted: '代理池中没有可用的健康节点，请检查代理连通性或代理池策略。',
+  proxy_check_in_progress: '已有代理池检测正在运行，请稍后再试。',
+  invalid_proxy_id: '代理 ID 无效或不存在于当前代理池中。',
+  proxy_not_found: '代理池中未找到指定的代理节点。',
 }
 
 export function describeError(error: unknown): string {

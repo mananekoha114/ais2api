@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, runOperation } from './client'
+import { ApiError, api, describeError, runOperation } from './client'
 import { session, signIn, signOut } from '../stores/session'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -160,5 +160,16 @@ describe('runOperation sleep abort handling', () => {
     })
     // sleep() short-circuited without registering an abort listener
     expect(addSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('describeError proxy pool reason mapping', () => {
+  it('maps proxy pool reason codes to localized Chinese messages', () => {
+    expect(describeError(new ApiError('exhausted', 503, 'proxy_pool_exhausted'))).toContain('代理池中没有可用的健康节点')
+    expect(describeError(new ApiError('busy', 429, 'proxy_check_in_progress'))).toContain('已有代理池检测正在运行')
+    expect(describeError(new ApiError('invalid', 400, 'invalid_proxy_id'))).toContain('代理 ID 无效')
+    expect(describeError(new ApiError('missing', 404, 'proxy_not_found'))).toContain('未找到指定的代理节点')
+    expect(describeError(new ApiError('unsupported', 400, 'cookie_account_unsupported'))).toBe('AI Studio 不支持此账号。')
+    expect(describeError(new ApiError('blocked', 403, 'region_blocked'))).toBe('当前地区无法使用 AI Studio。')
   })
 })

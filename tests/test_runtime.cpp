@@ -231,6 +231,13 @@ TEST_CASE("child_overrides round-trips every non-version key of Config::to_json 
   modified.downloads.github_mirror = "https://mirror.example.com/gh";
   modified.catalogs.pricing_url = "";
   modified.catalogs.quota_url = "http://127.0.0.1:9001/quota.json";
+  modified.proxy_pool.enabled = true;
+  modified.proxy_pool.failover_policy = "sticky_failover";
+  modified.proxy_pool.health_check_interval_seconds = 600;
+  modified.proxy_pool.health_check_timeout_seconds = 25;
+  modified.proxy_pool.health_check_url = "http://127.0.0.1:9002/hc";
+  modified.proxy_pool.failure_threshold = 7;
+  modified.proxy_pool.recovery_seconds = 900;
   modified.model_aliases = json::object{{"fast", "gemini-2.5-flash"}};
   modified.configured_models = json::array{"gemini-2.5-flash"};
   modified.model_defaults =
@@ -249,9 +256,12 @@ TEST_CASE("child_overrides round-trips every non-version key of Config::to_json 
     CAPTURE(entry.key());
     REQUIRE(entry.value() != base_json.at(entry.key()));
     if (entry.key() == "limits" || entry.key() == "cooldown" ||
-        entry.key() == "downloads" || entry.key() == "catalogs") {
+        entry.key() == "downloads" || entry.key() == "catalogs" ||
+        entry.key() == "proxy_pool") {
       const auto &sub_base = base_json.at(entry.key()).as_object();
       for (const auto &sub : entry.value().as_object()) {
+        if (entry.key() == "proxy_pool" && sub.key() == "proxies")
+          continue;
         CAPTURE(sub.key());
         REQUIRE(sub.value() != sub_base.at(sub.key()));
       }

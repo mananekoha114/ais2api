@@ -365,6 +365,34 @@ public static class AcpSessionClientExtensions
     public static Task<JsonElement> ExportDiagnosticsAsync(this AcpSessionClient client, CancellationToken ct = default) =>
         client.CallAsync(AcpMethods.DiagnosticsExport, AcpJsonContext.Default.JsonElement, ct);
 
+    public static readonly TimeSpan DefaultSingleProxyCheckTimeout = TimeSpan.FromSeconds(90);
+    public static readonly TimeSpan DefaultFullProxyCheckTimeout = TimeSpan.FromSeconds(1020);
+
+    public static Task<ProxyPoolStatusDto> GetProxyPoolStatusAsync(
+        this AcpSessionClient client,
+        CancellationToken ct = default) =>
+        client.CallAsync(AcpMethods.ProxiesStatus, AcpJsonContext.Default.ProxyPoolStatusDto, ct);
+
+    public static Task<ProxyPoolStatusDto> CheckProxiesAsync(
+        this AcpSessionClient client,
+        string? proxyId = null,
+        CancellationToken ct = default,
+        TimeSpan? timeout = null)
+    {
+        TimeSpan effectiveTimeout = timeout ?? (string.IsNullOrEmpty(proxyId)
+            ? DefaultFullProxyCheckTimeout
+            : DefaultSingleProxyCheckTimeout);
+        return string.IsNullOrEmpty(proxyId)
+            ? client.CallAsync(AcpMethods.ProxiesCheck, AcpJsonContext.Default.ProxyPoolStatusDto, ct, effectiveTimeout)
+            : client.CallAsync(
+                AcpMethods.ProxiesCheck,
+                new ProxyCheckRequest { ProxyId = proxyId },
+                AcpJsonContext.Default.ProxyCheckRequest,
+                AcpJsonContext.Default.ProxyPoolStatusDto,
+                ct,
+                effectiveTimeout);
+    }
+
     public static Task<QueueSnapshotDto> GetQueueSnapshotAsync(this AcpSessionClient client, CancellationToken ct = default) =>
         client.CallAsync(AcpMethods.QueueSnapshot, AcpJsonContext.Default.QueueSnapshotDto, ct);
 

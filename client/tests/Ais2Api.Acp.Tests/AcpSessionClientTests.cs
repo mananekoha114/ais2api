@@ -962,6 +962,154 @@ public sealed class AcpSessionClientTests
         await serverT.DisposeAsync();
     }
 
+    [Fact]
+    public async Task ProxyPoolRpcs_AndAccountProxyUpdate_SendExactParamsAndDecodeResponses()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+        var recordedCalls = new List<(string Method, string? RawParams)>();
+
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+            for (int i = 0; i < 5; i++)
+            {
+                AcpFrame? frame = await serverT.ReadFrameAsync();
+                Assert.NotNull(frame);
+                AcpRpcRequestEnvelope req = JsonSerializer.Deserialize(frame.Value.Payload.Span, AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+                recordedCalls.Add((req.Method, req.Params?.GetRawText()));
+
+                AcpRpcResponseEnvelope resp = req.Method switch
+                {
+                    AcpMethods.ProxiesStatus or AcpMethods.ProxiesCheck => new AcpRpcResponseEnvelope
+                    {
+                        Ok = true,
+                        Data = JsonSerializer.SerializeToElement(
+                            new ProxyPoolStatusDto
+                            {
+                                Enabled = true,
+                                FailoverPolicy = "sticky_failover",
+                                HealthCheckIntervalSeconds = 300,
+                                Proxies =
+                                [
+                                    new ProxyNodeStatusDto
+                                    {
+                                        Id = "us-west",
+                                        Name = "US West",
+                                        UrlRedacted = "socks5://***@us-west.proxy.example.com:1080",
+                                        HasCredentials = true,
+                                        Enabled = true,
+                                        Status = "healthy",
+                                        LastLatencyMs = 64,
+                                        BoundAccounts = 1,
+                                    },
+                                ],
+                            },
+                            AcpJsonContext.Default.ProxyPoolStatusDto),
+                    },
+                    AcpMethods.AccountsUpdate => new AcpRpcResponseEnvelope
+                    {
+                        Ok = true,
+                        Data = JsonSerializer.SerializeToElement(
+                            new AccountDto { Id = "acc-1", Name = "Demo", ProxyId = string.Empty, ProxyPinned = false, ProxyStatus = "unassigned" },
+                            AcpJsonContext.Default.AccountDto),
+                    },
+                    _ => new AcpRpcResponseEnvelope { Ok = true },
+                };
+
+                await SendJsonAsync(serverT, AcpFrameType.RpcResponse, frame.Value.StreamId, resp, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+            }
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        await client.ConnectAsync();
+
+        ProxyPoolStatusDto status = await client.GetProxyPoolStatusAsync();
+        Assert.True(status.Enabled);
+        Assert.Equal("us-west", Assert.Single(status.Proxies).Id);
+
+        ProxyPoolStatusDto checkedAll = await client.CheckProxiesAsync();
+        Assert.Single(checkedAll.Proxies);
+
+        ProxyPoolStatusDto checkedOne = await client.CheckProxiesAsync("us-west");
+        Assert.Equal(64L, Assert.Single(checkedOne.Proxies).LastLatencyMs);
+
+        await client.UpdateAccountAsync(new AccountUpdateRequest { Id = "acc-1", Name = "Renamed" });
+        await client.UpdateAccountAsync(new AccountUpdateRequest { Id = "acc-1", ProxyId = string.Empty });
+
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(5, recordedCalls.Count);
+        Assert.Equal(AcpMethods.ProxiesStatus, recordedCalls[0].Method);
+        Assert.Equal(AcpMethods.ProxiesCheck, recordedCalls[1].Method);
+        Assert.True(recordedCalls[1].RawParams is null or "{}");
+        Assert.Equal(AcpMethods.ProxiesCheck, recordedCalls[2].Method);
+        Assert.Contains("\"proxy_id\":\"us-west\"", recordedCalls[2].RawParams);
+        Assert.Equal(AcpMethods.AccountsUpdate, recordedCalls[3].Method);
+        Assert.DoesNotContain("\"proxy_id\"", recordedCalls[3].RawParams ?? string.Empty);
+        Assert.Equal(AcpMethods.AccountsUpdate, recordedCalls[4].Method);
+        Assert.Contains("\"proxy_id\":\"\"", recordedCalls[4].RawParams);
+
+        await client.DisposeAsync();
+        await serverT.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task CheckProxiesAsync_HonorsTimeoutOverride_ExceedingShortSessionRpcTimeout()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+
+            // First call: delay 150ms (exceeds 50ms session RpcTimeout, succeeds under 5s override).
+            AcpFrame? first = await serverT.ReadFrameAsync();
+            Assert.NotNull(first);
+            await Task.Delay(150);
+            var okResp = new AcpRpcResponseEnvelope
+            {
+                Ok = true,
+                Data = JsonSerializer.SerializeToElement(
+                    new ProxyPoolStatusDto { Enabled = true, FailoverPolicy = "strict", Proxies = [] },
+                    AcpJsonContext.Default.ProxyPoolStatusDto),
+            };
+            await SendJsonAsync(serverT, AcpFrameType.RpcResponse, first.Value.StreamId, okResp, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+
+            // Second call: delay 300ms (exceeds 40ms override -> client times out).
+            AcpFrame? second = await serverT.ReadFrameAsync();
+            Assert.NotNull(second);
+            await Task.Delay(300);
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            RpcTimeout = TimeSpan.FromMilliseconds(50),
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        await client.ConnectAsync();
+
+        ProxyPoolStatusDto status = await client.CheckProxiesAsync("us-west", timeout: TimeSpan.FromSeconds(5));
+        Assert.True(status.Enabled);
+
+        await Assert.ThrowsAsync<TaskCanceledException>(
+            () => client.CheckProxiesAsync("us-west", timeout: TimeSpan.FromMilliseconds(40)));
+
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await client.DisposeAsync();
+        await serverT.DisposeAsync();
+    }
+
     private static ValueTask SendJsonAsync<T>(
         IAcpTransport transport,
         AcpFrameType type,

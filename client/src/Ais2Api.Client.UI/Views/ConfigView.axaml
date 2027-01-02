@@ -154,6 +154,186 @@
           </c:SettingsCard>
         </StackPanel>
 
+        <!-- Proxy pool (hot-reloadable) -->
+        <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionProxyPool}" />
+        <StackPanel Spacing="4">
+          <c:SettingsCard Icon="globe"
+                          Header="{x:Static l:Tr.ProxyPoolEnabledHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolEnabledDescription}">
+            <ToggleSwitch IsChecked="{Binding ProxyPoolEnabled}" AutomationProperties.Name="{x:Static l:Tr.ProxyPoolEnabledHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="branch"
+                          Header="{x:Static l:Tr.ProxyPoolFailoverPolicyHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolFailoverPolicyDescription}"
+                          ErrorText="{Binding FieldErrors[proxy_pool_failover_policy]}">
+            <ComboBox Classes="field"
+                      Width="280"
+                      ItemsSource="{Binding ProxyPoolFailoverPolicyOptions}"
+                      SelectedIndex="{Binding ProxyPoolFailoverPolicyIndex}"
+                      AutomationProperties.Name="{x:Static l:Tr.ProxyPoolFailoverPolicyHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="clock"
+                          Header="{x:Static l:Tr.ProxyPoolHealthCheckIntervalHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolHealthCheckIntervalDescription}"
+                          ErrorText="{Binding FieldErrors[proxy_pool_health_check_interval_seconds]}">
+            <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+              <NumericUpDown Classes="number" Minimum="0" Maximum="86400" Value="{Binding ProxyPoolHealthCheckIntervalSeconds}" AutomationProperties.Name="{x:Static l:Tr.ProxyPoolHealthCheckIntervalHeader}" />
+              <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+            </StackPanel>
+          </c:SettingsCard>
+          <c:SettingsCard Icon="timer"
+                          Header="{x:Static l:Tr.ProxyPoolHealthCheckTimeoutHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolHealthCheckTimeoutDescription}"
+                          ErrorText="{Binding FieldErrors[proxy_pool_health_check_timeout_seconds]}">
+            <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+              <NumericUpDown Classes="number" Minimum="1" Maximum="60" Value="{Binding ProxyPoolHealthCheckTimeoutSeconds}" AutomationProperties.Name="{x:Static l:Tr.ProxyPoolHealthCheckTimeoutHeader}" />
+              <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+            </StackPanel>
+          </c:SettingsCard>
+          <c:SettingsCard Icon="link"
+                          Header="{x:Static l:Tr.ProxyPoolHealthCheckUrlHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolHealthCheckUrlDescription}"
+                          ErrorText="{Binding FieldErrors[proxy_pool_health_check_url]}">
+            <TextBox Classes="field"
+                     Width="300"
+                     Text="{Binding ProxyPoolHealthCheckUrl}"
+                     PlaceholderText="https://www.gstatic.com/generate_204"
+                     AutomationProperties.Name="{x:Static l:Tr.ProxyPoolHealthCheckUrlHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="warning"
+                          Header="{x:Static l:Tr.ProxyPoolFailureThresholdHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolFailureThresholdDescription}"
+                          ErrorText="{Binding FieldErrors[proxy_pool_failure_threshold]}">
+            <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+              <NumericUpDown Classes="number" Minimum="1" Maximum="20" Value="{Binding ProxyPoolFailureThreshold}" AutomationProperties.Name="{x:Static l:Tr.ProxyPoolFailureThresholdHeader}" />
+              <TextBlock Text="{x:Static l:Tr.UnitTimes}" />
+            </StackPanel>
+          </c:SettingsCard>
+          <c:SettingsCard Icon="history"
+                          Header="{x:Static l:Tr.ProxyPoolRecoverySecondsHeader}"
+                          Description="{x:Static l:Tr.ProxyPoolRecoverySecondsDescription}"
+                          ErrorText="{Binding FieldErrors[proxy_pool_recovery_seconds]}">
+            <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+              <NumericUpDown Classes="number" Minimum="10" Maximum="86400" Value="{Binding ProxyPoolRecoverySeconds}" AutomationProperties.Name="{x:Static l:Tr.ProxyPoolRecoverySecondsHeader}" />
+              <TextBlock Text="{x:Static l:Tr.UnitSeconds}" />
+            </StackPanel>
+          </c:SettingsCard>
+          <c:SettingsExpander Icon="server"
+                              Header="{x:Static l:Tr.ProxyPoolNodesHeader}"
+                              Description="{Binding ProxyPoolStatusSummary}"
+                              IsExpanded="True">
+            <c:SettingsExpander.Content>
+              <Button Command="{Binding CheckAllProxiesCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <c:ProgressRing Width="14" Height="14" IsActive="{Binding IsCheckingProxyPool}" IsVisible="{Binding IsCheckingProxyPool}" />
+                  <c:FluentIcon Icon="pulse" IsVisible="{Binding !IsCheckingProxyPool}" />
+                  <TextBlock Text="{x:Static l:Tr.ProxyPoolCheckAll}" />
+                </StackPanel>
+              </Button>
+            </c:SettingsExpander.Content>
+            <c:SettingsCard ErrorText="{Binding FieldErrors[proxy_pool_proxies]}">
+              <c:SettingsCard.HeaderContent>
+                <StackPanel Spacing="10">
+                  <TextBlock Text="{x:Static l:Tr.ProxyPoolNodesEmptyHint}"
+                             Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                             IsVisible="{Binding !HasProxyPoolNodes}" />
+                  <ItemsControl ItemsSource="{Binding ProxyPoolRows}" IsVisible="{Binding HasProxyPoolNodes}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ConfigProxyNodeRowViewModel">
+                        <Border Background="{DynamicResource Ais.CardSecondaryBrush}"
+                                BorderBrush="{DynamicResource Ais.CardStrokeBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="12"
+                                Margin="0,0,0,8">
+                          <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <c:StatusDot Tone="{Binding StatusTone}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" />
+                                <TextBlock Classes="caption secondary tabular"
+                                           Text="{Binding StatusMetaText}"
+                                           VerticalAlignment="Center"
+                                           IsVisible="{Binding HasLiveStatus}" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <CheckBox Content="{x:Static l:Tr.ProxyPoolNodeEnabled}"
+                                          IsChecked="{Binding Enabled}"
+                                          VerticalAlignment="Center" />
+                                <Button Command="{Binding CheckCommand}"
+                                        ToolTip.Tip="{x:Static l:Tr.ProxyPoolCheckNode}"
+                                        AutomationProperties.Name="{x:Static l:Tr.ProxyPoolCheckNode}">
+                                  <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <c:ProgressRing Width="12" Height="12" IsActive="{Binding IsChecking}" IsVisible="{Binding IsChecking}" />
+                                    <c:FluentIcon Icon="pulse" IsVisible="{Binding !IsChecking}" />
+                                    <TextBlock Text="{x:Static l:Tr.ProxyPoolCheckNode}" />
+                                  </StackPanel>
+                                </Button>
+                                <Button Classes="icon"
+                                        Command="{Binding RemoveCommand}"
+                                        ToolTip.Tip="{x:Static l:Tr.ProxyPoolRemoveNode}"
+                                        AutomationProperties.Name="{x:Static l:Tr.ProxyPoolRemoveNode}">
+                                  <c:FluentIcon Icon="delete" />
+                                </Button>
+                              </StackPanel>
+                            </Grid>
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                              <TextBox Grid.Column="0"
+                                       Classes="mono"
+                                       Text="{Binding Id}"
+                                       PlaceholderText="{x:Static l:Tr.ProxyPoolNodeIdPlaceholder}"
+                                       AutomationProperties.Name="{x:Static l:Tr.ProxyPoolNodeIdPlaceholder}" />
+                              <TextBox Grid.Column="1"
+                                       Text="{Binding Name}"
+                                       PlaceholderText="{x:Static l:Tr.ProxyPoolNodeNamePlaceholder}"
+                                       AutomationProperties.Name="{x:Static l:Tr.ProxyPoolNodeNamePlaceholder}" />
+                            </Grid>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                              <TextBox Grid.Column="0"
+                                       Classes="mono"
+                                       Text="{Binding Url}"
+                                       PlaceholderText="{x:Static l:Tr.ProxyPoolNodeUrlPlaceholder}"
+                                       AutomationProperties.Name="{x:Static l:Tr.ProxyPoolNodeUrlPlaceholder}" />
+                              <ComboBox Grid.Column="1"
+                                        MinWidth="148"
+                                        ItemsSource="{Binding RelayModeOptions}"
+                                        SelectedIndex="{Binding RelayModeIndex}"
+                                        AutomationProperties.Name="{x:Static l:Tr.ProxyPoolNodeRelayHeader}" />
+                            </Grid>
+                            <TextBlock Text="{Binding CredentialHintText}"
+                                       Foreground="{DynamicResource Ais.TextSecondaryBrush}"
+                                       FontSize="{StaticResource Ais.FontSizeCaption}"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding HasCredentialHint}" />
+                            <TextBlock Text="{Binding LastError}"
+                                       Foreground="{DynamicResource Ais.CriticalBrush}"
+                                       FontSize="{StaticResource Ais.FontSizeCaption}"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding HasLastError}" />
+                            <TextBlock Text="{Binding ErrorMessage}"
+                                       Foreground="{DynamicResource Ais.CriticalBrush}"
+                                       FontSize="{StaticResource Ais.FontSizeCaption}"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding HasError}" />
+                          </StackPanel>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <Button HorizontalAlignment="Left"
+                          Command="{Binding AddProxyPoolNodeCommand}"
+                          IsEnabled="{Binding CanAddProxyPoolNode}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <c:FluentIcon Icon="add" />
+                      <TextBlock Text="{x:Static l:Tr.ProxyPoolAddNode}" />
+                    </StackPanel>
+                  </Button>
+                </StackPanel>
+              </c:SettingsCard.HeaderContent>
+            </c:SettingsCard>
+          </c:SettingsExpander>
+        </StackPanel>
+
         <!-- Security and access -->
         <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionSecurity}" />
         <StackPanel Spacing="4">

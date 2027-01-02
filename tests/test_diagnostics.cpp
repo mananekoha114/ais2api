@@ -44,6 +44,15 @@ DiagnosticsSources planted() {
                                      {"executable", "C:/Users/PlantedUser/camoufox.exe"}, {"setup_needed", false},
                                      {"bundle", {{"directory", "C:/Users/PlantedUser/bin"}, {"state", "installed"}}}}}};
     sources.config.proxy = "socks5://planted-user:planted-pass@planted-proxy-host:1080";
+    sources.config.proxy_pool.enabled = true;
+    sources.config.proxy_pool.failover_policy = "strict";
+    sources.config.proxy_pool.proxies = {
+        ProxyPoolEntry{"planted-pool-node", "Planted Node", "http://planted-user:planted-pass@planted-pool-host:8080", true, true},
+        ProxyPoolEntry{"planted-disabled-node", "Planted Disabled", "socks5://planted-disabled-host:1080", false, std::nullopt},
+    };
+    sources.proxy_pool = {{"enabled", true}, {"failover_policy", "strict"}, {"count", 2}, {"enabled_count", 1},
+                          {"healthy_count", 1}, {"unhealthy_count", 0},
+                          {"leaked_url", "http://planted-user:planted-pass@planted-pool-host:8080"}};
     sources.config.api_key = "sk-planted-api-key";
     sources.config.admin_key = "planted-admin-key";
     sources.config.data_dir = "C:/Users/PlantedUser/data";
@@ -81,6 +90,13 @@ TEST_CASE("the diagnostics report holds allowlisted fields only", "[diagnostics]
     CHECK(report.at("platform") == "windows-x64");
     CHECK(report.at("service").at("running") == true);
     CHECK(report.at("config").at("proxy") == "socks5");
+    CHECK(report.at("proxy_pool").at("enabled") == true);
+    CHECK(report.at("proxy_pool").at("failover_policy") == "strict");
+    CHECK(report.at("proxy_pool").at("count") == 2);
+    CHECK(report.at("proxy_pool").at("enabled_count") == 1);
+    CHECK(report.at("proxy_pool").at("healthy_count") == 1);
+    CHECK(report.at("proxy_pool").at("unhealthy_count") == 0);
+    CHECK_FALSE(report.at("proxy_pool").as_object().contains("leaked_url"));
     CHECK(report.at("runtime").at("camoufox").at("bundle_state") == "installed");
     CHECK(report.at("runtime").at("fpgen_model").at("state") == "installed");
     CHECK(report.at("runtime").at("deprecations").as_array().empty());

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <openssl/crypto.h>
 #include <boost/asio/ip/address.hpp>
 #include <cctype>
@@ -163,6 +164,16 @@ fs::path Config::default_directory() {
   return executable_path().parent_path();
 }
 json::object Config::to_json(bool portable_paths) const {
+  json::array proxy_pool_entries;
+  proxy_pool_entries.reserve(proxy_pool.proxies.size());
+  for (const auto &entry : proxy_pool.proxies) {
+    proxy_pool_entries.push_back(json::object{
+        {"id", entry.id},
+        {"name", entry.name},
+        {"url", entry.url},
+        {"enabled", entry.enabled},
+        {"relay", entry.relay ? json::value(*entry.relay) : json::value(nullptr)}});
+  }
   return {{"version", version},
           {"bind", bind},
           {"port", port},
@@ -221,6 +232,15 @@ json::object Config::to_json(bool portable_paths) const {
           {"catalogs",
            {{"pricing_url", catalogs.pricing_url},
             {"quota_url", catalogs.quota_url}}},
+          {"proxy_pool",
+           {{"enabled", proxy_pool.enabled},
+            {"failover_policy", proxy_pool.failover_policy},
+            {"health_check_interval_seconds", proxy_pool.health_check_interval_seconds},
+            {"health_check_timeout_seconds", proxy_pool.health_check_timeout_seconds},
+            {"health_check_url", proxy_pool.health_check_url},
+            {"failure_threshold", proxy_pool.failure_threshold},
+            {"recovery_seconds", proxy_pool.recovery_seconds},
+            {"proxies", std::move(proxy_pool_entries)}}},
           {"model_aliases", model_aliases},
           {"configured_models", configured_models},
           {"model_defaults", model_defaults},
@@ -427,6 +447,33 @@ Config Config::load(const fs::path &file, const json::object &overrides) {
       throw Error(400, "invalid_config", "AIS2API_CATALOGS must be an object");
     merge(e.at("catalogs").as_object(), catalogs_env);
   }
+  json::object proxy_pool_env;
+  for (auto pair : {std::pair{"AIS2API_PROXY_POOL_ENABLED", "enabled"},
+                    {"AIS2API_PROXY_POOL_HEALTH_CHECK_INTERVAL_SECONDS", "health_check_interval_seconds"},
+                    {"AIS2API_PROXY_POOL_HEALTH_CHECK_TIMEOUT_SECONDS", "health_check_timeout_seconds"},
+                    {"AIS2API_PROXY_POOL_FAILURE_THRESHOLD", "failure_threshold"},
+                    {"AIS2API_PROXY_POOL_RECOVERY_SECONDS", "recovery_seconds"}}) {
+    auto value = env(pair.first);
+    if (env_exists(pair.first)) {
+      try {
+        proxy_pool_env[pair.second] = json::parse(value);
+      } catch (...) {
+        throw Error(400, "invalid_config", "Invalid proxy_pool environment value");
+      }
+    }
+  }
+  for (auto pair : {std::pair{"AIS2API_PROXY_POOL_FAILOVER_POLICY", "failover_policy"},
+                    {"AIS2API_PROXY_POOL_HEALTH_CHECK_URL", "health_check_url"}}) {
+    if (env_exists(pair.first))
+      proxy_pool_env[pair.second] = env(pair.first);
+  }
+  if (!proxy_pool_env.empty()) {
+    if (!e.if_contains("proxy_pool"))
+      e["proxy_pool"] = json::object{};
+    if (!e.at("proxy_pool").is_object())
+      throw Error(400, "invalid_config", "proxy_pool must be an object");
+    merge(e.at("proxy_pool").as_object(), proxy_pool_env);
+  }
   merge(o, e);
   merge(o, overrides);
   auto result = parse_config(std::move(c), std::move(o));
@@ -444,9 +491,9 @@ static Config parse_config(Config c, json::object o) {
              "default_account_backend", "proxy", "browser_proxy_relay", "headless",
              "ignore_unsupported_parameters", "search_model_drop_functions",
              "expose_search_variants", "default_safety_threshold", "backend_failover_seconds",
-             "browser_idle_seconds", "limits", "cooldown", "downloads", "catalogs", "model_aliases",
-             "configured_models", "model_defaults", "tier_quotas", "request_retention_days",
-             "continuation_retry_enabled", "nonstream_keepalive_seconds"});
+             "browser_idle_seconds", "limits", "cooldown", "downloads", "catalogs", "proxy_pool",
+             "model_aliases", "configured_models", "model_defaults", "tier_quotas",
+             "request_retention_days", "continuation_retry_enabled", "nonstream_keepalive_seconds"});
   auto text = [&](const char *k) {
     if (!o.at(k).is_string())
       throw Error(400, "invalid_config", "Expected string: " + std::string(k));
@@ -523,8 +570,9 @@ static Config parse_config(Config c, json::object o) {
   c.request_retention_days = static_cast<unsigned>(retention);
   if (!o.at("limits").is_object() || !o.at("cooldown").is_object() ||
       !o.at("downloads").is_object() || !o.at("catalogs").is_object() ||
-      !o.at("model_aliases").is_object() || !o.at("configured_models").is_array() ||
-      !o.at("model_defaults").is_object() || !o.at("tier_quotas").is_object())
+      !o.at("proxy_pool").is_object() || !o.at("model_aliases").is_object() ||
+      !o.at("configured_models").is_array() || !o.at("model_defaults").is_object() ||
+      !o.at("tier_quotas").is_object())
     throw Error(400, "invalid_config", "Invalid configuration container");
   auto &l = o.at("limits").as_object();
   fields(l, {"request_bytes", "object_bytes", "relay_bytes", "queue_size",
@@ -600,6 +648,73 @@ static Config parse_config(Config c, json::object o) {
     throw Error(400, "invalid_config", "catalogs.quota_url must be a string");
   c.catalogs.pricing_url = std::string(cat.at("pricing_url").as_string());
   c.catalogs.quota_url = std::string(cat.at("quota_url").as_string());
+  auto &pp = o.at("proxy_pool").as_object();
+  fields(pp, {"enabled", "failover_policy", "health_check_interval_seconds",
+              "health_check_timeout_seconds", "health_check_url",
+              "failure_threshold", "recovery_seconds", "proxies"});
+  if (!pp.at("enabled").is_bool())
+    throw Error(400, "invalid_config", "proxy_pool.enabled must be boolean");
+  c.proxy_pool.enabled = pp.at("enabled").as_bool();
+  if (!pp.at("failover_policy").is_string())
+    throw Error(400, "invalid_config", "proxy_pool.failover_policy must be a string");
+  c.proxy_pool.failover_policy = std::string(pp.at("failover_policy").as_string());
+  const auto hc_interval = number(pp.at("health_check_interval_seconds"));
+  if (hc_interval && (hc_interval < 30 || hc_interval > 86400))
+    throw Error(400, "invalid_config", "proxy_pool.health_check_interval_seconds must be 0 or 30..86400");
+  c.proxy_pool.health_check_interval_seconds = static_cast<unsigned>(hc_interval);
+  const auto hc_timeout = number(pp.at("health_check_timeout_seconds"));
+  if (hc_timeout < 1 || hc_timeout > 60)
+    throw Error(400, "invalid_config", "proxy_pool.health_check_timeout_seconds must be 1..60");
+  c.proxy_pool.health_check_timeout_seconds = static_cast<unsigned>(hc_timeout);
+  if (!pp.at("health_check_url").is_string())
+    throw Error(400, "invalid_config", "proxy_pool.health_check_url must be a string");
+  c.proxy_pool.health_check_url = std::string(pp.at("health_check_url").as_string());
+  const auto fail_threshold = number(pp.at("failure_threshold"));
+  if (fail_threshold < 1 || fail_threshold > 20)
+    throw Error(400, "invalid_config", "proxy_pool.failure_threshold must be 1..20");
+  c.proxy_pool.failure_threshold = static_cast<unsigned>(fail_threshold);
+  const auto recovery = number(pp.at("recovery_seconds"));
+  if (recovery < 10 || recovery > 86400)
+    throw Error(400, "invalid_config", "proxy_pool.recovery_seconds must be 10..86400");
+  c.proxy_pool.recovery_seconds = static_cast<unsigned>(recovery);
+  if (!pp.at("proxies").is_array())
+    throw Error(400, "invalid_config", "proxy_pool.proxies must be an array");
+  const auto &pp_proxies = pp.at("proxies").as_array();
+  if (pp_proxies.size() > 64)
+    throw Error(400, "invalid_config", "proxy_pool.proxies permits at most 64 entries");
+  c.proxy_pool.proxies.clear();
+  c.proxy_pool.proxies.reserve(pp_proxies.size());
+  for (const auto &item : pp_proxies) {
+    if (!item.is_object())
+      throw Error(400, "invalid_config", "proxy_pool.proxies entries must be objects");
+    const auto &entry_obj = item.as_object();
+    fields(entry_obj, {"id", "name", "url", "enabled", "relay"});
+    ProxyPoolEntry entry;
+    const auto *id_val = entry_obj.if_contains("id");
+    if (!id_val || !id_val->is_string())
+      throw Error(400, "invalid_config", "proxy_pool.proxies entry requires string id");
+    entry.id = std::string(id_val->as_string());
+    if (const auto *name_val = entry_obj.if_contains("name")) {
+      if (!name_val->is_string())
+        throw Error(400, "invalid_config", "proxy_pool.proxies entry name must be a string");
+      entry.name = std::string(name_val->as_string());
+    }
+    const auto *url_val = entry_obj.if_contains("url");
+    if (!url_val || !url_val->is_string())
+      throw Error(400, "invalid_config", "proxy_pool.proxies entry requires string url");
+    entry.url = std::string(url_val->as_string());
+    if (const auto *enabled_val = entry_obj.if_contains("enabled")) {
+      if (!enabled_val->is_bool())
+        throw Error(400, "invalid_config", "proxy_pool.proxies entry enabled must be boolean");
+      entry.enabled = enabled_val->as_bool();
+    }
+    if (const auto *relay_val = entry_obj.if_contains("relay"); relay_val && !relay_val->is_null()) {
+      if (!relay_val->is_bool())
+        throw Error(400, "invalid_config", "proxy_pool.proxies entry relay must be boolean or null");
+      entry.relay = relay_val->as_bool();
+    }
+    c.proxy_pool.proxies.push_back(std::move(entry));
+  }
   c.model_aliases = o.at("model_aliases").as_object();
   c.configured_models = o.at("configured_models").as_array();
   c.model_defaults = o.at("model_defaults").as_object();
@@ -623,7 +738,8 @@ Config Config::patched(const json::object& patch) const {
   auto o = to_json();
   for (const auto& entry : patch) {
     if ((entry.key() == "limits" || entry.key() == "cooldown" ||
-         entry.key() == "downloads" || entry.key() == "catalogs") &&
+         entry.key() == "downloads" || entry.key() == "catalogs" ||
+         entry.key() == "proxy_pool") &&
         entry.value().is_object())
       merge(o.at(entry.key()).as_object(), entry.value().as_object());
     else
@@ -635,11 +751,44 @@ Config Config::patched(const json::object& patch) const {
   if (auto value = patch.if_contains("proxy"); value && value->is_string() &&
       has_redacted_proxy_credentials(std::string_view(value->as_string().data(), value->as_string().size())))
     throw Error(400, "invalid_config", "Redacted proxy credentials cannot be saved");
+  if (auto *pp_patch = patch.if_contains("proxy_pool"); pp_patch && pp_patch->is_object()) {
+    if (auto *proxies_patch = pp_patch->as_object().if_contains("proxies");
+        proxies_patch && proxies_patch->is_array()) {
+      auto &merged_proxies = o.at("proxy_pool").as_object().at("proxies").as_array();
+      for (auto &item : merged_proxies) {
+        if (!item.is_object()) continue;
+        auto &obj = item.as_object();
+        auto *url_val = obj.if_contains("url");
+        if (!url_val || !url_val->is_string()) continue;
+        std::string_view raw_url(url_val->as_string().data(), url_val->as_string().size());
+        if (!has_redacted_proxy_credentials(raw_url)) continue;
+        while (!raw_url.empty() && std::isspace(static_cast<unsigned char>(raw_url.front())))
+          raw_url.remove_prefix(1);
+        while (!raw_url.empty() && std::isspace(static_cast<unsigned char>(raw_url.back())))
+          raw_url.remove_suffix(1);
+        const auto *id_val = obj.if_contains("id");
+        bool preserved = false;
+        if (id_val && id_val->is_string()) {
+          const std::string_view entry_id(id_val->as_string().data(), id_val->as_string().size());
+          for (const auto &existing : proxy_pool.proxies) {
+            if (existing.id == entry_id && !has_redacted_proxy_credentials(existing.url) &&
+                redact_proxy_url(existing.url) == raw_url) {
+              *url_val = existing.url;
+              preserved = true;
+              break;
+            }
+          }
+        }
+        if (!preserved)
+          throw Error(400, "invalid_config", "Redacted proxy credentials cannot be saved");
+      }
+    }
+  }
   if (auto value = patch.if_contains("admin_key"); value && value->is_string() && !value->as_string().empty()) {
     const std::string_view next(value->as_string().data(), value->as_string().size());
     validate_admin_password(next, {});
   }
-  // Only limits, cooldown, downloads, and catalogs merge recursively. Model maps and arrays replace the old value.
+  // Only limits, cooldown, downloads, catalogs, and proxy_pool merge recursively. Model maps and arrays replace the old value.
   return parse_config(*this, std::move(o));
 }
 bool restart_required(const Config& previous, const Config& next) {
@@ -804,6 +953,48 @@ void Config::validate() const {
     throw Error(400, "invalid_config", "cooldown.probe_interval_seconds must be 0..3600");
   if (cooldown.congestion_window_seconds > 300)
     throw Error(400, "invalid_config", "cooldown.congestion_window_seconds must be 0..300");
+  if (proxy_pool.failover_policy != "strict" && proxy_pool.failover_policy != "sticky_failover")
+    throw Error(400, "invalid_config", "proxy_pool.failover_policy must be strict or sticky_failover");
+  if (proxy_pool.health_check_interval_seconds &&
+      (proxy_pool.health_check_interval_seconds < 30 || proxy_pool.health_check_interval_seconds > 86400))
+    throw Error(400, "invalid_config", "proxy_pool.health_check_interval_seconds must be 0 or 30..86400");
+  if (proxy_pool.health_check_timeout_seconds < 1 || proxy_pool.health_check_timeout_seconds > 60)
+    throw Error(400, "invalid_config", "proxy_pool.health_check_timeout_seconds must be 1..60");
+  if (!valid_remote_url(proxy_pool.health_check_url, true))
+    throw Error(400, "invalid_config",
+                "proxy_pool.health_check_url must be an HTTPS URL or a private/loopback HTTP URL without credentials or fragment");
+  if (proxy_pool.failure_threshold < 1 || proxy_pool.failure_threshold > 20)
+    throw Error(400, "invalid_config", "proxy_pool.failure_threshold must be 1..20");
+  if (proxy_pool.recovery_seconds < 10 || proxy_pool.recovery_seconds > 86400)
+    throw Error(400, "invalid_config", "proxy_pool.recovery_seconds must be 10..86400");
+  if (proxy_pool.proxies.size() > 64)
+    throw Error(400, "invalid_config", "proxy_pool.proxies permits at most 64 entries");
+  {
+    std::set<std::string_view> seen_proxy_ids;
+    for (const auto &entry : proxy_pool.proxies) {
+      if (!valid_proxy_id(entry.id))
+        throw Error(400, "invalid_config", "Invalid proxy_pool proxy id");
+      if (!seen_proxy_ids.insert(entry.id).second)
+        throw Error(400, "invalid_config", "Duplicate proxy_pool proxy id: " + entry.id);
+      if (entry.name.size() > 128)
+        throw Error(400, "invalid_config",
+                    "proxy_pool proxy \"" + entry.id + "\" name must be at most 128 bytes");
+      if (entry.url.empty())
+        throw Error(400, "invalid_config",
+                    "proxy_pool proxy \"" + entry.id + "\" url is required");
+      if (has_redacted_proxy_credentials(entry.url))
+        throw Error(400, "invalid_config",
+                    "Redacted proxy credentials cannot be saved for proxy_pool proxy \"" + entry.id + "\"");
+      const auto parsed = parse_proxy(entry.url);
+      if (!parsed)
+        throw Error(400, "invalid_config",
+                    "Invalid proxy_pool proxy url for \"" + entry.id + "\"");
+      if (entry.enabled && entry.relay.value_or(browser_proxy_relay) && !relay_supports(*parsed))
+        throw Error(400, "invalid_config",
+                    "proxy_pool proxy \"" + entry.id +
+                        "\" with relay enabled needs an http:// or socks5:// proxy URL");
+    }
+  }
 }
 std::optional<std::string> Config::authenticate(std::string_view secret) const {
   if (api_key.empty() || secret.empty() || secret.size() > 4096)

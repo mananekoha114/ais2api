@@ -43,6 +43,21 @@ public static partial class Tr
     public static string BrowserAdapterHeader => T("适配器状态", "Adapter status");
     public static string BrowserProxyHeader => T("浏览器代理", "Browser proxy");
     public static string BrowserProxyDescription => T("浏览器访问 AI Studio 的方式（proxy、browser_proxy_relay）", "How the browser reaches AI Studio (proxy, browser_proxy_relay)");
+    public static string ProxyPoolDiagnosticsHeader => T("多账号代理池", "Proxy pool");
+    public static string ProxyPoolDiagnosticsDisabled => T("未启用", "Disabled");
+    public static string ProxyPoolDiagnosticsNoEnabled => T("无已启用节点", "No enabled nodes");
+    public static string ProxyPoolDiagnosticsNoHealthy => T("无可用节点", "No healthy nodes");
+    public static string ProxyPoolDiagnosticsPending(int enabled) =>
+        T($"待检测（{enabled} 个启用）", $"Pending check ({enabled} enabled)");
+    public static string ProxyPoolDiagnosticsPartial(int healthy, int enabled) =>
+        T($"{healthy}/{enabled} 健康（部分待检测或降级）", $"{healthy}/{enabled} healthy (some degraded or unchecked)");
+    public static string ProxyPoolDiagnosticsHealthy(int healthy, int enabled) =>
+        T($"{healthy}/{enabled} 节点健康", $"{healthy}/{enabled} healthy");
+    public static string ProxyPoolDiagnosticsDegraded(int healthy, int enabled, int unhealthy) =>
+        T($"{healthy}/{enabled} 健康 · {unhealthy} 异常", $"{healthy}/{enabled} healthy · {unhealthy} unhealthy");
+    public static string ProxyPoolDiagnosticsDetail(string policy, int count, int enabledCount, int healthyCount, int unhealthyCount) =>
+        T($"策略：{policy} · 共 {count} 个节点（启用 {enabledCount}，健康 {healthyCount}，异常 {unhealthyCount}）",
+          $"Policy: {policy} · {count} total ({enabledCount} enabled, {healthyCount} healthy, {unhealthyCount} unhealthy)");
     public static string CookieRefreshHeader => T("Cookie 写回", "Cookie write-back");
     public static string CookieRefreshDescription => T("会话中被 Google 轮换的 Cookie 会写回账号，延长凭据有效期", "Cookies Google rotates during a session are saved back to the account, keeping it signed in longer");
     public static string ModelDiscoveryHeader => T("模型发现", "Model discovery");

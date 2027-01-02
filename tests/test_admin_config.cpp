@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Mana Nekoha (mananekoha114)
 // SPDX-License-Identifier: MPL-2.0
 #include "ais2api/management.hpp"
+#include "ais2api/proxy.hpp"
+#include "ais2api/runtime.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstdlib>
 #ifdef _WIN32
@@ -703,6 +705,389 @@ TEST_CASE("Batch D config knobs validate bounds, URLs, model_defaults, and env o
     CHECK(loaded.limits.admission_memory_bytes == 134217728);
     CHECK(loaded.limits.tool_registry_size == 256);
     CHECK(loaded.cooldown.terms_seconds == 900);
+}
+
+TEST_CASE("proxy_pool defaults, legacy load, validation, hot-reload, credential preservation, and env overrides",
+          "[config][admin][proxy-pool]") {
+    AdminDirectory dir;
+    const auto cfg_path = dir.path / "config.json";
+
+    // 1. Defaults (strict failover policy by default) & exact 8 JSON keys.
+    const Config defaults;
+    CHECK_FALSE(defaults.proxy_pool.enabled);
+    CHECK(defaults.proxy_pool.failover_policy == "strict");
+    CHECK(defaults.proxy_pool.health_check_interval_seconds == 300);
+    CHECK(defaults.proxy_pool.health_check_timeout_seconds == 10);
+    CHECK(defaults.proxy_pool.health_check_url == "https://www.gstatic.com/generate_204");
+    CHECK(defaults.proxy_pool.failure_threshold == 3);
+    CHECK(defaults.proxy_pool.recovery_seconds == 300);
+    CHECK(defaults.proxy_pool.proxies.empty());
+
+    const auto defaults_json = defaults.to_json();
+    REQUIRE(defaults_json.contains("proxy_pool"));
+    const auto &pp_json = defaults_json.at("proxy_pool").as_object();
+    CHECK(pp_json.size() == 8);
+    CHECK(pp_json.at("enabled") == false);
+    CHECK(pp_json.at("failover_policy") == "strict");
+    CHECK(pp_json.at("health_check_interval_seconds") == 300);
+    CHECK(pp_json.at("health_check_timeout_seconds") == 10);
+    CHECK(pp_json.at("health_check_url") == "https://www.gstatic.com/generate_204");
+    CHECK(pp_json.at("failure_threshold") == 3);
+    CHECK(pp_json.at("recovery_seconds") == 300);
+    CHECK(pp_json.at("proxies").as_array().empty());
+
+    // 2. Loading a legacy config file without "proxy_pool" applies defaults cleanly.
+    auto legacy_obj = Config::load(cfg_path).to_json(true);
+    legacy_obj.erase("proxy_pool");
+    atomic_write(cfg_path, json::serialize(legacy_obj), true);
+    auto cfg = Config::load(cfg_path);
+    CHECK_FALSE(cfg.proxy_pool.enabled);
+    CHECK(cfg.proxy_pool.failover_policy == "strict");
+    CHECK(cfg.proxy_pool.proxies.empty());
+
+    // 3. Patching, persistence round-trip, and hot-reload (restart_required == false).
+    auto pooled = cfg.patched({
+        {"proxy_pool",
+         json::object{
+             {"enabled", true},
+             {"failover_policy", "sticky_failover"},
+             {"health_check_interval_seconds", 0},
+             {"health_check_timeout_seconds", 15},
+             {"health_check_url", "http://127.0.0.1:8080/hc?v=1"},
+             {"failure_threshold", 5},
+             {"recovery_seconds", 120},
+             {"proxies",
+              json::array{
+                  json::object{{"id", "jp-1"},
+                               {"name", "Japan 1"},
+                               {"url", "http://user1:secret1@proxy1.example.com:8080"},
+                               {"enabled", true},
+                               {"relay", true}},
+                  json::object{{"id", "us-ipv6"},
+                               {"url", "socks5h://u2:p2@[2001:db8::1]:1080"},
+                               {"relay", nullptr}},
+                  json::object{{"id", "direct-https"},
+                               {"name", "HTTPS Proxy"},
+                               {"url", "https://proxy3.example.com:8443"},
+                               {"enabled", false},
+                               {"relay", false}},
+              }},
+         }},
+    });
+    CHECK_FALSE(restart_required(cfg, pooled));
+    CHECK(pooled.proxy_pool.enabled);
+    CHECK(pooled.proxy_pool.failover_policy == "sticky_failover");
+    CHECK(pooled.proxy_pool.health_check_interval_seconds == 0);
+    CHECK(pooled.proxy_pool.health_check_timeout_seconds == 15);
+    CHECK(pooled.proxy_pool.health_check_url == "http://127.0.0.1:8080/hc?v=1");
+    CHECK(pooled.proxy_pool.failure_threshold == 5);
+    CHECK(pooled.proxy_pool.recovery_seconds == 120);
+    REQUIRE(pooled.proxy_pool.proxies.size() == 3);
+    CHECK(pooled.proxy_pool.proxies[0].id == "jp-1");
+    CHECK(pooled.proxy_pool.proxies[0].name == "Japan 1");
+    CHECK(pooled.proxy_pool.proxies[0].url == "http://user1:secret1@proxy1.example.com:8080");
+    CHECK(pooled.proxy_pool.proxies[0].enabled);
+    CHECK(pooled.proxy_pool.proxies[0].relay == std::optional<bool>(true));
+    CHECK(pooled.proxy_pool.proxies[1].id == "us-ipv6");
+    CHECK(pooled.proxy_pool.proxies[1].name.empty());
+    CHECK(pooled.proxy_pool.proxies[1].enabled);
+    CHECK_FALSE(pooled.proxy_pool.proxies[1].relay.has_value());
+    CHECK(pooled.proxy_pool.proxies[2].relay == std::optional<bool>(false));
+    CHECK_FALSE(pooled.proxy_pool.proxies[2].enabled);
+
+    pooled.save();
+    const auto reloaded = Config::load(cfg_path);
+    CHECK(reloaded.proxy_pool.enabled);
+    CHECK(reloaded.proxy_pool.failover_policy == "sticky_failover");
+    REQUIRE(reloaded.proxy_pool.proxies.size() == 3);
+    CHECK(reloaded.proxy_pool.proxies[0].url == "http://user1:secret1@proxy1.example.com:8080");
+    CHECK(reloaded.proxy_pool.proxies[1].url == "socks5h://u2:p2@[2001:db8::1]:1080");
+
+    // Partial scalar patch merges recursively without dropping existing proxies.
+    const auto partial = pooled.patched({{"proxy_pool", json::object{{"recovery_seconds", 600}}}});
+    CHECK(partial.proxy_pool.recovery_seconds == 600);
+    CHECK(partial.proxy_pool.failover_policy == "sticky_failover");
+    CHECK(partial.proxy_pool.proxies.size() == 3);
+    CHECK_FALSE(restart_required(pooled, partial));
+
+    // 4. Redacted credential preservation vs rejection on mismatch.
+    const auto preserved = pooled.patched({
+        {"proxy_pool",
+         json::object{
+             {"proxies",
+              json::array{
+                  json::object{{"id", "jp-1"},
+                               {"name", "Japan Renamed"},
+                               {"url", "  http://***@proxy1.example.com:8080  "},
+                               {"enabled", false},
+                               {"relay", true}},
+                  json::object{{"id", "us-ipv6"},
+                               {"name", "US IPv6"},
+                               {"url", "socks5h://***@[2001:db8::1]:1080"},
+                               {"enabled", true},
+                               {"relay", nullptr}},
+              }},
+         }},
+    });
+    REQUIRE(preserved.proxy_pool.proxies.size() == 2);
+    CHECK(preserved.proxy_pool.proxies[0].name == "Japan Renamed");
+    CHECK_FALSE(preserved.proxy_pool.proxies[0].enabled);
+    CHECK(preserved.proxy_pool.proxies[0].url == "http://user1:secret1@proxy1.example.com:8080");
+    CHECK(preserved.proxy_pool.proxies[1].url == "socks5h://u2:p2@[2001:db8::1]:1080");
+
+    // Mismatched host/port with redacted credentials must be rejected.
+    try {
+        (void)pooled.patched({
+            {"proxy_pool",
+             json::object{
+                 {"proxies",
+                  json::array{json::object{{"id", "jp-1"}, {"url", "http://***@other.example.com:8080"}}}},
+             }},
+        });
+        FAIL("Expected mismatched redacted proxy URL to be rejected");
+    } catch (const Error &err) {
+        CHECK(err.status == 400);
+        CHECK(err.code == "invalid_config");
+    }
+    // New proxy ID with redacted credentials must be rejected.
+    CHECK_THROWS_AS(
+        pooled.patched({
+            {"proxy_pool",
+             json::object{
+                 {"proxies",
+                  json::array{json::object{{"id", "brand-new"}, {"url", "http://***@proxy1.example.com:8080"}}}},
+             }},
+        }),
+        Error);
+    // Existing credential-less entry patched with redacted credentials must be rejected.
+    CHECK_THROWS_AS(
+        pooled.patched({
+            {"proxy_pool",
+             json::object{
+                 {"proxies",
+                  json::array{json::object{{"id", "direct-https"},
+                                           {"url", "https://***@proxy3.example.com:8443"},
+                                           {"relay", false}}}},
+             }},
+        }),
+        Error);
+    // Direct validate() also rejects redacted credentials in proxy_pool.proxies.
+    Config direct_redacted = cfg;
+    direct_redacted.proxy_pool.proxies.push_back(
+        ProxyPoolEntry{"jp-1", "JP", "http://***@proxy1.example.com:8080", true, std::nullopt});
+    CHECK_THROWS_AS(direct_redacted.validate(), Error);
+
+    // 5. Validation bounds, duplicate/reserved IDs, invalid URLs, and relay compatibility.
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"failover_policy", "round_robin"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"failover_policy", ""}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"health_check_interval_seconds", 29}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"health_check_interval_seconds", 86401}}}}), Error);
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"health_check_interval_seconds", 30}}}}));
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"health_check_interval_seconds", 86400}}}}));
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"health_check_timeout_seconds", 0}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"health_check_timeout_seconds", 61}}}}), Error);
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"health_check_timeout_seconds", 1}}}}));
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"health_check_timeout_seconds", 60}}}}));
+    for (const auto *bad_hc : {"", "http://example.com/hc", "https://u:p@example.com/hc",
+                               "https://example.com/hc#frag", "ftp://example.com/hc"})
+        CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"health_check_url", bad_hc}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"failure_threshold", 0}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"failure_threshold", 21}}}}), Error);
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"failure_threshold", 1}}}}));
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"failure_threshold", 20}}}}));
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"recovery_seconds", 9}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"recovery_seconds", 86401}}}}), Error);
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"recovery_seconds", 10}}}}));
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"recovery_seconds", 86400}}}}));
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"unknown_field", 1}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", "bad"}}), Error);
+
+    // Duplicate ID, reserved IDs, invalid IDs, overlong name, empty/invalid URL, unknown entry key.
+    CHECK_THROWS_AS(
+        cfg.patched({{"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "dup"}, {"url", "http://127.0.0.1:8080"}},
+                                                json::object{{"id", "dup"}, {"url", "http://127.0.0.1:8081"}}}}}}}),
+        Error);
+    for (const auto *bad_id : {"", "auto", "AUTO", "direct", "DIRECT", "global", "Global", "bad/id", "bad id"})
+        CHECK_THROWS_AS(
+            cfg.patched({{"proxy_pool",
+                          json::object{{"proxies",
+                                        json::array{json::object{{"id", bad_id}, {"url", "http://127.0.0.1:8080"}}}}}}}),
+            Error);
+    CHECK_THROWS_AS(
+        cfg.patched({{"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"name", std::string(129, 'n')},
+                                                             {"url", "http://127.0.0.1:8080"}}}}}}}),
+        Error);
+    CHECK_NOTHROW(
+        cfg.patched({{"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"name", std::string(128, 'n')},
+                                                             {"url", "http://127.0.0.1:8080"}}}}}}}));
+    for (const auto *bad_url : {"", "ftp://proxy.example:21", "http=a:80;https=b:80", "http://proxy:99999"})
+        CHECK_THROWS_AS(
+            cfg.patched({{"proxy_pool",
+                          json::object{{"proxies",
+                                        json::array{json::object{{"id", "p1"}, {"url", bad_url}}}}}}}),
+            Error);
+    CHECK_THROWS_AS(
+        cfg.patched({{"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"url", "http://127.0.0.1:8080"},
+                                                             {"extra", true}}}}}}}),
+        Error);
+
+    // Relay compatibility: explicit relay=true rejects https/socks4; null inherits browser_proxy_relay.
+    CHECK_THROWS_AS(
+        cfg.patched({{"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"url", "socks4://proxy.example:1080"},
+                                                             {"relay", true}}}}}}}),
+        Error);
+    CHECK_THROWS_AS(
+        cfg.patched({{"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"url", "https://proxy.example:443"},
+                                                             {"relay", true}}}}}}}),
+        Error);
+    CHECK_THROWS_AS(
+        cfg.patched({{"browser_proxy_relay", true},
+                     {"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"url", "socks4://proxy.example:1080"},
+                                                             {"relay", nullptr}}}}}}}),
+        Error);
+    CHECK_NOTHROW(
+        cfg.patched({{"browser_proxy_relay", true},
+                     {"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "p1"},
+                                                             {"url", "socks4://proxy.example:1080"},
+                                                             {"relay", false}}}}}}}));
+
+    // Disabled incompatible entry with relay:null does NOT block enabling global browser_proxy_relay;
+    // enabling it rejects with error referencing the entry id without leaking credentials/URL.
+    CHECK_NOTHROW(
+        cfg.patched({{"browser_proxy_relay", true},
+                     {"proxy_pool",
+                      json::object{{"proxies",
+                                    json::array{json::object{{"id", "disabled-https"},
+                                                             {"url", "https://u_secret:p_secret@proxy.example:443"},
+                                                             {"enabled", false},
+                                                             {"relay", nullptr}}}}}}}));
+    try {
+        (void)cfg.patched({{"browser_proxy_relay", true},
+                           {"proxy_pool",
+                            json::object{{"proxies",
+                                          json::array{json::object{{"id", "enabled-https"},
+                                                                   {"url", "https://u_secret:p_secret@proxy.example:443"},
+                                                                   {"enabled", true},
+                                                                   {"relay", nullptr}}}}}}});
+        FAIL("Expected enabled https proxy with inherited relay to fail");
+    } catch (const Error &err) {
+        CHECK(err.status == 400);
+        CHECK(err.code == "invalid_config");
+        const std::string msg = err.what();
+        CHECK(msg.find("enabled-https") != std::string::npos);
+        CHECK(msg.find("u_secret") == std::string::npos);
+        CHECK(msg.find("p_secret") == std::string::npos);
+        CHECK(msg.find("proxy.example") == std::string::npos);
+    }
+    try {
+        (void)cfg.patched({{"proxy_pool",
+                            json::object{{"proxies",
+                                          json::array{json::object{{"id", "bad-url-node"},
+                                                                   {"url", "ftp://u_secret:p_secret@proxy.example:21"}}}}}}});
+        FAIL("Expected invalid proxy URL to fail with entry id");
+    } catch (const Error &err) {
+        CHECK(err.status == 400);
+        const std::string msg = err.what();
+        CHECK(msg.find("bad-url-node") != std::string::npos);
+        CHECK(msg.find("u_secret") == std::string::npos);
+        CHECK(msg.find("p_secret") == std::string::npos);
+    }
+
+    // Management config.show redacts proxy_pool.proxies[].url via redact_proxy_url
+    // and the redacted payload round-trips cleanly back into Config::patched().
+    {
+        Store store(dir.path / "data");
+        auto shown = manage(store, pooled, {{"command", "config.show"}});
+        const std::string serialized = json::serialize(shown);
+        CHECK(serialized.find("secret1") == std::string::npos);
+        CHECK(serialized.find("user1") == std::string::npos);
+        CHECK(serialized.find("u2:p2") == std::string::npos);
+        const auto &shown_proxies =
+            shown.at("config").as_object().at("proxy_pool").as_object().at("proxies").as_array();
+        REQUIRE(shown_proxies.size() == 3);
+        CHECK(shown_proxies[0].as_object().at("url") == "http://***@proxy1.example.com:8080");
+        CHECK(shown_proxies[1].as_object().at("url") == "socks5h://***@[2001:db8::1]:1080");
+        CHECK(shown_proxies[2].as_object().at("url") == "https://proxy3.example.com:8443");
+
+        const auto roundtripped =
+            pooled.patched({{"proxy_pool", json::object{{"proxies", shown_proxies}}}});
+        REQUIRE(roundtripped.proxy_pool.proxies.size() == 3);
+        CHECK(roundtripped.proxy_pool.proxies[0].url == "http://user1:secret1@proxy1.example.com:8080");
+        CHECK(roundtripped.proxy_pool.proxies[1].url == "socks5h://u2:p2@[2001:db8::1]:1080");
+        CHECK(roundtripped.proxy_pool.proxies[2].url == "https://proxy3.example.com:8443");
+    }
+
+    // Max 64 entries allowed; 65 rejected.
+    json::array max_entries;
+    for (int i = 0; i < 64; ++i)
+        max_entries.push_back(json::object{{"id", "node-" + std::to_string(i)}, {"url", "http://127.0.0.1:8080"}});
+    CHECK_NOTHROW(cfg.patched({{"proxy_pool", json::object{{"proxies", max_entries}}}}));
+    max_entries.push_back(json::object{{"id", "node-64"}, {"url", "http://127.0.0.1:8080"}});
+    CHECK_THROWS_AS(cfg.patched({{"proxy_pool", json::object{{"proxies", max_entries}}}}), Error);
+
+    // 6. All 7 proxy_pool environment variables in Config::load() and child_overrides().
+    cfg.save();
+    CompatibilityEnvironment env_en("AIS2API_PROXY_POOL_ENABLED");
+    CompatibilityEnvironment env_fp("AIS2API_PROXY_POOL_FAILOVER_POLICY");
+    CompatibilityEnvironment env_hc_int("AIS2API_PROXY_POOL_HEALTH_CHECK_INTERVAL_SECONDS");
+    CompatibilityEnvironment env_hc_to("AIS2API_PROXY_POOL_HEALTH_CHECK_TIMEOUT_SECONDS");
+    CompatibilityEnvironment env_hc_url("AIS2API_PROXY_POOL_HEALTH_CHECK_URL");
+    CompatibilityEnvironment env_ft("AIS2API_PROXY_POOL_FAILURE_THRESHOLD");
+    CompatibilityEnvironment env_rec("AIS2API_PROXY_POOL_RECOVERY_SECONDS");
+    env_en.set("true");
+    env_fp.set("sticky_failover");
+    env_hc_int.set("600");
+    env_hc_to.set("25");
+    env_hc_url.set("https://hc.example.com/ping?ok=1");
+    env_ft.set("7");
+    env_rec.set("900");
+    const auto from_env = Config::load(cfg_path);
+    CHECK(from_env.proxy_pool.enabled);
+    CHECK(from_env.proxy_pool.failover_policy == "sticky_failover");
+    CHECK(from_env.proxy_pool.health_check_interval_seconds == 600);
+    CHECK(from_env.proxy_pool.health_check_timeout_seconds == 25);
+    CHECK(from_env.proxy_pool.health_check_url == "https://hc.example.com/ping?ok=1");
+    CHECK(from_env.proxy_pool.failure_threshold == 7);
+    CHECK(from_env.proxy_pool.recovery_seconds == 900);
+
+    // Clear env vars so child_overrides compares effective against on-disk base cleanly.
+    env_en.set("");
+    env_fp.set("");
+    env_hc_int.set("");
+    env_hc_to.set("");
+    env_hc_url.set("");
+    env_ft.set("");
+    env_rec.set("");
+    const auto child_env = child_overrides(from_env);
+    CHECK(child_env.at("AIS2API_PROXY_POOL_ENABLED") == "true");
+    CHECK(child_env.at("AIS2API_PROXY_POOL_FAILOVER_POLICY") == "sticky_failover");
+    CHECK(child_env.at("AIS2API_PROXY_POOL_HEALTH_CHECK_INTERVAL_SECONDS") == "600");
+    CHECK(child_env.at("AIS2API_PROXY_POOL_HEALTH_CHECK_TIMEOUT_SECONDS") == "25");
+    CHECK(child_env.at("AIS2API_PROXY_POOL_HEALTH_CHECK_URL") == "https://hc.example.com/ping?ok=1");
+    CHECK(child_env.at("AIS2API_PROXY_POOL_FAILURE_THRESHOLD") == "7");
+    CHECK(child_env.at("AIS2API_PROXY_POOL_RECOVERY_SECONDS") == "900");
 }
 
 #ifdef _WIN32

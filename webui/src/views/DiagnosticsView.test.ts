@@ -96,3 +96,93 @@ it('shows bundled runtime sources for SpiderMonkey, Camoufox and fpgen', async (
   expect(text).toContain('随包内置 · 158.0.1-beta.41')
   expect(text).toContain('内嵌 · model-2/2026')
 })
+
+it('renders privacy-safe proxy_pool summary metrics when present and omits section when absent', async () => {
+  const withoutPool = await show()
+  expect(withoutPool.text()).not.toContain('故障切换策略')
+  withoutPool.unmount()
+  wrapper = undefined
+
+  backend.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === '/diagnostics'
+        ? {
+            ...diagnostics,
+            proxy_pool: {
+              enabled: true,
+              failover_policy: 'sticky_failover',
+              count: 5,
+              enabled_count: 4,
+              healthy_count: 3,
+              unhealthy_count: 1,
+            },
+          }
+        : {},
+    ),
+  )
+  const withPool = await show()
+  const text = withPool.text()
+  expect(text).toContain('代理池')
+  expect(text).toContain('已启用')
+  expect(text).toContain('粘性故障切换')
+  expect(text).toContain('4 / 5')
+  expect(text).toContain('健康节点')
+  expect(text).toContain('不可用节点')
+  expect(text).toContain('不包含任何代理地址、主机名或凭据')
+  // Any unhealthy node marks the proxy pool status dot critical.
+  const proxySection = withPool.findAll('section.settings-group').find((s) => s.text().includes('故障切换策略'))!
+  expect(proxySection.find('.info-grid > div:first-child .dot.critical').exists()).toBe(true)
+
+  // Raw JSON snapshot displays a sharing hint pointing users to diagnostic export.
+  await withPool.get('button.expander').trigger('click')
+  await flushPromises()
+  expect(withPool.text()).toContain('对外分享时请优先使用上方「导出报告」')
+  withPool.unmount()
+  wrapper = undefined
+
+  // Enabled with unknown/degraded nodes (healthy < enabled, 0 unhealthy) uses caution dot, not success.
+  backend.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === '/diagnostics'
+        ? {
+            ...diagnostics,
+            proxy_pool: {
+              enabled: true,
+              failover_policy: 'strict',
+              count: 2,
+              enabled_count: 2,
+              healthy_count: 1,
+              unhealthy_count: 0,
+            },
+          }
+        : {},
+    ),
+  )
+  const partialView = await show()
+  const partialSection = partialView.findAll('section.settings-group').find((s) => s.text().includes('故障切换策略'))!
+  expect(partialSection.find('.info-grid > div:first-child .dot.caution').exists()).toBe(true)
+  partialView.unmount()
+  wrapper = undefined
+
+  // Green dot only when enabled, enabled_count > 0, and every enabled node is healthy.
+  backend.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === '/diagnostics'
+        ? {
+            ...diagnostics,
+            proxy_pool: {
+              enabled: true,
+              failover_policy: 'strict',
+              count: 2,
+              enabled_count: 2,
+              healthy_count: 2,
+              unhealthy_count: 0,
+            },
+          }
+        : {},
+    ),
+  )
+  const healthyView = await show()
+  const healthySection = healthyView.findAll('section.settings-group').find((s) => s.text().includes('故障切换策略'))!
+  expect(healthySection.find('.info-grid > div:first-child .dot.success').exists()).toBe(true)
+})

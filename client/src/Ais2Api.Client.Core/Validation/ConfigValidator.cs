@@ -6,6 +6,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Localization;
@@ -30,7 +31,7 @@ public static class ConfigValidator
     public const ulong MinAdmissionMemoryBytes = 1024UL * 1024UL;
     public const ulong MaxUInt32Bytes = uint.MaxValue;
 
-    public static ConfigValidationResult Validate(GatewayConfigDto config)
+    public static ConfigValidationResult Validate(GatewayConfigDto config, GatewayConfigDto? baseline = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         var issues = new List<ConfigValidationIssue>();
@@ -317,6 +318,11 @@ public static class ConfigValidator
             {
                 issues.Add(new ConfigValidationIssue("cooldown.congestion_window_seconds", Range(0, 300)));
             }
+        }
+
+        if (config.ProxyPool is ProxyPoolConfigDto proxyPool)
+        {
+            ValidateProxyPool(proxyPool, config.BrowserProxyRelay ?? GatewayConfigDefaults.BrowserProxyRelay, baseline, issues);
         }
 
         return new ConfigValidationResult(issues);
@@ -607,17 +613,472 @@ public static class ConfigValidator
         }
     }
 
-    private static bool IsRelaySupportedProxy(string proxy)
+    public static bool IsValidProxyId(string? id)
     {
-        if (!Uri.TryCreate(proxy, UriKind.Absolute, out Uri? uri))
+        if (string.IsNullOrEmpty(id) || id.Length > 64)
         {
             return false;
         }
 
-        bool supportedScheme = string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) ||
-                               string.Equals(uri.Scheme, "socks5", StringComparison.OrdinalIgnoreCase);
-        return supportedScheme && !string.IsNullOrWhiteSpace(uri.Host) && uri.Port is >= 1 and <= 65535;
+        foreach (char ch in id)
+        {
+            bool ok = (ch >= 'A' && ch <= 'Z') ||
+                      (ch >= 'a' && ch <= 'z') ||
+                      (ch >= '0' && ch <= '9') ||
+                      ch is '.' or '_' or '-';
+            if (!ok)
+            {
+                return false;
+            }
+        }
+
+        return !id.Equals("auto", StringComparison.OrdinalIgnoreCase) &&
+               !id.Equals("direct", StringComparison.OrdinalIgnoreCase) &&
+               !id.Equals("global", StringComparison.OrdinalIgnoreCase);
     }
+
+    public static bool HasRedactedProxyCredentials(string? proxy)
+    {
+        if (string.IsNullOrWhiteSpace(proxy))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = proxy.AsSpan().Trim();
+        int schemeEnd = span.IndexOf("://", StringComparison.Ordinal);
+        ReadOnlySpan<char> authority = schemeEnd >= 0 ? span[(schemeEnd + 3)..] : span;
+        int end = authority.IndexOfAny('/', '?', '#');
+        if (end >= 0)
+        {
+            authority = authority[..end];
+        }
+
+        int at = authority.LastIndexOf('@');
+        return at >= 0 && authority[..at].Equals("***", StringComparison.Ordinal);
+    }
+
+    public static bool HasPlaintextProxyCredentials(string? proxy)
+    {
+        if (string.IsNullOrWhiteSpace(proxy))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = proxy.AsSpan().Trim();
+        int schemeEnd = span.IndexOf("://", StringComparison.Ordinal);
+        ReadOnlySpan<char> authority = schemeEnd >= 0 ? span[(schemeEnd + 3)..] : span;
+        int end = authority.IndexOfAny('/', '?', '#');
+        if (end >= 0)
+        {
+            authority = authority[..end];
+        }
+
+        int at = authority.LastIndexOf('@');
+        return at >= 0 && !authority[..at].Equals("***", StringComparison.Ordinal);
+    }
+
+    public static string RedactProxyUrl(string? proxy)
+    {
+        if (string.IsNullOrWhiteSpace(proxy))
+        {
+            return string.Empty;
+        }
+
+        string trimmed = proxy.Trim();
+        int schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+        int begin = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+        int end = trimmed.IndexOfAny(['/', '?', '#'], begin);
+        int searchEnd = end >= 0 ? end : trimmed.Length;
+        if (searchEnd > begin)
+        {
+            int at = trimmed.LastIndexOf('@', searchEnd - 1, searchEnd - begin);
+            if (at >= begin)
+            {
+                trimmed = string.Concat(trimmed.AsSpan(0, begin), "***", trimmed.AsSpan(at));
+            }
+        }
+
+        int query = trimmed.IndexOfAny(['?', '#']);
+        if (query >= 0)
+        {
+            trimmed = trimmed[..query];
+        }
+
+        return trimmed;
+    }
+
+    public static bool IsValidProxyUrl(string? proxy) =>
+        TryParseProxyUrl(proxy, out _, out _, out _, out _);
+
+    public static bool IsRelaySupportedProxy(string? proxy)
+    {
+        if (!TryParseProxyUrl(proxy, out string scheme, out int usernameByteCount, out int passwordByteCount, out bool hasCredentials))
+        {
+            return false;
+        }
+
+        if (string.Equals(scheme, "http", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return (string.Equals(scheme, "socks5", StringComparison.Ordinal) ||
+                string.Equals(scheme, "socks5h", StringComparison.Ordinal)) &&
+               usernameByteCount <= 255 &&
+               passwordByteCount <= 255 &&
+               (!hasCredentials || usernameByteCount > 0);
+    }
+
+    public static string? ValidateProxyPoolEntry(
+        ProxyPoolEntryDto entry,
+        bool globalBrowserProxyRelay,
+        IReadOnlyDictionary<string, string>? baselineUrlsById = null)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        string id = (entry.Id ?? string.Empty).Trim();
+        string name = entry.Name ?? string.Empty;
+        string url = (entry.Url ?? string.Empty).Trim();
+
+        if (!IsValidProxyId(id))
+        {
+            return Locale.T(
+                "节点 ID 需为 1–64 个 ASCII 字母、数字或 . _ -，且不能为保留名 auto / direct / global。",
+                "Node ID must be 1–64 ASCII letters, digits, '.', '_' or '-', and cannot be reserved (auto, direct, global).");
+        }
+
+        if (Encoding.UTF8.GetByteCount(name) > 128)
+        {
+            return Locale.T("节点名称不能超过 128 字节。", "Node name must be at most 128 bytes.");
+        }
+
+        if (url.Length == 0 || url.Length > 2048)
+        {
+            return Locale.T("请填写代理地址（最多 2048 字符）。", "Enter a proxy URL (at most 2048 characters).");
+        }
+
+        if (HasRedactedProxyCredentials(url))
+        {
+            bool preserved = baselineUrlsById is not null &&
+                             baselineUrlsById.TryGetValue(id, out string? existingUrl) &&
+                             string.Equals(existingUrl, url, StringComparison.Ordinal);
+            if (!preserved)
+            {
+                return Locale.T(
+                    "新增或修改地址的节点不能保存脱敏凭据（***@），请填写完整地址。",
+                    "Redacted credentials (***@) can't be saved for a new or modified node; enter the full proxy URL.");
+            }
+        }
+
+        if (!IsValidProxyUrl(url))
+        {
+            return Locale.T(
+                "代理地址无效：支持 http://、https://、socks4://、socks4a://、socks5://、socks5h://。",
+                "Invalid proxy URL: supported schemes are http://, https://, socks4://, socks4a://, socks5://, socks5h://.");
+        }
+
+        bool effectiveRelay = entry.Relay ?? globalBrowserProxyRelay;
+        if (entry.Enabled && effectiveRelay && !IsRelaySupportedProxy(url))
+        {
+            return Locale.T(
+                "启用本机代理转发时，代理必须使用 http://、socks5:// 或 socks5h://。",
+                "With local proxy relay enabled, the proxy URL must use http://, socks5://, or socks5h://.");
+        }
+
+        return null;
+    }
+
+    private static void ValidateProxyPool(
+        ProxyPoolConfigDto proxyPool,
+        bool globalBrowserProxyRelay,
+        GatewayConfigDto? baseline,
+        List<ConfigValidationIssue> issues)
+    {
+        if (proxyPool.FailoverPolicy is string policy && policy is not ("strict" or "sticky_failover"))
+        {
+            issues.Add(new ConfigValidationIssue(
+                "proxy_pool.failover_policy",
+                Locale.T("必须是 strict 或 sticky_failover。", "Must be strict or sticky_failover.")));
+        }
+
+        if (proxyPool.HealthCheckIntervalSeconds is int interval && interval != 0 && (interval < 30 || interval > 86400))
+        {
+            issues.Add(new ConfigValidationIssue(
+                "proxy_pool.health_check_interval_seconds",
+                Locale.T("必须是 0，或在 30–86400 之间。", "Must be 0 or 30–86400.")));
+        }
+
+        if (proxyPool.HealthCheckTimeoutSeconds is int timeout && (timeout < 1 || timeout > 60))
+        {
+            issues.Add(new ConfigValidationIssue("proxy_pool.health_check_timeout_seconds", Range(1, 60)));
+        }
+
+        if (proxyPool.HealthCheckUrl is string checkUrl && !IsValidRemoteUrl(checkUrl, allowQuery: true))
+        {
+            issues.Add(new ConfigValidationIssue(
+                "proxy_pool.health_check_url",
+                Locale.T(
+                    "必须是 https:// 地址或私网/回环 http:// 地址，且不能包含账密或片段。",
+                    "Must be an https:// URL or a private/loopback http:// URL without credentials or fragment.")));
+        }
+
+        if (proxyPool.FailureThreshold is int threshold && (threshold < 1 || threshold > 20))
+        {
+            issues.Add(new ConfigValidationIssue("proxy_pool.failure_threshold", Range(1, 20)));
+        }
+
+        if (proxyPool.RecoverySeconds is int recovery && (recovery < 10 || recovery > 86400))
+        {
+            issues.Add(new ConfigValidationIssue("proxy_pool.recovery_seconds", Range(10, 86400)));
+        }
+
+        if (proxyPool.Proxies is null)
+        {
+            return;
+        }
+
+        if (proxyPool.Proxies.Count > GatewayConfigDefaults.ProxyPoolMaxEntries)
+        {
+            issues.Add(new ConfigValidationIssue(
+                "proxy_pool.proxies",
+                Locale.T("代理池最多允许配置 64 个节点。", "At most 64 proxy pool entries are permitted.")));
+        }
+
+        var baselineById = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (ProxyPoolEntryDto existing in baseline?.ProxyPool?.Proxies ?? [])
+        {
+            string existingId = (existing.Id ?? string.Empty).Trim();
+            if (existingId.Length > 0)
+            {
+                baselineById[existingId] = (existing.Url ?? string.Empty).Trim();
+            }
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ProxyPoolEntryDto entry in proxyPool.Proxies)
+        {
+            string id = (entry.Id ?? string.Empty).Trim();
+            if (id.Length > 0 && !seenIds.Add(id))
+            {
+                issues.Add(new ConfigValidationIssue(
+                    "proxy_pool.proxies",
+                    Locale.T($"代理节点 ID 重复：{id}。", $"Duplicate proxy node ID: {id}.")));
+                continue;
+            }
+
+            string? entryError = ValidateProxyPoolEntry(entry, globalBrowserProxyRelay, baselineById);
+            if (entryError is not null)
+            {
+                string prefix = id.Length > 0 ? $"[{id}] " : string.Empty;
+                issues.Add(new ConfigValidationIssue("proxy_pool.proxies", prefix + entryError));
+            }
+        }
+    }
+
+    private static bool TryParseProxyUrl(
+        string? proxy,
+        out string scheme,
+        out int usernameByteCount,
+        out int passwordByteCount,
+        out bool hasCredentials)
+    {
+        scheme = string.Empty;
+        usernameByteCount = 0;
+        passwordByteCount = 0;
+        hasCredentials = false;
+
+        if (string.IsNullOrWhiteSpace(proxy))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> text = proxy.AsSpan().Trim();
+        if (text.Length == 0 || text.Length > 2048)
+        {
+            return false;
+        }
+
+        foreach (char ch in text)
+        {
+            if (ch <= 32 || ch >= 127)
+            {
+                return false;
+            }
+        }
+
+        int separator = text.IndexOf("://", StringComparison.Ordinal);
+        if (separator == 0)
+        {
+            return false;
+        }
+
+        if (separator > 0)
+        {
+            scheme = text[..separator].ToString().ToLowerInvariant();
+            if (scheme is not ("http" or "https" or "socks4" or "socks4a" or "socks5" or "socks5h"))
+            {
+                return false;
+            }
+
+            text = text[(separator + 3)..];
+        }
+        else
+        {
+            scheme = "http";
+        }
+
+        int pathStart = text.IndexOfAny('/', '?', '#');
+        ReadOnlySpan<char> authority = pathStart >= 0 ? text[..pathStart] : text;
+        ReadOnlySpan<char> rest = pathStart >= 0 ? text[pathStart..] : ReadOnlySpan<char>.Empty;
+        if (!rest.IsEmpty && !rest.Equals("/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        int at = authority.LastIndexOf('@');
+        if (at >= 0)
+        {
+            ReadOnlySpan<char> userinfo = authority[..at];
+            int colon = userinfo.IndexOf(':');
+            ReadOnlySpan<char> rawUser = colon >= 0 ? userinfo[..colon] : userinfo;
+            ReadOnlySpan<char> rawPass = colon >= 0 ? userinfo[(colon + 1)..] : ReadOnlySpan<char>.Empty;
+            if (!TryPercentDecodeByteCount(rawUser, out usernameByteCount) ||
+                !TryPercentDecodeByteCount(rawPass, out passwordByteCount))
+            {
+                return false;
+            }
+
+            hasCredentials = true;
+            authority = authority[(at + 1)..];
+        }
+
+        if (authority.IsEmpty)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> portSpan = ReadOnlySpan<char>.Empty;
+        if (authority[0] == '[')
+        {
+            int close = authority.IndexOf(']');
+            if (close <= 1)
+            {
+                return false;
+            }
+
+            ReadOnlySpan<char> host = authority.Slice(1, close - 1);
+            foreach (char ch in host)
+            {
+                bool ok = (ch >= '0' && ch <= '9') ||
+                          (ch >= 'a' && ch <= 'f') ||
+                          (ch >= 'A' && ch <= 'F') ||
+                          ch is ':' or '.';
+                if (!ok)
+                {
+                    return false;
+                }
+            }
+
+            ReadOnlySpan<char> afterBracket = authority[(close + 1)..];
+            if (!afterBracket.IsEmpty)
+            {
+                if (afterBracket[0] != ':' || afterBracket.Length == 1)
+                {
+                    return false;
+                }
+
+                portSpan = afterBracket[1..];
+            }
+        }
+        else
+        {
+            int colon = authority.IndexOf(':');
+            ReadOnlySpan<char> host = colon >= 0 ? authority[..colon] : authority;
+            if (colon >= 0)
+            {
+                portSpan = authority[(colon + 1)..];
+                if (portSpan.IsEmpty)
+                {
+                    return false;
+                }
+            }
+
+            if (host.IsEmpty || host.Length > 253)
+            {
+                return false;
+            }
+
+            foreach (char ch in host)
+            {
+                bool ok = (ch >= 'a' && ch <= 'z') ||
+                          (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9') ||
+                          ch is '.' or '-' or '_';
+                if (!ok)
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (!portSpan.IsEmpty)
+        {
+            uint port = 0;
+            foreach (char ch in portSpan)
+            {
+                if (ch < '0' || ch > '9')
+                {
+                    return false;
+                }
+
+                port = (port * 10u) + (uint)(ch - '0');
+                if (port > 65535u)
+                {
+                    return false;
+                }
+            }
+
+            if (port == 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryPercentDecodeByteCount(ReadOnlySpan<char> raw, out int byteCount)
+    {
+        int count = 0;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] != '%')
+            {
+                count++;
+                continue;
+            }
+
+            if (i + 2 >= raw.Length || HexValue(raw[i + 1]) < 0 || HexValue(raw[i + 2]) < 0)
+            {
+                byteCount = 0;
+                return false;
+            }
+
+            count++;
+            i += 2;
+        }
+
+        byteCount = count;
+        return true;
+    }
+
+    private static int HexValue(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        _ => -1,
+    };
 
     private static void ValidateModelDefaults(Dictionary<string, JsonElement> modelDefaults, List<ConfigValidationIssue> issues)
     {

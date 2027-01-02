@@ -17,7 +17,7 @@
 
 ### 自动升级与格式
 
-加载已有配置时，程序会补齐缺失的字段（包括 `limits`、`cooldown`、`downloads` 与 `catalogs` 内的子项），并统一为两空格缩进、每个字段一行的格式；已有的值与相对路径保持不变。配置无效或版本不受支持时拒绝启动，并且不改写文件。格式已经是最新时不会重写。配置版本号目前固定为 `1`。
+加载已有配置时，程序会补齐缺失的字段（包括 `limits`、`cooldown`、`downloads`、`catalogs` 与 `proxy_pool` 内的子项），并统一为两空格缩进、每个字段一行的格式；已有的值与相对路径保持不变。配置无效或版本不受支持时拒绝启动，并且不改写文件。格式已经是最新时不会重写。配置版本号目前固定为 `1`。
 
 ## 字段一览
 
@@ -46,8 +46,8 @@
 | `default_account_backend` | 字符串，`"auto"` | 热更新 | **新账号**与未单独指定后端的账号所使用的默认浏览器后端，Cookie 导入也用它验证，可选 `"auto"`、`"camoufox"`、`"spidermonkey"`。设为 `"auto"` 时，桌面与服务器默认运行 Camoufox，Termux/Android 在编译包含 SpiderMonkey 时默认运行进程内 SpiderMonkey（无需 `proot` 容器）；设为 `"spidermonkey"` 但当前构建不可用时自动回退为 `"camoufox"`。旧版配置中的 `browser_backend` 会在加载时自动迁移并移除（其中遗留 `"camoufox"` / `"cloakbrowser"` 会迁移为 `"auto"`，避免破坏 Termux/Android 默认行为）。`doctor` / `status` / `diagnostics` 仍输出解析后的 `browser_backend` 以保持向后兼容。已保存的账号各自记住自己的后端，修改此项不会改写它们，见 [按账号选择后端](browser.md#按账号选择后端)。 |
 | `backend_failover_seconds` | 0–604800，`21600` | 热更新 | `auto` 模式账号在就地重建会话后仍遇 403 且另一 Firefox 后端已就绪时，自动临时切换到另一后端的持续时长（秒，默认 6 小时）；设为 `0` 关闭自动切换。 |
 | `headless` | 布尔，`true` | 重启 | 是否以无界面模式运行浏览器。Linux 和 Termux 上的 Camoufox 总是有界面运行：为 `true` 时使用 Xvfb 虚拟显示，为 `false` 时使用桌面会话的显示（Termux 上为 Termux:X11），见 [Camoufox 后端](platforms.md#camoufox-后端)。 |
-| `proxy` | 字符串，`""` | 重启 | 上游代理，同时用于浏览器和服务端下载。 |
-| `browser_proxy_relay` | 布尔，`false` | 重启 | 开启本机转发代理，让浏览器能使用带用户名密码的 HTTP 或 SOCKS5 代理，详见下文。 |
+| `proxy` | 字符串，`""` | 重启 | 全局上游代理，用于未走代理池（或显式绑定 `"global"`）的浏览器与服务端下载。开启 `proxy_pool` 后各账号优先走对应代理池节点或 `"direct"`。 |
+| `browser_proxy_relay` | 布尔，`false` | 重启 | 开启本机转发代理，让浏览器能使用带用户名密码的 HTTP 或 SOCKS5 代理，详见下文；代理池节点 `relay` 为 `null` 时继承此项。 |
 | `browser_idle_seconds` | `0` 或 10–86400，`0` | 热更新 | 连续空闲多少秒后关闭浏览器以释放内存；`0` 表示不关闭。 |
 | `request_retention_days` | 1–3650，`90` | 热更新 | 已结束请求明细的保存天数；后台分批清理，累计用量和费用继续保留。 |
 
@@ -115,6 +115,37 @@
 | `probe_interval_seconds` | 0–3600，`20` | 热更新 | 全员处于临时冷却（`rate_limit_model`、`rate_limit_minute`、`permission_temporary`）时的受控探针间隔（秒）；`0` 表示关闭。到期后按最早到期优先放行 1 个账号自愈，绝不绕过 `rate_limit_day`、`terms_required`、`expired` 或 `disabled`。 |
 | `congestion_window_seconds` | 0–300，`30` | 热更新 | 检测 503/429 混出及多账号模糊 429 拥塞的模型级滑动窗口（秒）；`0` 表示关闭。命中拥塞时跳过或撤销待定模糊冷却，并在多账号拥塞时短路停止连坐切号。 |
 
+### 代理池 `proxy_pool`
+
+顶层可**热更新**配置节（保存或 `ais2api config reload` 后立即生效，无需重启），提供按账号出口隔离、自动粘性分配、显式固定出口与主动/被动健康检查。管理 API PATCH 按 `proxy_pool` 子项局部合并（`proxies` 数组整体替换）。
+
+| 字段 | 类型与默认值 | 生效方式 | 说明 |
+|---|---|---|---|
+| `enabled` | 布尔，`false` | 热更新 | 是否启用按账号代理池。关闭时仅保留显式固定为 `"direct"` 的账号直连，其余账号一律沿用全局 `proxy` 与 `browser_proxy_relay`。 |
+| `failover_policy` | 字符串，`"strict"` | 热更新 | 账号绑定节点不可用时的策略。`"strict"`（默认）按账号严格失败关闭、绝不静默更换账号出口 IP；调度器跳过出口不可用的账号，所有合格账号均无可用池代理时返回 `503 proxy_pool_exhausted`（**不冷却账号**）。`"sticky_failover"` 在内存中临时借用其他健康池节点而不覆盖持久化绑定，原主节点恢复健康后自动切回。 |
+| `health_check_interval_seconds` | `0` 或 30–86400，`300` | 热更新 | 后台周期主动健康检查间隔（秒）；`0` 表示关闭周期检查。当 `enabled` 为 `false`、间隔为 `0` 或没有已启用节点时，不产生任何空闲定时器唤醒。 |
+| `health_check_timeout_seconds` | 1–60，`10` | 热更新 | 单次主动健康探测的超时时间（秒）。 |
+| `health_check_url` | 字符串，`"https://www.gstatic.com/generate_204"` | 热更新 | 主动健康检查探测 URL。仅接受 `https://` 或本机/私网地址 `http://`（允许查询参数 `?`，禁止 URL 凭据与片段 `#`）。 |
+| `failure_threshold` | 1–20，`3` | 热更新 | 连续失败达到该次数后将节点标记为 `unhealthy`（未达阈值前为 `degraded`）。主动探测与实际请求被动失败共享计数，单次成功即清零并恢复为 `healthy`。 |
+| `recovery_seconds` | 10–86400，`300` | 热更新 | 节点标记为 `unhealthy` 后持续多少秒再重新具备自动恢复资格（秒）。 |
+| `proxies` | 对象数组（0–64 项），`[]` | 热更新 | 代理池节点列表，每项包含 `id`、`name`、`url`、`enabled`、`relay`，见下表。 |
+
+`proxy_pool.proxies` 单条节点字段：
+
+| 字段 | 类型与默认值 | 说明 |
+|---|---|---|
+| `id` | 字符串，必填 | 唯一节点标识，1–64 个字符，匹配 `^[A-Za-z0-9._-]+$`；不区分大小写禁止使用保留名 `auto`、`direct`、`global`。 |
+| `name` | 字符串，`""` | 可选的显示名称，最长 128 字节。 |
+| `url` | 字符串，必填 | 上游代理地址（1–2048 字节），支持 `http://`、`https://`、`socks4://`、`socks4a://`、`socks5://`、`socks5h://`（省略协议头如 `host:port` 时默认按 `http://` 解析）；管理输出中用户名与密码脱敏为 `***`。 |
+| `enabled` | 布尔，`true` | 是否启用该节点参与分配与健康检查。 |
+| `relay` | 布尔或 `null`，`null` | 单节点本机转发代理覆盖开关：`null` 继承全局 `browser_proxy_relay`，`true`/`false` 强制开启或关闭。启用且生效 `relay` 为 `true` 的节点，其 `url` 必须为 `http://`、`socks5://` 或 `socks5h://`。 |
+
+代理池行为要点：
+
+- **凭据脱敏与保存保留**：管理 API、`config show` 与 WebUI/客户端读取到的节点 `url` 会把凭据脱敏为 `scheme://***@host:port`。通过管理 API PATCH 更新 `proxy_pool.proxies` 时，若某个已存在 `id` 原样回传了与当前存储地址脱敏结果完全一致的 URL，服务端会自动保留原凭据；若对新建节点或已改动主机/端口/协议的节点提交含 `***@` 的脱敏地址，服务端拒绝保存并返回 `400 invalid_config`。
+- **账号绑定持久化**：账号与出口代理的绑定持久化保存在 `data/state.sqlite3` 的 `account_proxies` 表中，区分管理员显式固定（`pinned`）与首次使用时的自动粘性分配。`.ais2vault` 导出/导入仅保留显式固定的 `proxy_id`，不包含任何代理密码。
+- **双后端集成与健康日志**：SpiderMonkey 按生效代理 URL 隔离会话；Camoufox 在切换账号或配置导致生效代理 URL 或 `relay` 设置变化时自动重启浏览器与本机转发代理。节点在 `unknown`、`healthy`、`degraded`、`unhealthy` 之间状态变化时写入 `proxy_health_changed` 结构化日志（仅记录 `proxy_id`、前后状态、连续失败数与安全错误码，绝不记录代理地址或凭据）。
+
 ## 环境变量与命令行参数
 
 | 字段 | 环境变量 | 命令行参数 |
@@ -155,10 +186,11 @@
 | `limits.*` 各项 | `AIS2API_REQUEST_BYTES`、`AIS2API_OBJECT_BYTES`、`AIS2API_RELAY_BYTES`、`AIS2API_QUEUE_SIZE`、`AIS2API_QUEUE_SECONDS`、`AIS2API_RESPONSE_HEADER_SECONDS`、`AIS2API_GENERATION_SECONDS`、`AIS2API_STREAM_IDLE_SECONDS`、`AIS2API_MAX_ATTEMPTS`、`AIS2API_MAX_CONNECTIONS`、`AIS2API_HTTP_READ_SECONDS`、`AIS2API_ADMISSION_MEMORY_BYTES`、`AIS2API_TOOL_REGISTRY_SIZE` | `--request-bytes`、`--object-bytes`、`--relay-bytes`、`--queue-size`、`--queue-seconds`、`--response-header-seconds`、`--generation-seconds`、`--stream-idle-seconds`、`--max-attempts` |
 | `cooldown` | `AIS2API_COOLDOWN`（JSON 对象） | — |
 | `cooldown.*` 各项 | `AIS2API_COOLDOWN_ENABLED`、`AIS2API_COOLDOWN_MINUTE_SECONDS`、`AIS2API_COOLDOWN_MODEL_SECONDS`、`AIS2API_COOLDOWN_DAY_SECONDS`、`AIS2API_COOLDOWN_DAILY_RESET_ENABLED`、`AIS2API_COOLDOWN_PERMISSION_SECONDS`、`AIS2API_COOLDOWN_AUTH_SECONDS`、`AIS2API_COOLDOWN_TERMS_SECONDS`、`AIS2API_COOLDOWN_RESPECT_RETRY_AFTER`、`AIS2API_COOLDOWN_PROBE_INTERVAL_SECONDS`、`AIS2API_COOLDOWN_CONGESTION_WINDOW_SECONDS` | — |
+| `proxy_pool.*` 各项 | `AIS2API_PROXY_POOL_ENABLED`、`AIS2API_PROXY_POOL_FAILOVER_POLICY`、`AIS2API_PROXY_POOL_HEALTH_CHECK_INTERVAL_SECONDS`、`AIS2API_PROXY_POOL_HEALTH_CHECK_TIMEOUT_SECONDS`、`AIS2API_PROXY_POOL_HEALTH_CHECK_URL`、`AIS2API_PROXY_POOL_FAILURE_THRESHOLD`、`AIS2API_PROXY_POOL_RECOVERY_SECONDS` | — |
 
 说明：
 
-- 布尔与数字类环境变量按 JSON 解析，例如 `AIS2API_HEADLESS=false`、`AIS2API_PORT=18452`。
+- 布尔与数字类环境变量按 JSON 解析，例如 `AIS2API_HEADLESS=false`、`AIS2API_PORT=18452`、`AIS2API_PROXY_POOL_ENABLED=true`；字符串类（如 `AIS2API_PROXY_POOL_FAILOVER_POLICY`、`AIS2API_PROXY_POOL_HEALTH_CHECK_URL`）直接按字符串读取。节点列表 `proxy_pool.proxies` 请在 `config.json` 或管理接口中配置。
 - 单个标量环境变量（如 `AIS2API_COOLDOWN_*`、`AIS2API_GITHUB_MIRROR`、`AIS2API_PRICING_URL`、`AIS2API_QUOTA_URL`、`AIS2API_MAX_CONNECTIONS` 等）的优先级高于对应的整块 JSON 对象环境变量（`AIS2API_COOLDOWN`、`AIS2API_DOWNLOADS`、`AIS2API_CATALOGS`、`AIS2API_LIMITS`）。
 - 旧环境变量 `AIS2API_BROWSER_BACKEND` 仍作为 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 的兼容别名读取（其中 `cloakbrowser` 自动映射为 `auto`）；两者同时存在时以 `AIS2API_DEFAULT_ACCOUNT_BACKEND` 为准。
 - `AIS2API_MODEL_ALIASES` 不以 `{` 开头时，按参考项目 `MODEL_MAPPING` 的写法解析：逗号分隔，每项按最后一个 `:` 分成别名与模型，例如 `fast:gemini-4-argon(low),web:gemini-3.8-flash-search`；同一别名写了多次时以第一项为准。
@@ -168,7 +200,7 @@
 ## 热更新与重启
 
 - **需要重启**的字段（仅 7 项）：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`。
-- 其余全部字段（包括 `limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及所有新增的 `limits.*`、`cooldown.*`、`downloads.*`、`catalogs.*`、`api_origins`、`default_account_backend`、`default_safety_threshold`、`expose_search_variants`、`backend_failover_seconds`）均支持**热更新**。热更新前会校验完整配置；校验失败时保留原配置。旧版配置中的 `browser_backend`、`browser_remote_allow_origins`、`browser_site_isolation` 会在加载时自动迁移或移除。
+- 其余全部字段（包括 `limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及所有新增的 `limits.*`、`cooldown.*`、`downloads.*`、`catalogs.*`、`proxy_pool.*`、`api_origins`、`default_account_backend`、`default_safety_threshold`、`expose_search_variants`、`backend_failover_seconds`）均支持**热更新**。热更新前会校验完整配置；校验失败时保留原配置。旧版配置中的 `browser_backend`、`browser_remote_allow_origins`、`browser_site_isolation` 会在加载时自动迁移或移除。
 - `ais2api config reload` 重新读取配置文件和环境变量。存在需要重启的差异时返回 `restart_required`，不会只应用其中一部分。
 - 通过管理 API 或 WebUI 保存时，如果修改中包含需要重启的字段，整份配置会作为“待重启配置”保存到磁盘，当前进程继续使用原配置；之后的修改以待重启配置为基础叠加。详见 [管理 API](management-api.md#配置保存与重启)。
 
@@ -234,7 +266,41 @@
 
 请求 `deep` 时使用 `gemini-4-hydrogen` 和 `XHIGH` 思考等级；请求 `deep(low)` 时改用 `LOW`。`model_defaults` 的键为实际模型 id（不带后缀）或全局通配符 `"*"`，保存时会校验结构与字段类型。
 
-通过管理 API 修改时，`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models`、`admin_origins` 与 `api_origins` 会整体替换；要删除某个别名，提交不含它的完整对象即可。`limits`、`cooldown`、`downloads` 与 `catalogs` 则按子项合并。
+通过管理 API 修改时，`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models`、`admin_origins` 与 `api_origins` 会整体替换；要删除某个别名，提交不含它的完整对象即可。`limits`、`cooldown`、`downloads`、`catalogs` 与 `proxy_pool` 则按子项合并（`proxy_pool.proxies` 数组整体替换，已有 `id` 原样回传脱敏 URL 时自动保留原凭据）。
+
+### 配置按账号代理池
+
+```json
+{
+  "proxy_pool": {
+    "enabled": true,
+    "failover_policy": "strict",
+    "health_check_interval_seconds": 300,
+    "health_check_timeout_seconds": 10,
+    "health_check_url": "https://www.gstatic.com/generate_204",
+    "failure_threshold": 3,
+    "recovery_seconds": 300,
+    "proxies": [
+      {
+        "id": "jp-1",
+        "name": "Japan Node 1",
+        "url": "socks5://user:password@jp.proxy.example.com:1080",
+        "enabled": true,
+        "relay": true
+      },
+      {
+        "id": "us-1",
+        "name": "US Node 1",
+        "url": "http://us.proxy.example.com:8080",
+        "enabled": true,
+        "relay": null
+      }
+    ]
+  }
+}
+```
+
+保存或执行 `ais2api config reload` 后立即生效，无需重启。未显式固定出口的账号会在首次使用时自动粘性分配到一个健康节点；如需为某个账号固定出口或恢复自动分配，请通过 WebUI、跨平台客户端或 `PATCH /api/admin/v1/accounts/{id}` 设置 `proxy_id`。
 
 ### 调整或关闭账号冷却
 

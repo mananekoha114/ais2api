@@ -310,3 +310,55 @@ TEST_CASE("stopping the relay closes its listening acceptor", "[proxy][relay]") 
     probe.connect({asio::ip::address_v4::loopback(), port}, ec);
     CHECK(static_cast<bool>(ec));
 }
+
+TEST_CASE("redact_proxy_url redacts credentials cleanly across IPv4, IPv6, bare, and edge forms", "[proxy]") {
+    CHECK(redact_proxy_url("") == "");
+    CHECK(redact_proxy_url("   ") == "");
+    CHECK(redact_proxy_url("http://proxy.example:8080") == "http://proxy.example:8080");
+    CHECK(redact_proxy_url("http://[::1]:8080") == "http://[::1]:8080");
+    CHECK(redact_proxy_url("127.0.0.1:3128") == "127.0.0.1:3128");
+    CHECK(redact_proxy_url("http://user:pass@127.0.0.1:7890") == "http://***@127.0.0.1:7890");
+    CHECK(redact_proxy_url("  http://user:pass@127.0.0.1:7890  ") == "http://***@127.0.0.1:7890");
+    CHECK(redact_proxy_url("socks5://user%40mail:p%3Ass@[::1]:1081/") == "socks5://***@[::1]:1081/");
+    CHECK(redact_proxy_url("socks5h://u:p@[2001:db8::1]:1080") == "socks5h://***@[2001:db8::1]:1080");
+    CHECK(redact_proxy_url("user:pass@127.0.0.1:3128") == "***@127.0.0.1:3128");
+    CHECK(redact_proxy_url("http://user@proxy.example:8080") == "http://***@proxy.example:8080");
+    CHECK(redact_proxy_url("http://user:p@ss@proxy.example:8080") == "http://***@proxy.example:8080");
+    CHECK(redact_proxy_url("http://***@127.0.0.1:7890") == "http://***@127.0.0.1:7890");
+    CHECK(redact_proxy_url("https://u:p@proxy.example:8443/path?tok=1#frag") ==
+          "https://***@proxy.example:8443/path");
+    CHECK(redact_proxy_url("http://proxy.example:8080/@keep") == "http://proxy.example:8080/@keep");
+}
+
+TEST_CASE("valid_proxy_id and valid_account_proxy_id enforce character, length, and reserved-name rules", "[proxy]") {
+    for (const auto *good : {"a", "jp-1", "us_east.01", "Proxy_Node-99", "auto-1", "direct2", "global_x"}) {
+        CAPTURE(good);
+        CHECK(valid_proxy_id(good));
+        CHECK(valid_account_proxy_id(good));
+    }
+    const std::string max_len(64, 'a');
+    const std::string over_len(65, 'a');
+    CHECK(valid_proxy_id(max_len));
+    CHECK(valid_account_proxy_id(max_len));
+    CHECK_FALSE(valid_proxy_id(over_len));
+    CHECK_FALSE(valid_account_proxy_id(over_len));
+
+    for (const auto *reserved : {"auto", "AUTO", "Auto", "direct", "DIRECT", "Direct", "global", "GLOBAL", "Global"}) {
+        CAPTURE(reserved);
+        CHECK_FALSE(valid_proxy_id(reserved));
+    }
+    for (const auto *bad : {"", "has space", "bad/slash", "bad:colon", "a@b", "node?", "node#1", "jp\t1"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(valid_proxy_id(bad));
+    }
+
+    // Account proxy IDs allow empty (auto/unpinned), lowercase "direct", and lowercase "global".
+    CHECK(valid_account_proxy_id(""));
+    CHECK(valid_account_proxy_id("direct"));
+    CHECK(valid_account_proxy_id("global"));
+    for (const auto *bad_acct : {"auto", "AUTO", "Auto", "DIRECT", "Direct", "GLOBAL", "Global",
+                                 "has space", "bad/slash", "a:b"}) {
+        CAPTURE(bad_acct);
+        CHECK_FALSE(valid_account_proxy_id(bad_acct));
+    }
+}

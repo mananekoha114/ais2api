@@ -34,6 +34,7 @@ public static partial class Tr
 
     // Sections
     public static string ConfigSectionNetwork => T("网络", "Network");
+    public static string ConfigSectionProxyPool => T("多账号代理池", "Proxy pool");
     public static string ConfigSectionSecurity => T("安全与访问", "Security and access");
     public static string ConfigSectionBrowser => T("浏览器与后端", "Browser and backends");
     public static string ConfigSectionMirrors => T("镜像与远程目录", "Mirrors and remote catalogs");
@@ -63,6 +64,57 @@ public static partial class Tr
     public static string ProxyDescription => T("浏览器和服务端下载共用的代理（proxy），http:// 或 socks5://；留空直连。", "Proxy for the browser and server downloads (proxy), http:// or socks5://. Leave empty to connect directly.");
     public static string ProxyRelayHeader => T("本机代理转发", "Local proxy relay");
     public static string ProxyRelayDescription => T("让浏览器经本机转发器使用带用户名和密码的 HTTP 或 SOCKS5 代理（browser_proxy_relay）。", "Lets the browser use an HTTP or SOCKS5 proxy with a user name and password through a local relay (browser_proxy_relay).");
+
+    // Proxy pool
+    public static string ProxyPoolEnabledHeader => T("启用多账号代理池", "Enable proxy pool");
+    public static string ProxyPoolEnabledDescription => T("为不同账号分配或固定独立代理出口（proxy_pool.enabled）；关闭时沿用全局上游代理或直连。热生效。", "Assigns or pins separate upstream proxies per account (proxy_pool.enabled); when off, accounts use the global proxy or direct connection. Applies right away.");
+    public static string ProxyPoolFailoverPolicyHeader => T("故障切换策略", "Failover policy");
+    public static string ProxyPoolFailoverPolicyDescription => T("绑定节点不健康时的处理方式（proxy_pool.failover_policy）：严格固定直接报错不换 IP，粘性容灾临时借用其他健康节点并保留原绑定。", "How requests behave when an account's bound node is unhealthy (proxy_pool.failover_policy): strict fails closed without changing IP, sticky_failover temporarily routes through another healthy node while keeping the binding.");
+    public static string ProxyPoolFailoverStrict => T("严格固定（故障不切换）", "Strict (fail closed)");
+    public static string ProxyPoolFailoverSticky => T("粘性容灾（故障临时切换）", "Sticky failover (temporary switch)");
+    public static string ProxyPoolHealthCheckIntervalHeader => T("定时健康检查间隔", "Health check interval");
+    public static string ProxyPoolHealthCheckIntervalDescription => T("后台主动探测代理节点的周期（proxy_pool.health_check_interval_seconds）；0 表示关闭定时检查，否则 30–86400。", "Interval for periodic background proxy probes (proxy_pool.health_check_interval_seconds). 0 disables periodic checks; otherwise 30–86400.");
+    public static string ProxyPoolHealthCheckTimeoutHeader => T("单次探测超时", "Health check timeout");
+    public static string ProxyPoolHealthCheckTimeoutDescription => T("单次代理健康检查探测的超时时间（proxy_pool.health_check_timeout_seconds），1–60。", "Per-probe timeout for active proxy health checks (proxy_pool.health_check_timeout_seconds), 1–60.");
+    public static string ProxyPoolHealthCheckUrlHeader => T("健康检查探测地址", "Health check URL");
+    public static string ProxyPoolHealthCheckUrlDescription => T("主动健康检查访问的目标地址（proxy_pool.health_check_url），需为 https:// 或私网/回环 http://。", "Target URL probed by active health checks (proxy_pool.health_check_url); must be https:// or private/loopback http://.");
+    public static string ProxyPoolFailureThresholdHeader => T("不健康判定阈值", "Failure threshold");
+    public static string ProxyPoolFailureThresholdDescription => T("节点连续失败达到此次数后标记为不健康（proxy_pool.failure_threshold），1–20。", "Consecutive failures before marking a node unhealthy (proxy_pool.failure_threshold), 1–20.");
+    public static string ProxyPoolRecoverySecondsHeader => T("不健康恢复时长", "Recovery duration");
+    public static string ProxyPoolRecoverySecondsDescription => T("节点被标为不健康后等待自动恢复探测的秒数（proxy_pool.recovery_seconds），10–86400。", "Seconds an unhealthy node waits before becoming eligible for automatic recovery (proxy_pool.recovery_seconds), 10–86400.");
+    public static string ProxyPoolNodesHeader => T("代理节点列表", "Proxy pool nodes");
+    public static string ProxyPoolNodesDescription => T("配置最多 64 个代理节点（proxy_pool.proxies）；保存后立即生效，已有节点的脱敏地址保持不变即可保留账密。", "Configure up to 64 proxy nodes (proxy_pool.proxies). Applies right away; keeping an existing node's redacted URL preserves stored credentials.");
+    public static string ProxyPoolNodesEmptyHint => T("暂未配置代理节点，点击“添加节点”新增。", "No proxy nodes configured. Click “Add node” to add one.");
+    public static string ProxyPoolAddNode => T("添加节点", "Add node");
+    public static string ProxyPoolRemoveNode => T("删除节点", "Remove node");
+    public static string ProxyPoolCheckAll => T("全部检测", "Check all");
+    public static string ProxyPoolCheckNode => T("检测", "Check");
+    public static string ProxyPoolNodeIdPlaceholder => T("节点 ID，如 us-west", "Node ID, e.g. us-west");
+    public static string ProxyPoolNodeNamePlaceholder => T("显示名称（可选）", "Display name (optional)");
+    public static string ProxyPoolNodeUrlPlaceholder => T("socks5://user:pass@host:1080", "socks5://user:pass@host:1080");
+    public static string ProxyPoolNodeEnabled => T("启用", "Enabled");
+    public static string ProxyPoolNodeRelayHeader => T("转发模式", "Relay");
+    public static string ProxyRelayInherit => T("继承全局转发", "Inherit global relay");
+    public static string ProxyRelayOn => T("强制启用转发", "Force relay on");
+    public static string ProxyRelayOff => T("强制关闭转发", "Force relay off");
+    public static string ProxyCredentialsPreservedHint => T("已保存凭据；保持脱敏地址不变可保留账密，修改地址时请填写完整 URL。", "Credentials stored; keeping the redacted URL preserves them. Enter a full URL to replace.");
+    public static string ProxyCheckCompleted => T("代理健康检查完成", "Proxy health check finished");
+    public static string ProxyCheckIssuesTitle => T("代理健康检查发现异常", "Proxy health check found issues");
+    public static string ProxyCheckIssuesDetail(int healthy, int enabled) => T($"{healthy}/{enabled} 个启用节点健康", $"{healthy}/{enabled} enabled nodes healthy");
+    public static string ProxyCheckAllHealthyDetail(int healthy) => T($"{healthy} 个启用节点全部健康", $"All {Locale.Plural(healthy, "enabled node")} healthy");
+    public static string ProxyCheckTimedOutTitle => T("代理检测超时", "Proxy health check timed out");
+    public static string ProxyCheckTimedOutMessage => T("检测超时或网关仍在后台检测中，请稍后刷新状态。", "Health check timed out or is still running on the gateway. Refresh status shortly.");
+    public static string ProxyCheckBusyTitle => T("代理检查正在进行", "Proxy check in progress");
+    public static string ProxyNodeNotFoundTitle => T("节点尚未保存或不存在", "Proxy node not found");
+    public static string ProxyPoolNodeUnsaved => T("未保存", "Unsaved");
+    public static string ProxyPoolDuplicateIdError(string id) => T($"代理节点 ID 重复：{id}。", $"Duplicate proxy node ID: {id}.");
+    public static string ProxyPoolBoundAccounts(int count) => T($"{count} 个账号", Locale.Plural(count, "account"));
+    public static string ProxyPoolStatusSummaryText(bool enabled, int healthy, int enabledCount, int total, string policyLabel) =>
+        enabled
+            ? T($"已启用 · {healthy}/{enabledCount} 健康（共 {total} 个）· {policyLabel}",
+                $"Enabled · {healthy}/{enabledCount} healthy ({total} total) · {policyLabel}")
+            : T($"未启用 · 已配置 {total} 个节点 · {policyLabel}",
+                $"Disabled · {Locale.Plural(total, "node")} configured · {policyLabel}");
 
     // Security and access
     public static string AdminHttpHeader => T("网页管理端口", "Web admin port");

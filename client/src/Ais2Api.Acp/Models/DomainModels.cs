@@ -103,6 +103,10 @@ public sealed record AccountDto
     public string? BenefitTier { get; init; }
     public long? BenefitTierAt { get; init; }
     public List<DailyUsageDto>? DailyUsage { get; init; }
+    public string? ProxyId { get; init; }
+    public bool ProxyPinned { get; init; }
+    public string? EffectiveProxyId { get; init; }
+    public string? ProxyStatus { get; init; }
 }
 
 public sealed record RotationDto
@@ -185,6 +189,13 @@ public sealed record AccountUpdateRequest
     public string Id { get; init; } = string.Empty;
     public string? Name { get; init; }
     public bool? Disabled { get; init; }
+
+    /// <summary>
+    /// Pin the account to a proxy pool entry ID, <c>"direct"</c>, or <c>"global"</c>;
+    /// pass <c>""</c> to unpin and return to automatic sticky assignment; leave <see langword="null"/>
+    /// to omit the property and keep the existing binding unchanged.
+    /// </summary>
+    public string? ProxyId { get; init; }
 }
 
 public sealed record FingerprintViewDto
@@ -310,4 +321,35 @@ public sealed record KeyRenameRequest
 {
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
+}
+
+public sealed record ProxyNodeStatusDto
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string UrlRedacted { get; init; } = string.Empty;
+    public bool HasCredentials { get; init; }
+    public bool Enabled { get; init; }
+    public bool? Relay { get; init; }
+    public string Status { get; init; } = "unknown";
+    public int ConsecutiveFailures { get; init; }
+    public long LastCheckedAt { get; init; }
+    public long LastSuccessAt { get; init; }
+    public long LastLatencyMs { get; init; }
+    public long UnhealthyUntil { get; init; }
+    public string LastError { get; init; } = string.Empty;
+    public int BoundAccounts { get; init; }
+}
+
+public sealed record ProxyPoolStatusDto
+{
+    public bool Enabled { get; init; }
+    public string FailoverPolicy { get; init; } = "strict";
+    public int HealthCheckIntervalSeconds { get; init; }
+    public List<ProxyNodeStatusDto> Proxies { get; init; } = [];
+}
+
+public sealed record ProxyCheckRequest
+{
+    public string? ProxyId { get; init; }
 }

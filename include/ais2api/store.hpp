@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <limits>
+#include <unordered_map>
 namespace ais2api {
 class TierPolicy;
 struct Account {
@@ -34,6 +35,12 @@ struct VaultAccountRecord {
     std::optional<std::string> backend;
     std::optional<json::object> firefox_identity;
     std::string benefit_tier;
+    std::optional<std::string> proxy_id;
+};
+struct AccountProxyBinding {
+    std::string proxy_id;
+    bool pinned = false;
+    std::int64_t updated_at = 0;
 };
 // Duration for automatic "auto" backend failover after repeated 403.
 inline constexpr std::int64_t backend_switch_seconds = 6 * 3600;
@@ -76,6 +83,7 @@ public:
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
     std::vector<Account> accounts();
+    std::vector<std::string> enabled_account_ids();
     Account account(std::string_view id);
     json::array import_accounts(const json::value& input, std::string name = {});
     // Reports raw Cookie header leaves, which have no browser metadata.
@@ -132,6 +140,13 @@ public:
     void switch_backend(std::string_view id, std::string_view backend,
                         std::int64_t duration_seconds = backend_switch_seconds);
     void clear_backend_switch(std::string_view id);
+    // Per-account proxy pool binding (pinned explicit assignment or sticky auto-assignment).
+    // When `pinned` is false, an existing pinned binding is never overwritten and
+    // set_account_proxy returns false. An empty `proxy_id` clears any binding and
+    // returns true after confirming the account exists.
+    std::optional<AccountProxyBinding> account_proxy(std::string_view account_id);
+    std::unordered_map<std::string, AccountProxyBinding> all_account_proxies();
+    bool set_account_proxy(std::string_view account_id, std::string_view proxy_id, bool pinned);
     // Stores `backend` for every account whose backend is not settled yet.
     // Returns how many changed.
     std::size_t adopt_backends(std::string_view backend);

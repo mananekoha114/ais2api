@@ -8,11 +8,14 @@
 #include "ais2api/backend_router.hpp"
 #include "ais2api/diagnostics.hpp"
 #include "ais2api/log_sources.hpp"
+#include "ais2api/proxy.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/quota_service.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/runtime.hpp"
 #include <algorithm>
 #include <cctype>
+#include <optional>
 
 namespace ais2api {
 namespace {
@@ -26,22 +29,35 @@ json::object account_summary(const json::object& input) {
     json::object output;
     for (auto key : {"id", "name", "email", "auth_user", "disabled", "expired", "failures", "fingerprint",
                      "firefox_identity", "backend", "effective_backend", "backend_switched_until",
-                     "benefit_tier", "benefit_tier_at", "daily_usage"}) {
+                     "benefit_tier", "benefit_tier_at", "daily_usage",
+                     "proxy_id", "proxy_pinned", "effective_proxy_id", "proxy_status"}) {
         if (auto value = input.if_contains(key)) output[key] = *value;
     }
     return output;
 }
 
-std::string redact_proxy(std::string proxy) {
-    auto begin = proxy.find("://");
-    begin = begin == std::string::npos ? 0 : begin + 3;
-    auto end = proxy.find_first_of("/?#", begin);
-    auto at = proxy.rfind('@', end == std::string::npos ? proxy.size() : end);
-    if (at != std::string::npos && at >= begin)
-        proxy.replace(begin, at - begin, "***");
-    if (auto query = proxy.find_first_of("?#"); query != std::string::npos)
-        proxy.erase(query);
-    return proxy;
+void attach_account_proxies(Store& store, const Config& config, ProxyPool* proxy_pool, json::array& accounts) {
+    const auto all_bindings = store.all_account_proxies();
+    const auto counts = ProxyPool::count_bindings(all_bindings);
+    std::optional<ProxyPool> offline_pool;
+    ProxyPool* active_pool = proxy_pool;
+    if (!active_pool) {
+        offline_pool.emplace(config);
+        active_pool = &*offline_pool;
+    }
+    for (auto& item : accounts) {
+        if (!item.is_object()) continue;
+        auto& obj = item.as_object();
+        const auto id = string_or(obj, "id");
+        std::optional<AccountProxyBinding> opt_binding;
+        if (const auto it = all_bindings.find(id); it != all_bindings.end())
+            opt_binding = it->second;
+        const auto view = active_pool->inspect_account(id, opt_binding, &counts);
+        obj["proxy_id"] = view.proxy_id;
+        obj["proxy_pinned"] = view.proxy_pinned;
+        obj["effective_proxy_id"] = view.effective_proxy_id;
+        obj["proxy_status"] = view.proxy_status;
+    }
 }
 
 bool sensitive_key(std::string key) {
@@ -62,8 +78,23 @@ void redact(json::value& value) {
         for (auto& entry : value.as_object()) {
             if (sensitive_key(std::string(entry.key()))) entry.value() = "***";
             else if (entry.key() == "proxy" && entry.value().is_string())
-                entry.value() = redact_proxy(std::string(entry.value().as_string()));
-            else redact(entry.value());
+                entry.value() = redact_proxy_url(std::string_view(entry.value().as_string().data(),
+                                                                  entry.value().as_string().size()));
+            else if (entry.key() == "proxy_pool" && entry.value().is_object()) {
+                auto& pool = entry.value().as_object();
+                if (auto* proxies = pool.if_contains("proxies"); proxies && proxies->is_array()) {
+                    for (auto& item : proxies->as_array()) {
+                        if (item.is_object()) {
+                            auto& proxy_obj = item.as_object();
+                            if (auto* url = proxy_obj.if_contains("url"); url && url->is_string()) {
+                                *url = redact_proxy_url(std::string_view(url->as_string().data(),
+                                                                         url->as_string().size()));
+                            }
+                        }
+                    }
+                }
+                redact(entry.value());
+            } else redact(entry.value());
         }
     }
 }
@@ -115,7 +146,7 @@ void validate_legacy_confirmation(const json::object& command) {
 }
 }
 
-json::object manage(Store& store, Config& config, const json::object& command) {
+json::object manage(Store& store, Config& config, const json::object& command, ProxyPool* proxy_pool) {
     auto name = string_or(command, "command");
     // Accounts stored since the last command settle on the default backend.
     if (name.starts_with("accounts.")) adopt_backends(store, config);
@@ -174,6 +205,7 @@ json::object manage(Store& store, Config& config, const json::object& command) {
         // The same quota view whether the service answers or the command runs
         // offline (see annotate_quota).
         annotate_quota(accounts, stored_tier_policy(store, config));
+        attach_account_proxies(store, config, proxy_pool, accounts);
         return {{"accounts", accounts}, {"quota_resets_at", next_quota_reset(unix_seconds())}};
     }
     if (name == "accounts.import") {
@@ -191,23 +223,47 @@ json::object manage(Store& store, Config& config, const json::object& command) {
             }
             accounts.push_back(std::move(summary));
         }
+        attach_account_proxies(store, config, proxy_pool, accounts);
         return {{"imported", accounts.size()}, {"accounts", accounts}};
     }
     if (name == "accounts.update") {
         for (const auto& field : command)
-            if (field.key() != "command" && field.key() != "id" && field.key() != "name" && field.key() != "disabled")
+            if (field.key() != "command" && field.key() != "id" && field.key() != "name" &&
+                field.key() != "disabled" && field.key() != "proxy_id")
                 throw Error(400, "invalid_command", "Unknown account update field");
         auto id_value = command.if_contains("id");
         if (!id_value || !id_value->is_string()) throw Error(400, "invalid_command", "Account id must be a string");
         auto id = identifier(command);
         auto name_value = command.if_contains("name");
         auto disabled_value = command.if_contains("disabled");
-        if ((!name_value && !disabled_value) || (name_value && !name_value->is_string()) || (disabled_value && !disabled_value->is_bool()))
-            throw Error(400, "invalid_command", "Account update requires a string name or boolean disabled");
+        auto proxy_id_value = command.if_contains("proxy_id");
+        if ((!name_value && !disabled_value && !proxy_id_value) ||
+            (name_value && !name_value->is_string()) ||
+            (disabled_value && !disabled_value->is_bool()))
+            throw Error(400, "invalid_command", "Account update requires a string name, boolean disabled or proxy_id");
         json::object patch;
         if (name_value) patch["name"] = *name_value;
         if (disabled_value) patch["disabled"] = *disabled_value;
+        if (proxy_id_value) {
+            if (!proxy_id_value->is_null() && !proxy_id_value->is_string())
+                throw Error(400, "invalid_proxy_id", "proxy_id must be a string or null");
+            std::string proxy_id = proxy_id_value->is_string()
+                                       ? std::string(proxy_id_value->as_string().data(),
+                                                     proxy_id_value->as_string().size())
+                                       : std::string{};
+            if (!valid_account_proxy_id(proxy_id))
+                throw Error(400, "invalid_proxy_id", "Invalid account proxy_id");
+            if (!proxy_id.empty() && proxy_id != "direct" && proxy_id != "global") {
+                const bool found = std::any_of(
+                    config.proxy_pool.proxies.begin(), config.proxy_pool.proxies.end(),
+                    [&](const ProxyPoolEntry& entry) { return entry.id == proxy_id; });
+                if (!found)
+                    throw Error(400, "invalid_proxy_id", "Unknown proxy pool entry");
+            }
+            patch["proxy_id"] = std::move(proxy_id);
+        }
         store.update_account_metadata(id, patch);
+        if (proxy_id_value && proxy_pool != nullptr) proxy_pool->forget_account(id);
         return {{"ok", true}, {"id", id}};
     }
     if (name == "accounts.select" || name == "accounts.remove" || name == "accounts.reset") {
@@ -215,8 +271,10 @@ json::object manage(Store& store, Config& config, const json::object& command) {
         // Resolve first so removal/reset of an unknown id cannot claim success.
         (void)store.account(id);
         if (name == "accounts.select") store.select_account(id);
-        else if (name == "accounts.remove") store.remove_account(id);
-        else store.reset_account(id);
+        else if (name == "accounts.remove") {
+            store.remove_account(id);
+            if (proxy_pool != nullptr) proxy_pool->forget_account(id);
+        } else store.reset_account(id);
         return {{"ok", true}, {"id", id}};
     }
     if (name == "keys.list") {

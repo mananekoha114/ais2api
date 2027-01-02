@@ -17,6 +17,7 @@
 #include "ais2api/camoufox.hpp"
 #include "ais2api/console.hpp"
 #include "ais2api/firefox_identity.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/store.hpp"
@@ -220,6 +221,7 @@ std::string run_vm_refresh_snapshot(std::stop_token parent, std::chrono::millise
 struct SpiderMonkeyGateway::Impl {
     Config config;
     Store &store;
+    ProxyPool *proxy_pool = nullptr;
     std::mutex mutex;
     std::mutex log_sink_mutex;
     GenerationBackend::LogSink log_sink;
@@ -241,8 +243,10 @@ struct SpiderMonkeyGateway::Impl {
         std::string digest;
         unsigned seed = 0;
         std::string timezone, locale;
+        std::string proxy_url;
         bool operator==(const SessionIdentity &other) const {
-            return digest == other.digest && seed == other.seed && timezone == other.timezone && locale == other.locale;
+            return digest == other.digest && seed == other.seed && timezone == other.timezone &&
+                   locale == other.locale && proxy_url == other.proxy_url;
         }
     };
     struct StoredIdentity {
@@ -252,6 +256,8 @@ struct SpiderMonkeyGateway::Impl {
         std::string digest;
     };
     std::string account_id, account_fingerprint, auth_user = "0", adopted_page_id;
+    std::string active_proxy_id, active_proxy_url;
+    bool active_proxy_from_pool = false;
     std::optional<SessionIdentity> active_identity;
     std::optional<StoredIdentity> stored_identity;
     json::object session_state;
@@ -299,8 +305,45 @@ struct SpiderMonkeyGateway::Impl {
     // The CountTokens the page sends after Run.
     std::jthread follow_up;
 
-    Impl(const Config &c, Store &s) : config(c), store(s) {}
+    Impl(const Config &c, Store &s, ProxyPool *pool) : config(c), store(s), proxy_pool(pool) {}
     ~Impl() { close(); }
+
+    ProxyTarget resolve_proxy(const Account &account) {
+        if (proxy_pool) {
+            auto target = proxy_pool->resolve_for_account(account.id, store);
+            if (!target.available)
+                throw Error(503, "proxy_pool_exhausted",
+                            "No healthy proxy is available for this account (" + target.unavailable_reason + ")");
+            return target;
+        }
+        return ProxyTarget{"global", config.proxy, config.browser_proxy_relay, false, true, false, {}};
+    }
+    void note_proxy_success() const {
+        if (proxy_pool && active_proxy_from_pool && !active_proxy_id.empty())
+            proxy_pool->record_success(active_proxy_id, 0, false, active_proxy_url);
+    }
+    void note_proxy_failure(const Error &error) const {
+        if (!proxy_pool || !active_proxy_from_pool || active_proxy_id.empty()) return;
+        if (error.code == "proxy_failed" || error.code == "proxy_auth_unsupported") {
+            proxy_pool->record_failure(active_proxy_id,
+                                       error.network_detail.empty() ? std::string_view(error.code)
+                                                                    : std::string_view(error.network_detail),
+                                       0, false, active_proxy_url);
+        } else if (error.code == "upstream_timeout" && error.network_detail == "proxy_timeout") {
+            proxy_pool->record_failure(active_proxy_id, "proxy_timeout", 0, false, active_proxy_url);
+        }
+    }
+    browser_detail::HttpResponse send_http(HttpRequest request, std::stop_token token,
+                                           std::chrono::milliseconds timeout, std::size_t max_bytes) {
+        try {
+            auto response = http->send(std::move(request), token, timeout, max_bytes);
+            if (response.status > 0) note_proxy_success();
+            return response;
+        } catch (const Error &error) {
+            note_proxy_failure(error);
+            throw;
+        }
+    }
 
     void drop_page() noexcept {
         running = answering = nullptr;
@@ -325,6 +368,9 @@ struct SpiderMonkeyGateway::Impl {
         http.reset();
         cookies_dirty = false;
         active_identity.reset();
+        active_proxy_id.clear();
+        active_proxy_url.clear();
+        active_proxy_from_pool = false;
         account_id.clear();
         account_fingerprint.clear();
         session_state = {};
@@ -409,10 +455,16 @@ struct SpiderMonkeyGateway::Impl {
         const auto *cookies = account.storage_state.if_contains("cookies");
         if (!cookies || !cookies->is_array() || cookies->as_array().empty())
             throw Error(401, "missing_cookies", "Account has no storage-state cookies");
-        const auto next_identity = identity_for(account);
+        const auto target = resolve_proxy(account);
+        auto next_identity = identity_for(account);
+        next_identity.proxy_url = target.url;
         if (http && adopted_page_id.empty() && account.id == account_id && fingerprint_of(account) == account_fingerprint &&
-            active_identity == next_identity)
+            active_identity == next_identity) {
+            active_proxy_id = target.proxy_id;
+            active_proxy_url = target.url;
+            active_proxy_from_pool = target.from_pool;
             return;
+        }
         close();
         phase = "session";
         const auto &identity = *next_identity.identity;
@@ -425,10 +477,13 @@ struct SpiderMonkeyGateway::Impl {
         headers = {host.user_agent, host.accept_language, HttpSession::accept_encoding()};
         platform = std::string(firefox_identity::os_name(identity.os));
         HttpSession::Options options;
-        options.proxy = config.proxy;
+        options.proxy = target.url;
         options.cookies = browser_detail::injected_cookies(cookies->as_array());
         http = std::make_unique<HttpSession>(std::move(options));
-        active_identity = next_identity;
+        active_identity = std::move(next_identity);
+        active_proxy_id = target.proxy_id;
+        active_proxy_url = target.url;
+        active_proxy_from_pool = target.from_pool;
         account_id = account.id;
         account_fingerprint = fingerprint_of(account);
         auth_user = std::to_string(std::stoul(account.auth_user));
@@ -456,11 +511,13 @@ struct SpiderMonkeyGateway::Impl {
         if (user_agent.empty()) incompatible("Camoufox page session has no user agent");
         const auto page_id = string_or(session, "pageId");
         const auto next_page_id = page_id.empty() ? std::string("camoufox") : page_id;
-        const auto next_fingerprint = sha256(json::serialize(*cookies) + "\n" + account.auth_user + "\n" + next_page_id);
+        const auto target = resolve_proxy(account);
+        const auto next_fingerprint =
+            sha256(json::serialize(*cookies) + "\n" + account.auth_user + "\n" + next_page_id + "\n" + target.url);
         if (!http || adopted_page_id != next_page_id || account_id != account.id || account_fingerprint != next_fingerprint) {
             close();
             HttpSession::Options options;
-            options.proxy = config.proxy;
+            options.proxy = target.url;
             options.cookies = cookies->as_array();
             http = std::make_unique<HttpSession>(std::move(options));
             account_id = account.id;
@@ -469,6 +526,9 @@ struct SpiderMonkeyGateway::Impl {
             auth_user = std::to_string(std::stoul(account.auth_user));
             cookies_saved_at = Clock::now();
         }
+        active_proxy_id = target.proxy_id;
+        active_proxy_url = target.url;
+        active_proxy_from_pool = target.from_pool;
         auto accept_language = string_or(session, "acceptLanguage");
         if (accept_language.empty()) accept_language = "en-US,en;q=0.5";
         headers = {user_agent, std::move(accept_language), HttpSession::accept_encoding()};
@@ -515,7 +575,7 @@ struct SpiderMonkeyGateway::Impl {
     browser_detail::HttpResponse rpc(std::string_view method, std::string body, const sm::RpcContext &context, std::stop_token token,
                                      std::chrono::milliseconds timeout = 30s) {
         HttpRequest request{"POST", std::string(maker_suite) + std::string(method), sm::rpc_headers(headers, context), std::move(body)};
-        return http->send(std::move(request), token, timeout, 16 << 20);
+        return send_http(std::move(request), token, timeout, 16 << 20);
     }
 
     // The page, loaded as the address bar loads it, then the RPCs its
@@ -536,7 +596,7 @@ struct SpiderMonkeyGateway::Impl {
         for (int redirect = 0;; ++redirect) {
             if (redirect > 10) incompatible("AI Studio redirected the page too often");
             // Firefox gives the top-level document its highest weight.
-            response = http->send({"GET", target, sm::document_headers(headers), std::nullopt, 42, true}, token, 60s, 16 << 20);
+            response = send_http({"GET", target, sm::document_headers(headers), std::nullopt, 42, true}, token, 60s, 16 << 20);
             if (response.status < 300 || response.status >= 400) break;
             const auto next = sm::resolve_location(target, browser_detail::header_value(response.headers, "location"));
             if (next.empty()) incompatible("AI Studio redirected the page nowhere");
@@ -631,7 +691,7 @@ struct SpiderMonkeyGateway::Impl {
         auto context = rpc_context(false);
         context.api_key = std::string(waa_api_key);
         HttpRequest request{"POST", std::string(waa_create_url), sm::waa_headers(headers, context), json::serialize(body)};
-        const auto response = http->send(std::move(request), token, 30s, 8 << 20);
+        const auto response = send_http(std::move(request), token, 30s, 8 << 20);
         if (auto failure = sm::page_rpc_failure("Waa/Create", response.status, response.body)) throw *failure;
         return waa::parse_challenge(response.body);
     }
@@ -660,7 +720,7 @@ struct SpiderMonkeyGateway::Impl {
         if (!url.starts_with("https://") || !(server == "google.com" || server.ends_with(".google.com") || server.ends_with(".gstatic.com")))
             throw Error(502, "waa_challenge_invalid", "The WAA interpreter is not served by Google");
         phase = "waa_interpreter";
-        const auto response = http->send({"GET", url, sm::script_headers(headers, url), std::nullopt}, token, 60s, 8 << 20);
+        const auto response = send_http({"GET", url, sm::script_headers(headers, url), std::nullopt}, token, 60s, 8 << 20);
         if (response.status != 200)
             throw Error(502, "upstream_error", "The WAA interpreter returned HTTP " + std::to_string(response.status));
         if (waa::interpreter_hash(response.body) != challenge.interpreter_hash)
@@ -898,7 +958,8 @@ void stage_page_session(SpiderMonkeyGateway &gateway, json::object session) {
 }
 } // namespace experiment_detail
 
-SpiderMonkeyGateway::SpiderMonkeyGateway(const Config &config, Store &store) : impl_(std::make_unique<Impl>(config, store)) {}
+SpiderMonkeyGateway::SpiderMonkeyGateway(const Config &config, Store &store, ProxyPool *proxy_pool)
+    : impl_(std::make_unique<Impl>(config, store, proxy_pool)) {}
 SpiderMonkeyGateway::~SpiderMonkeyGateway() { clear_staged_experiment_session(this); }
 
 SpiderMonkeyGateway::Impl::Content SpiderMonkeyGateway::Impl::content_of(const Request &request) const {
@@ -1009,14 +1070,24 @@ void SpiderMonkeyGateway::Impl::send(const Request &request, const Account &acco
         HttpRequest upload{"POST", std::string(maker_suite) + "GenerateContent", sm::rpc_headers(headers, context), std::string(body)};
         check();
         phase = "generation_start";
-        transfer.exchange = http->start(std::move(upload), cancel);
+        try {
+            transfer.exchange = http->start(std::move(upload), cancel);
+        } catch (const Error &error) {
+            note_proxy_failure(error);
+            throw;
+        }
     };
     io.next_step = [&](std::uint64_t) -> browser_detail::RelayStep {
         if (!transfer.done && transfer.exchange && !transfer.headers_ready) {
-            if (!transfer.exchange->poll_headers(250ms, cancel)) {
-                browser_detail::RelayStep waiting;
-                waiting.benefit_tier = transfer.benefit;
-                return waiting;
+            try {
+                if (!transfer.exchange->poll_headers(250ms, cancel)) {
+                    browser_detail::RelayStep waiting;
+                    waiting.benefit_tier = transfer.benefit;
+                    return waiting;
+                }
+            } catch (const Error &error) {
+                note_proxy_failure(error);
+                throw;
             }
             transfer.headers_ready = true;
             // Run turned into Stop; Rerun removed the last turn.
@@ -1025,6 +1096,7 @@ void SpiderMonkeyGateway::Impl::send(const Request &request, const Account &acco
                 answering = answered;
             }
             transfer.status = transfer.exchange->status();
+            if (transfer.status > 0) note_proxy_success();
             transfer.retry_after = retry_after(transfer.exchange->headers());
             if (transfer.status < 200 || transfer.status >= 300) {
                 // At most 8 KiB, for classification only.
@@ -1158,6 +1230,7 @@ json::object SpiderMonkeyGateway::diagnostics() {
         if (impl.active_identity && impl.active_identity->identity) identity = impl.identity_summary(*impl.active_identity->identity);
         else identity = json::object{{"platform", impl.platform}, {"userAgent", impl.headers.user_agent}};
     }
+    const std::string &effective_proxy_url = impl.http ? impl.active_proxy_url : impl.config.proxy;
     return {{"status", impl.last_status}, {"phase", impl.phase}, {"backend", "spidermonkey"},
             {"running", impl.vm != nullptr}, {"pageLoaded", impl.page.has_value()}, {"vm", std::move(vm)},
             {"vmsStarted", impl.vms_started}, {"claimedFirefox", claimed_firefox}, {"host", waa::host_versions()},
@@ -1166,11 +1239,14 @@ json::object SpiderMonkeyGateway::diagnostics() {
             {"network", HttpSession::firefox_fingerprint() ? "curl-impersonate" : "libcurl"},
             {"networkStack", HttpSession::network_stack()}, {"benefitTier", impl.fresh_tier()},
             {"modelDiscovery", impl.models_discovered ? "live_rpc" : "not_loaded"}, {"cookieRefresh", impl.cookie_refresh},
-            {"proxy", json::object{{"mode", impl.config.proxy.empty() ? "none" : "direct"}}}, {"identity", std::move(identity)}};
+            {"proxy", json::object{{"mode", effective_proxy_url.empty() ? "none" : "direct"}}}, {"identity", std::move(identity)}};
 }
 
 void SpiderMonkeyGateway::reconfigure(const Config &config) {
     std::lock_guard lock(impl_->mutex);
+    impl_->config.proxy = config.proxy;
+    impl_->config.browser_proxy_relay = config.browser_proxy_relay;
+    impl_->config.proxy_pool = config.proxy_pool;
     impl_->config.model_aliases = config.model_aliases;
     impl_->config.model_defaults = config.model_defaults;
     impl_->config.default_safety_threshold = config.default_safety_threshold;

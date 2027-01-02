@@ -56,11 +56,11 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/accounts` | 不含凭据的账号摘要（含保存的 `backend`、当前生效的 `effective_backend`，以及自动切换生效期间的 `backend_switched_until`；订阅等级与今日额度见下文） |
+| GET | `/accounts` | 不含凭据的账号摘要（含 `backend`、`effective_backend`、`backend_switched_until`、订阅等级与今日额度，以及 4 个只读出口代理字段 `proxy_id`、`proxy_pinned`、`effective_proxy_id`、`proxy_status`） |
 | GET | `/accounts/active` | 首选账号与 `active_generation_account_id`（首选账号不等于正在生成的账号），以及完整账号列表 |
-| POST | `/accounts/import` | 导入账号，正文 `{"input": ..., "name": "可选"}` |
+| POST | `/accounts/import` | 导入账号，正文 `{"input": ..., "name": "可选"}`；返回的 `accounts` 同样包含 4 个只读出口代理字段 |
 | POST | `/accounts/probe-import` | 先验证再保存，使用 [Cookie 导入](userscript.md) 的输入格式 |
-| PATCH | `/accounts/{id}` | 修改 `name`（字符串）和/或 `disabled`（布尔） |
+| PATCH | `/accounts/{id}` | 修改 `name`（字符串）、`disabled`（布尔）和/或 `proxy_id`（`""` 或 `null` 取消固定、`"direct"`、`"global"`，或已配置的代理池节点 `id`；非法值返回 `400 invalid_proxy_id`） |
 | DELETE | `/accounts/{id}` | 删除账号 |
 | POST | `/accounts/{id}/activate` | 设为首选账号 |
 | POST | `/accounts/{id}/reset` | 重置失败/禁用状态（同时清除临时后端切换） |
@@ -102,6 +102,25 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 
 `backend` 可取 `auto`、`camoufox`、`spidermonkey`（旧数据库中的 `cloakbrowser` 会在打开时自动迁移为 `auto`）。`spidermonkey` 只有开启 `AIS2API_SPIDERMONKEY` 编译的版本才有；其他版本返回 400 `backend_unavailable`。响应的 `spidermonkey_available` 说明当前版本是否包含它，`GET /version` 的 `backends.spidermonkey` 也是同一个值。`backend` 为 `auto` 时，桌面与服务器默认使用 `camoufox`，Termux 在包含 `spidermonkey` 时默认使用 `spidermonkey`；生成请求在就地重建会话后仍遇到 403 且另一 Firefox 后端已就绪时，会自动把该账号临时切换到另一后端 6 小时（返回 `backend_switched_until` Unix 秒）。手动修改 `backend`、执行 `/accounts/{id}/reset` 或 `/rotation/clear-cooldown` 都会清除临时切换；固定设为 `camoufox` 或 `spidermonkey` 的账号从不自动切换。各后端共用同一 Firefox 身份，彼此之间可以直接切换，种子保持不变（可选的 `confirm_identity_change` 布尔字段仍保留兼容，已无实际作用）。
 
+### 代理池
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/proxies` | 返回代理池配置摘要（`enabled`、`failover_policy`、`health_check_interval_seconds`）与脱敏后的各节点实时健康状态（`ProxyPoolStatus`） |
+| POST | `/proxies/check` | 同步执行按需主动健康检查，正文可选 `{}` 或 `{"proxy_id": "<id>"}`（省略或为空串时检测全部已启用节点），返回 HTTP `200` 与最新 `ProxyPoolStatus`；节点不存在返回 `404 proxy_not_found`，已有全池检查运行时并发全池请求返回 `429 proxy_check_in_progress` |
+
+说明：
+
+- `proxies[]` 每项包含只读字段 `id`、`name`、`url_redacted`（凭据已脱敏）、`has_credentials`、`enabled`、`relay`、`status`（`unknown` | `healthy` | `degraded` | `unhealthy` | `disabled`）、`consecutive_failures`、`last_checked_at`（Unix 秒）、`last_success_at`（Unix 秒）、`last_latency_ms`、`unhealthy_until`（Unix 秒）、`last_error`（安全错误码）与 `bound_accounts`（当前绑定该节点的账号数）。
+- 账号列表与导入响应（`GET /accounts`、`GET /accounts/active`、`GET /rotation`、`POST /accounts/import` 及 ACP `domain.accounts.list`）均附带 4 个只读字段：
+  - `proxy_id`：绑定的代理池节点 `id`（或显式固定的 `"direct"` / `"global"`），未绑定时为空字符串 `""`。
+  - `proxy_pinned`：管理员显式固定时为 `true`，自动粘性分配或未绑定时为 `false`。
+  - `effective_proxy_id`：当前实际服务该账号的出口目标（`"direct"`、`"global"`、节点 `id`——在 `sticky_failover` 临时切换期间可能不同于 `proxy_id`——或未分配时为 `""`）。
+  - `proxy_status`：`direct` | `global` | `unassigned` | `unknown` | `healthy` | `degraded` | `unhealthy` | `disabled` | `missing`。
+- `PATCH /accounts/{id}`（及 ACP `domain.accounts.update`）支持单独或合并传入 `proxy_id`：传入 `""` 或 `null` 取消显式固定（恢复自动粘性分配）；传入 `"direct"`、`"global"` 或已在 `proxy_pool.proxies` 中存在的节点 `id` 则显式固定并持久化到 `account_proxies`；格式非法或节点不存在返回 `400 invalid_proxy_id`。
+- 对应的 **ACP v2** 方法为 `domain.proxies.status`（无参，等价 `GET /proxies`）与 `domain.proxies.check`（参数可选 `proxy_id`，等价 `POST /proxies/check`）。
+- 推理请求在 `proxy_pool.enabled = true` 且所有合格账号对应的池节点均不可用时返回 `503 proxy_pool_exhausted`，**不会冷却账号**。
+
 ### 配置、统计与诊断
 
 | 方法 | 路径 | 说明 |
@@ -118,8 +137,10 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 | GET、POST | `/quotas`、`/quotas/refresh` | 每日额度表的来源状态与生效表、后台检查更新 |
 | GET、DELETE | `/operations/{id}` | 读取异步操作结果，或处理后释放 |
 | GET | `/logs/sources`、`/logs`、`/logs/stream` | 日志来源、历史与实时流，见下文 |
-| GET | `/diagnostics` | 管理员查看的完整诊断（隐藏密钥，但含本机路径和账号状态） |
-| POST | `/diagnostics/export` | 安全诊断报告，只含白名单字段，可附在问题反馈中 |
+| GET | `/diagnostics` | 管理员查看的完整诊断（隐藏密钥，含本机路径、账号状态与 `proxy_pool` 6 字段安全汇总） |
+| POST | `/diagnostics/export` | 安全诊断报告，只含白名单字段（含 `proxy_pool` 6 字段汇总，不含节点地址或凭据），可附在问题反馈中 |
+
+`GET /diagnostics`（及 ACP `domain.diagnostics.summary`）与 `POST /diagnostics/export` 均包含 `proxy_pool` 安全摘要对象，仅含 6 个统计与策略字段：`enabled`、`failover_policy`、`count`、`enabled_count`、`healthy_count`、`unhealthy_count`，绝不包含代理主机名、端口、URL 或凭据。
 
 `GET /diagnostics` 的 `events` 是按后端统计的排查计数：`backends.<后端>.<事件>` 给出 `total`、`last_7_days`、`today`（按 UTC 日期）和 `last_at`，`since` 是上次重置统计的时间（Unix 秒）。后端为 `camoufox`、`spidermonkey`，或自定义后端的 `custom`；事件有 `permission_denied`（403，包括随后被救回的）、`login_redirect`、`auth_cooldown`、`permission_cooldown`、`login_expired`、`terms_required`、`session_rebuild`、`browser_restart` 与 `backend_switch`（自动后端 6 小时切换）。`DELETE /stats` 会一并清零。
 
@@ -131,6 +152,7 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 - `upstream_retry`：`code`、`upstream_status`、`rpc_code`、`quota_scope`、`retry_after`、`delay_ms`、`congestion`。
 - `upstream_congestion`：`reason`（`mixed_503_429` 或 `multi_account_429`）、`code`、`reverted_accounts`、`window_seconds`（同时记入 `recent`）。
 - `cooldown_probe`：`kind`（放行探针对应的冷却类型）。
+- `proxy_health_changed`：代理池节点健康状态迁移；导出时间线白名单仅保留 `from`、`to`、`code` 与 `consecutive_failures`（省略 `proxy_id` 与地址；本地 `management.log` 中额外记录 `proxy_id`）。
 
 报告 `format` 为 2。
 
@@ -179,9 +201,9 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 ## 配置保存与重启
 
 - `GET /config` 返回当前运行的脱敏配置 `config`、文件路径和 `restart_required`。有待重启的修改时，`saved_config` 包含脱敏后的待生效配置。
-- PATCH 会在原子保存前校验修改后的完整配置。未知字段、类型错误、无效限额以及把脱敏占位符 `***` 当作密钥提交都会被拒绝。提交表单时请省略未修改的脱敏密钥字段。
-- 只有 `limits` 与 `cooldown` 按子项合并；`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models` 与 `admin_origins` 整体替换。要删除某个别名，提交不含它的完整对象。
-- 需要重启的字段：监听地址、端口、数据目录、浏览器路径、代理、`browser_proxy_relay`、无界面模式、生成时限、流式空闲时限、`object_bytes` 与 `relay_bytes`。其余字段热更新。
+- PATCH 会在原子保存前校验修改后的完整配置。未知字段、类型错误、无效限额以及把脱敏占位符 `***` 当作密钥或全局 `proxy` 凭据提交都会被拒绝（`400 invalid_config`）。提交表单时请省略未修改的脱敏密钥字段；对于 `proxy_pool.proxies`，若某个已存在 `id` 原样回传了与服务端当前存储 URL 脱敏结果完全一致的地址，网关会自动保留原凭据，而对新建或已改主机/端口的条目提交脱敏地址会被拒绝。
+- `limits`、`cooldown`、`downloads`、`catalogs` 与 `proxy_pool` 按子项局部合并（`proxy_pool.proxies` 数组整体替换）；`model_aliases`、`model_defaults`、`tier_quotas`、`configured_models`、`admin_origins` 与 `api_origins` 整体替换。要删除某个别名，提交不含它的完整对象。
+- 需要重启的字段（仅 7 项）：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay` 与 `headless`。其余全部字段（含 `proxy_pool`）均支持热更新。
 - 响应包含 `saved`、`applied` 与 `restart_required`。只要包含任一需重启的差异，整份配置就作为待重启配置保存，不会部分应用；之后的 PATCH 以待重启配置为基础，保留之前保存的修改。把所有需重启的字段改回运行值后，完整结果会立即应用。重启时加载保存的配置，环境变量覆盖在启动和重新加载时依然生效。
 
 部分字段的补充说明：
@@ -192,7 +214,8 @@ curl -X PATCH -H "Authorization: Bearer $AIS2API_ADMIN_KEY" \
 - `browser_proxy_relay`：布尔，默认 `false`，需重启。开启时 `proxy` 必须是单个 `http://` 或 `socks5://` URL（凭据可选），否则 PATCH 被拒绝。浏览器诊断显示 `proxy.mode`（`none`、`direct`、`relay`）与 `proxy.relayError`（不含凭据的最近一次上游失败原因）。
 - `browser_idle_seconds`：整数，`0`（默认，关闭）或 10–86400，立即生效。浏览器因空闲关闭后，诊断状态为 `idle_closed`。
 - `limits.response_header_seconds`：整数，1–4294967295，默认 `120`，立即生效（同时作用于 SpiderMonkey 与 Camoufox 的下一次生成请求）。限制等待上游 `GenerateContent` 返回响应头的最长时间（秒），超时返回 `504 upstream_timeout`；收到响应头后，非流式请求受 `limits.generation_seconds` 约束，流式请求受 `limits.stream_idle_seconds` 约束。
-- `cooldown`：对象，全部 10 个子项均支持局部 PATCH 与热更新（无需重启），包含 `enabled`（默认 `true`）、`rate_limit_minute_seconds`（0–86400，默认 `60`）、`rate_limit_model_seconds`（0–86400，默认 `20`）、`rate_limit_day_seconds`（0–86400，默认 `60`）、`daily_reset_cooldown_enabled`（默认 `true`）、`permission_seconds`（0–86400，默认 `300`）、`auth_seconds`（0–86400，默认 `300`）、`respect_retry_after`（默认 `true`）、`probe_interval_seconds`（0–3600，默认 `20`）与 `congestion_window_seconds`（0–300，默认 `30`）。关闭 `cooldown.enabled` 后立即停止写入并跳过所有临时/配额/权限/鉴权/条款冷却，保留 `disabled`、`expired`、订阅等级过滤与单次请求内防重复切号。详见 [配置参考](configuration.md#账号冷却-cooldown)。
+- `cooldown`：对象，全部 11 个子项（含 `terms_seconds`）均支持局部 PATCH 与热更新（无需重启），包含 `enabled`（默认 `true`）、`rate_limit_minute_seconds`（0–86400，默认 `60`）、`rate_limit_model_seconds`（0–86400，默认 `20`）、`rate_limit_day_seconds`（0–86400，默认 `60`）、`daily_reset_cooldown_enabled`（默认 `true`）、`permission_seconds`（0–86400，默认 `300`）、`auth_seconds`（0–86400，默认 `300`）、`terms_seconds`（0–86400，默认 `3600`）、`respect_retry_after`（默认 `true`）、`probe_interval_seconds`（0–3600，默认 `20`）与 `congestion_window_seconds`（0–300，默认 `30`）。关闭 `cooldown.enabled` 后立即停止写入并跳过所有临时/配额/权限/鉴权/条款冷却，保留 `disabled`、`expired`、订阅等级过滤与单次请求内防重复切号。详见 [配置参考](configuration.md#账号冷却-cooldown)。
+- `proxy_pool`：对象，全部子项支持局部 PATCH 与热更新（无需重启），详见 [配置参考](configuration.md#代理池-proxy_pool)。
 
 ## 日志与断点续读
 

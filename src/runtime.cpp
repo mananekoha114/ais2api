@@ -107,6 +107,20 @@ std::map<std::string, std::string> child_overrides(const Config &effective) {
         if (catalogs.at(pair.first) != base_catalogs.at(pair.first))
             result[pair.second] = std::string(catalogs.at(pair.first).as_string());
     }
+    const auto &proxy_pool = actual.at("proxy_pool").as_object();
+    const auto &base_proxy_pool = base.at("proxy_pool").as_object();
+    for (auto pair : {std::pair{"enabled", "AIS2API_PROXY_POOL_ENABLED"},
+                      {"failover_policy", "AIS2API_PROXY_POOL_FAILOVER_POLICY"},
+                      {"health_check_interval_seconds", "AIS2API_PROXY_POOL_HEALTH_CHECK_INTERVAL_SECONDS"},
+                      {"health_check_timeout_seconds", "AIS2API_PROXY_POOL_HEALTH_CHECK_TIMEOUT_SECONDS"},
+                      {"health_check_url", "AIS2API_PROXY_POOL_HEALTH_CHECK_URL"},
+                      {"failure_threshold", "AIS2API_PROXY_POOL_FAILURE_THRESHOLD"},
+                      {"recovery_seconds", "AIS2API_PROXY_POOL_RECOVERY_SECONDS"}}) {
+        const auto &value = proxy_pool.at(pair.first);
+        if (value != base_proxy_pool.at(pair.first))
+            result[pair.second] =
+                value.is_string() ? std::string(value.as_string()) : json::serialize(value);
+    }
     return result;
 }
 namespace {

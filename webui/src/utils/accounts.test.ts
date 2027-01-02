@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
   accountBackendSummary,
+  accountProxySummary,
   accountState,
   cooldownReason,
   exhaustedModels,
+  failoverPolicyLabel,
   formatTokensWan,
+  proxyStatusMeta,
   quotaCell,
   quotaProblem,
   quotaResetText,
   quotaSourceText,
   tierBadge,
 } from './accounts'
+import type { ProxyPoolStatus } from '../api/types'
 import { formatRelative, formatTime, formatTimestamp } from './format'
 
 // The backend stores INT64_MAX as the deadline of permission cooldowns; after
@@ -127,5 +131,135 @@ describe('daily quota formatting', () => {
     expect(quotaSourceText({ ...status, source: { ...status.source, embedded: false, fetched_at: NOW, attempted_at: NOW } })).toContain(
       `GitHub 获取于 ${formatTimestamp(NOW)} · 上次检查 ${formatTimestamp(NOW)}`,
     )
+  })
+})
+
+describe('proxy pool summary helpers', () => {
+  const poolEnabled: ProxyPoolStatus = {
+    enabled: true,
+    failover_policy: 'sticky_failover',
+    health_check_interval_seconds: 300,
+    proxies: [
+      {
+        id: 'us-1',
+        name: 'US West',
+        url_redacted: 'http://***@proxy-us.example.com:8080',
+        has_credentials: true,
+        enabled: true,
+        relay: null,
+        status: 'healthy',
+        consecutive_failures: 0,
+        last_checked_at: NOW,
+        last_success_at: NOW,
+        last_latency_ms: 42,
+        unhealthy_until: 0,
+        last_error: '',
+        bound_accounts: 2,
+      },
+      {
+        id: 'jp-1',
+        name: '',
+        url_redacted: 'socks5://proxy-jp.example.com:1080',
+        has_credentials: false,
+        enabled: true,
+        relay: true,
+        status: 'healthy',
+        consecutive_failures: 0,
+        last_checked_at: NOW,
+        last_success_at: NOW,
+        last_latency_ms: 65,
+        unhealthy_until: 0,
+        last_error: '',
+        bound_accounts: 1,
+      },
+    ],
+  }
+
+  const poolDisabled: ProxyPoolStatus = {
+    ...poolEnabled,
+    enabled: false,
+  }
+
+  it('maps proxy node health states and failover policies', () => {
+    expect(proxyStatusMeta('healthy')).toEqual({ tone: 'success', text: '健康' })
+    expect(proxyStatusMeta('degraded')).toEqual({ tone: 'caution', text: '降级' })
+    expect(proxyStatusMeta('unhealthy')).toEqual({ tone: 'critical', text: '不可用' })
+    expect(proxyStatusMeta('missing')).toEqual({ tone: 'critical', text: '节点缺失' })
+    expect(proxyStatusMeta('disabled')).toEqual({ tone: 'neutral', text: '已禁用' })
+    expect(failoverPolicyLabel('strict')).toBe('严格单 IP 绑定')
+    expect(failoverPolicyLabel('sticky_failover')).toBe('粘性故障切换')
+  })
+
+  it('stays hidden when proxy fields are absent or pool is disabled on unpinned global accounts', () => {
+    expect(accountProxySummary({ id: 'a' }, poolEnabled)).toBeNull()
+    expect(
+      accountProxySummary(
+        { id: 'a', proxy_id: '', proxy_pinned: false, effective_proxy_id: 'global', proxy_status: 'global' },
+        poolDisabled,
+      ),
+    ).toBeNull()
+  })
+
+  it('formats pinned, auto, unhealthy, failover, direct, and global proxy exits', () => {
+    expect(
+      accountProxySummary(
+        { id: 'a', proxy_id: 'us-1', proxy_pinned: false, effective_proxy_id: 'us-1', proxy_status: 'healthy' },
+        poolEnabled,
+      ),
+    ).toMatchObject({ tone: 'success', label: 'US West (us-1)', tag: '自动', statusTag: '', isFailover: false })
+
+    expect(
+      accountProxySummary(
+        { id: 'b', proxy_id: 'us-1', proxy_pinned: true, effective_proxy_id: 'us-1', proxy_status: 'unhealthy' },
+        poolEnabled,
+      ),
+    ).toMatchObject({ tone: 'critical', label: 'US West (us-1)', tag: '固定', statusTag: '不可用', isFailover: false })
+
+    const failover = accountProxySummary(
+      { id: 'c', proxy_id: 'us-1', proxy_pinned: true, effective_proxy_id: 'jp-1', proxy_status: 'healthy' },
+      poolEnabled,
+    )
+    expect(failover).toMatchObject({
+      tone: 'success',
+      label: 'US West (us-1) → jp-1',
+      tag: '故障切换',
+      statusTag: '',
+      isFailover: true,
+    })
+
+    expect(
+      accountProxySummary(
+        { id: 'd', proxy_id: 'direct', proxy_pinned: true, effective_proxy_id: 'direct', proxy_status: 'direct' },
+        poolDisabled,
+      ),
+    ).toMatchObject({ tone: 'neutral', label: '直连', tag: '固定', isFailover: false })
+
+    expect(
+      accountProxySummary(
+        { id: 'e', proxy_id: 'global', proxy_pinned: true, effective_proxy_id: 'global', proxy_status: 'global' },
+        poolEnabled,
+      ),
+    ).toMatchObject({ tone: 'neutral', label: '全局代理', tag: '固定', isFailover: false })
+
+    expect(
+      accountProxySummary(
+        { id: 'f', proxy_id: '', proxy_pinned: false, effective_proxy_id: '', proxy_status: 'unassigned' },
+        poolEnabled,
+      ),
+    ).toMatchObject({ tone: 'neutral', label: '未分配', tag: '自动', isFailover: false })
+
+    // Even when /proxies failed to load (poolStatus === null), falling back to global
+    // while bound to a pool entry means the pool is disabled, never sticky failover.
+    expect(
+      accountProxySummary(
+        { id: 'g', proxy_id: 'us-1', proxy_pinned: true, effective_proxy_id: 'global', proxy_status: 'global' },
+        null,
+      ),
+    ).toMatchObject({
+      tone: 'neutral',
+      label: '全局代理',
+      tag: '池未启用 · 已绑定 us-1',
+      isFailover: false,
+    })
   })
 })

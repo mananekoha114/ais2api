@@ -66,4 +66,14 @@ public static class GatewayConfigDefaults
     // catalogs
     public const string PricingUrl = "https://raw.githubusercontent.com/mananekoha114/ais2api/pricing-data/gemini.json";
     public const string QuotaUrl = "https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json";
+
+    // proxy_pool
+    public const bool ProxyPoolEnabled = false;
+    public const string ProxyPoolFailoverPolicy = "strict";
+    public const int ProxyPoolHealthCheckIntervalSeconds = 300;
+    public const int ProxyPoolHealthCheckTimeoutSeconds = 10;
+    public const string ProxyPoolHealthCheckUrl = "https://www.gstatic.com/generate_204";
+    public const int ProxyPoolFailureThreshold = 3;
+    public const int ProxyPoolRecoverySeconds = 300;
+    public const int ProxyPoolMaxEntries = 64;
 }

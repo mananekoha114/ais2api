@@ -123,6 +123,10 @@ public static class AcpMethods
     public const string DiagnosticsSummary = "domain.diagnostics.summary";
     public const string DiagnosticsExport = "domain.diagnostics.export";
 
+    // Proxy pool
+    public const string ProxiesStatus = "domain.proxies.status";
+    public const string ProxiesCheck = "domain.proxies.check";
+
     // ACP-exclusive enhancements
     public const string EventsSubscribe = "events.subscribe";
     public const string EventsUnsubscribe = "events.unsubscribe";

@@ -337,6 +337,184 @@ public sealed class ValidationAndPathsTests
     }
 
     [Fact]
+    public void ConfigValidator_ValidatesProxyPoolRules_RedactedPreservation_AndHotReload()
+    {
+        var baseline = new GatewayConfigDto
+        {
+            Bind = "127.0.0.1",
+            Port = 18451,
+            DataDir = "/tmp/ais2api-data",
+            BrowserProxyRelay = false,
+            ProxyPool = new ProxyPoolConfigDto
+            {
+                Enabled = true,
+                FailoverPolicy = "strict",
+                HealthCheckIntervalSeconds = 300,
+                HealthCheckTimeoutSeconds = 10,
+                HealthCheckUrl = "https://www.gstatic.com/generate_204",
+                FailureThreshold = 3,
+                RecoverySeconds = 300,
+                Proxies =
+                [
+                    new ProxyPoolEntryDto
+                    {
+                        Id = "us-west",
+                        Name = "US West",
+                        Url = "socks5h://***@us-west.proxy.example.com:1080",
+                        Enabled = true,
+                        Relay = true,
+                    },
+                    new ProxyPoolEntryDto
+                    {
+                        Id = "eu-https",
+                        Name = "EU HTTPS",
+                        Url = "https://eu.proxy.example.com:8443",
+                        Enabled = true,
+                        Relay = false,
+                    },
+                ],
+            },
+        };
+
+        // Without baseline, redacted URL is rejected.
+        ConfigValidationResult withoutBaseline = ConfigValidator.Validate(baseline);
+        Assert.False(withoutBaseline.IsValid);
+        Assert.Contains(withoutBaseline.Issues, i => i.Field == "proxy_pool.proxies");
+
+        // With matching baseline, unchanged redacted URL for existing ID is permitted.
+        Assert.True(ConfigValidator.Validate(baseline, baseline).IsValid);
+
+        // Editing host while keeping ***@ is rejected even for existing ID.
+        var modifiedHost = baseline with
+        {
+            ProxyPool = baseline.ProxyPool! with
+            {
+                Proxies =
+                [
+                    baseline.ProxyPool.Proxies![0] with { Url = "socks5h://***@other.proxy.example.com:1080" },
+                ],
+            },
+        };
+        Assert.Contains(ConfigValidator.Validate(modifiedHost, baseline).Issues, i => i.Field == "proxy_pool.proxies");
+
+        // New entry with ***@ is rejected even with baseline.
+        var newRedacted = baseline with
+        {
+            ProxyPool = baseline.ProxyPool! with
+            {
+                Proxies =
+                [
+                    baseline.ProxyPool.Proxies![0],
+                    new ProxyPoolEntryDto { Id = "jp-1", Url = "http://***@jp.proxy.example.com:8080", Enabled = true },
+                ],
+            },
+        };
+        Assert.Contains(ConfigValidator.Validate(newRedacted, baseline).Issues, i => i.Field == "proxy_pool.proxies");
+
+        // Proxy pool edits are hot-reloadable (do not require restart).
+        Assert.False(ConfigValidator.RequiresRestart(baseline, baseline with
+        {
+            ProxyPool = baseline.ProxyPool! with { Enabled = false, FailoverPolicy = "sticky_failover" },
+        }));
+
+        // Scalar bounds & URL checks.
+        var badScalars = baseline with
+        {
+            ProxyPool = new ProxyPoolConfigDto
+            {
+                Enabled = true,
+                FailoverPolicy = "round_robin",
+                HealthCheckIntervalSeconds = 15,
+                HealthCheckTimeoutSeconds = 61,
+                HealthCheckUrl = "http://public.example.com/204",
+                FailureThreshold = 21,
+                RecoverySeconds = 5,
+                Proxies = [],
+            },
+        };
+        ConfigValidationResult scalarResult = ConfigValidator.Validate(badScalars, baseline);
+        Assert.Contains(scalarResult.Issues, i => i.Field == "proxy_pool.failover_policy");
+        Assert.Contains(scalarResult.Issues, i => i.Field == "proxy_pool.health_check_interval_seconds");
+        Assert.Contains(scalarResult.Issues, i => i.Field == "proxy_pool.health_check_timeout_seconds");
+        Assert.Contains(scalarResult.Issues, i => i.Field == "proxy_pool.health_check_url");
+        Assert.Contains(scalarResult.Issues, i => i.Field == "proxy_pool.failure_threshold");
+        Assert.Contains(scalarResult.Issues, i => i.Field == "proxy_pool.recovery_seconds");
+
+        // Reserved IDs, duplicate IDs, >64 entries, invalid scheme, relay-incompatible scheme.
+        Assert.False(ConfigValidator.IsValidProxyId("auto"));
+        Assert.False(ConfigValidator.IsValidProxyId("DIRECT"));
+        Assert.False(ConfigValidator.IsValidProxyId("Global"));
+        Assert.False(ConfigValidator.IsValidProxyId("bad id"));
+        Assert.True(ConfigValidator.IsValidProxyId("us_west-01.a"));
+
+        var relayIncompatible = baseline with
+        {
+            ProxyPool = baseline.ProxyPool! with
+            {
+                Proxies =
+                [
+                    new ProxyPoolEntryDto { Id = "bad-relay", Url = "https://proxy.example.com:8443", Enabled = true, Relay = true },
+                ],
+            },
+        };
+        Assert.Contains(ConfigValidator.Validate(relayIncompatible).Issues, i => i.Field == "proxy_pool.proxies");
+
+        var duplicateIds = baseline with
+        {
+            ProxyPool = baseline.ProxyPool! with
+            {
+                Proxies =
+                [
+                    new ProxyPoolEntryDto { Id = "dup", Url = "http://a.proxy.example.com:8080", Enabled = true },
+                    new ProxyPoolEntryDto { Id = "dup", Url = "http://b.proxy.example.com:8080", Enabled = true },
+                ],
+            },
+        };
+        Assert.Contains(ConfigValidator.Validate(duplicateIds).Issues, i => i.Field == "proxy_pool.proxies");
+
+        var tooMany = baseline with
+        {
+            ProxyPool = baseline.ProxyPool! with
+            {
+                Proxies = Enumerable.Range(1, 65)
+                    .Select(i => new ProxyPoolEntryDto { Id = $"node-{i}", Url = "http://proxy.example.com:8080", Enabled = true })
+                    .ToList(),
+            },
+        };
+        Assert.Contains(ConfigValidator.Validate(tooMany).Issues, i => i.Field == "proxy_pool.proxies");
+        Assert.Equal("socks5://***@proxy.example.com:1080", ConfigValidator.RedactProxyUrl("socks5://user:secret@proxy.example.com:1080"));
+
+        // Schemeless proxy URLs default to http:// (matching backend parse_proxy), while empty "://host" is rejected.
+        Assert.True(ConfigValidator.IsValidProxyUrl("proxy.example.com:8080"));
+        Assert.True(ConfigValidator.IsValidProxyUrl("user:pass@proxy.example.com:8080"));
+        Assert.True(ConfigValidator.IsValidProxyUrl("[::1]:8080"));
+        Assert.True(ConfigValidator.IsRelaySupportedProxy("proxy.example.com:8080"));
+        Assert.False(ConfigValidator.IsValidProxyUrl("://proxy.example.com:8080"));
+        Assert.True(ConfigValidator.Validate(baseline with
+        {
+            BrowserProxyRelay = true,
+            Proxy = "proxy.example.com:8080",
+            ProxyPool = baseline.ProxyPool! with
+            {
+                Proxies = [new ProxyPoolEntryDto { Id = "bare-http", Url = "proxy.example.com:8080", Enabled = true, Relay = true }],
+            },
+        }).IsValid);
+
+        // RedactProxyUrl handles empty/path-only/no-authority strings without throwing.
+        Assert.Equal(string.Empty, ConfigValidator.RedactProxyUrl(string.Empty));
+        Assert.Equal("/x", ConfigValidator.RedactProxyUrl("/x"));
+        Assert.Equal("http:///x", ConfigValidator.RedactProxyUrl("http:///x"));
+        Assert.Equal("http://", ConfigValidator.RedactProxyUrl("http://"));
+        Assert.Equal("***@proxy.example.com:8080", ConfigValidator.RedactProxyUrl("user:pass@proxy.example.com:8080"));
+
+        // SOCKS5 RFC 1929 credential length counts decoded raw bytes (e.g. %FF = 1 byte, not 3-byte U+FFFD).
+        string user255 = string.Concat(Enumerable.Repeat("%FF", 255));
+        string user256 = string.Concat(Enumerable.Repeat("%FF", 256));
+        Assert.True(ConfigValidator.IsRelaySupportedProxy($"socks5://{user255}:pass@proxy.example.com:1080"));
+        Assert.False(ConfigValidator.IsRelaySupportedProxy($"socks5://{user256}:pass@proxy.example.com:1080"));
+    }
+
+    [Fact]
     public void ResolveEffectiveDataDir_ReadsConfigJson_ResolvesRelativeAgainstConfigDir_AndFallsBack()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"ais2api-datadir-{Guid.NewGuid():N}");

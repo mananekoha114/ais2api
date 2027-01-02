@@ -6,6 +6,7 @@
 
 #include "ais2api/backend_router.hpp"
 #include "ais2api/camoufox.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/spidermonkey.hpp"
 #include <algorithm>
@@ -100,22 +101,27 @@ void adopt_backends(Store &store, const Config &config) {
 }
 
 namespace {
-std::unique_ptr<GenerationBackend> browser_gateway(std::string_view backend, const Config &config, Store &store) {
+std::unique_ptr<GenerationBackend> browser_gateway(std::string_view backend, const Config &config, Store &store,
+                                                   ProxyPool *proxy_pool) {
 #ifdef AIS2API_HAS_SPIDERMONKEY
-    if (backend == "spidermonkey") return std::make_unique<SpiderMonkeyGateway>(config, store);
+    if (backend == "spidermonkey") return std::make_unique<SpiderMonkeyGateway>(config, store, proxy_pool);
 #else
     (void)backend;
 #endif
-    return std::make_unique<CamoufoxGateway>(config, store);
+    return std::make_unique<CamoufoxGateway>(config, store, proxy_pool);
 }
 } // namespace
 
 BackendRouter::BackendRouter(const Config &config, Store &store, Factory factory, Readiness readiness,
-                             std::string platform)
+                             std::string platform, ProxyPool *proxy_pool)
     : store_(store),
-      factory_(factory ? std::move(factory) : Factory(browser_gateway)),
+      factory_(factory ? std::move(factory)
+                       : Factory([proxy_pool](std::string_view backend, const Config &cfg, Store &st) {
+                             return browser_gateway(backend, cfg, st, proxy_pool);
+                         })),
       readiness_(readiness ? std::move(readiness) : Readiness(default_readiness)),
       platform_(platform.empty() ? runtime_platform() : std::move(platform)),
+      proxy_pool_(proxy_pool),
       config_(config) {
     (void)transition_mutex_for(this);
 }
