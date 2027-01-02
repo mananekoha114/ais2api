@@ -615,8 +615,17 @@ Journal::Journal(fs::path data_dir, std::uint64_t rotate_bytes, unsigned keep_fi
     }
     if (const auto service = file_.parent_path() / "service.log"; is_stderr(service)) mirror_ = service;
 }
+Journal::Journal(read_only_t, fs::path data_dir)
+    : file_(fs::absolute(data_dir) / "management.log"),
+      rotate_bytes_(0),
+      keep_files_(default_keep_files),
+      mirror_to_service_log_(false),
+      read_only_(true) {
+    inspect(file_);
+}
 void Journal::reconfigure(std::uint64_t rotate_bytes, unsigned keep_files,
                           bool mirror_to_service_log) {
+    if (read_only_) throw Error(500, "log_write", "Journal is read-only");
     std::lock_guard lock(mutex_);
     rotate_bytes_ = rotate_bytes;
     keep_files_ = std::clamp(keep_files, min_keep_files, max_keep_files);
@@ -631,6 +640,7 @@ void Journal::append(json::object record) {
     append(std::move(records));
 }
 void Journal::append(std::vector<json::object> records) {
+    if (read_only_) throw Error(500, "log_write", "Journal is read-only");
     std::string data;
     std::vector<json::object> written;
     bool oversized = false;

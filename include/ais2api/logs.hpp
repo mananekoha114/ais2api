@@ -34,6 +34,11 @@ struct LogFilter {
 // Validates filter fields, throwing 400 invalid_filter on bad input.
 void validate_filter(const LogFilter &filter);
 
+struct read_only_t {
+    explicit read_only_t() = default;
+};
+inline constexpr read_only_t read_only{};
+
 // Only pass deliberately selected, non-secret fields to this journal.
 // Cursors are byte offsets across rotations: a rotated file starts with a
 // journal_rotated record whose base is the offset of its first byte.
@@ -49,6 +54,9 @@ class Journal {
     explicit Journal(fs::path data_dir, std::uint64_t rotate_bytes = default_rotate_bytes,
                      unsigned keep_files = default_keep_files,
                      bool mirror_to_service_log = false);
+    // Read-only view for offline/live CLI inspection: validates paths without
+    // modifying directory ACLs/mode, creating files, or inspecting stderr.
+    Journal(read_only_t, fs::path data_dir);
     // Updates rotation thresholds and service.log mirroring at runtime and prunes
     // rotated generations above keep_files.
     void reconfigure(std::uint64_t rotate_bytes, unsigned keep_files,
@@ -75,6 +83,7 @@ class Journal {
     std::uint64_t rotate_bytes_;
     unsigned keep_files_;
     bool mirror_to_service_log_;
+    bool read_only_ = false;
     // Size at which a failed rotation is attempted again.
     std::uint64_t rotate_retry_ = 0, mirror_retry_ = 0;
     // service.log when it receives this process's stderr, else empty.

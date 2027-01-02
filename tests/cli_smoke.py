@@ -81,15 +81,17 @@ class Smoke:
         if any(value and value in text for value in values):
             raise SmokeFailure("credential_redaction")
 
-    def cli(self, *arguments: str, stdin: str | None = None, expected_failure: bool = False) -> dict:
+    def cli_raw(self, *arguments: str, stdin: str | None = None, expected_failure: bool = False,
+                extra_env: dict[str, str] | None = None) -> tuple[str, str]:
         # Capture everything in memory. Never include child output in an error.
+        env = {**self.environment, **extra_env} if extra_env else self.environment
         process = subprocess.Popen(
             [str(self.executable), "--config", str(self.config),
              "--data-dir", str(self.data), *arguments],
             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="strict",
-            env=self.environment, cwd=self.directory,
+            env=env, cwd=self.directory,
         )
         try:
             stdout, stderr = process.communicate(input=stdin, timeout=15)
@@ -107,6 +109,12 @@ class Smoke:
         self.no_leak(stdout)
         if bool(process.returncode) != expected_failure:
             raise SmokeFailure(self.current)
+        return stdout, stderr
+
+    def cli(self, *arguments: str, stdin: str | None = None, expected_failure: bool = False,
+            extra_env: dict[str, str] | None = None) -> dict:
+        stdout, stderr = self.cli_raw(
+            *arguments, stdin=stdin, expected_failure=expected_failure, extra_env=extra_env)
         try:
             result = json.loads(stderr if expected_failure else stdout)
         except (ValueError, TypeError):
@@ -254,6 +262,54 @@ class Smoke:
         self.wait_offline()
         self.check("stop_reports_offline", self.cli("status").get("running") is False)
         self.started = False
+        self.current = "offline_cli_logs"
+        ndjson_out, ndjson_err = self.cli_raw("logs", "--tail", "20", "--json")
+        self.no_leak(ndjson_out, proxy=True)
+        self.no_leak(ndjson_err, proxy=True)
+        raw_lines = [line for line in ndjson_out.splitlines() if line.strip()]
+        try:
+            parsed_logs = [json.loads(line) for line in raw_lines]
+        except ValueError:
+            raise SmokeFailure("offline_logs_ndjson") from None
+        self.check("offline_logs_ndjson",
+                   0 < len(parsed_logs) <= 20
+                   and all(isinstance(rec, dict) and isinstance(rec.get("event"), str)
+                           for rec in parsed_logs))
+
+        filtered_out, _ = self.cli_raw(
+            "logs", "--level", "warn", "--event", "http_request", "--json")
+        self.no_leak(filtered_out, proxy=True)
+        filtered_lines = [line for line in filtered_out.splitlines() if line.strip()]
+        try:
+            filtered_logs = [json.loads(line) for line in filtered_lines]
+        except ValueError:
+            raise SmokeFailure("offline_logs_filtered") from None
+        self.check("offline_logs_filtered",
+                   len(filtered_logs) > 0
+                   and all(isinstance(rec, dict)
+                           and rec.get("event") == "http_request"
+                           and rec.get("level") in ("warn", "error")
+                           for rec in filtered_logs))
+
+        text_out, _ = self.cli_raw("logs", "--text", "--tail", "5")
+        self.no_leak(text_out, proxy=True)
+        text_lines = [line for line in text_out.splitlines() if line.strip()]
+        self.check("offline_logs_text",
+                   0 < len(text_lines) <= 5
+                   and all(not line.startswith("{") and len(line) > 15
+                           and line[2] == "-" and line[8] == ":"
+                           for line in text_lines))
+
+        traversal_error = self.cli("logs", "--source", "../config.json", expected_failure=True)
+        self.check("logs_path_traversal_rejected",
+                   traversal_error.get("error", {}).get("code") == 404
+                   and traversal_error.get("error", {}).get("reason") == "log_missing")
+
+        self.current = "env_log_level_override"
+        shown_warn = self.cli("config", "show", extra_env={"AIS2API_LOG_LEVEL": "warn"})
+        self.check("env_log_level_warn_applied",
+                   shown_warn.get("config", {}).get("logging", {}).get("level") == "warn")
+        self.current = "stop_and_offline_status"
         repeated = self.cli("init")
         self.check("init_existing_key_not_output", "api_key" not in repeated and repeated.get("api_key_configured") is True)
         self.check("init_preserves_configured_key", json.loads(self.config.read_text(encoding="utf-8")).get("api_key") == rotated)
