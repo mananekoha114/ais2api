@@ -21,6 +21,7 @@
 #include "ais2api/webui.hpp"
 #include "ais2api/usage.hpp"
 #include "ais2api/price_service.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/quota_service.hpp"
 #include <charconv>
 #include <boost/asio.hpp>
@@ -194,14 +195,20 @@ class Service {
           journal_(config_snapshot_->cfg.data_dir),
           token_counter_(std::in_place, 1),
           bg_pool_(std::in_place, 2),
+          proxy_probe_pool_(std::in_place, 1),
           store_(config_snapshot_->cfg.data_dir,
                  [this](json::object record) { log(std::move(record)); }),
+          proxy_pool_(config_snapshot_->cfg),
           prices_(store_, [this] { return this->config(); }, !backend),
           quotas_(store_, [this] { return this->config(); }, !backend),
           custom_backend_(bool(backend)),
           gateway_(backend ? std::move(backend)
-                           : std::make_unique<BackendRouter>(config_snapshot_->cfg, store_)),
+                           : std::make_unique<BackendRouter>(config_snapshot_->cfg, store_,
+                                                             BackendRouter::Factory{},
+                                                             BackendRouter::Readiness{},
+                                                             std::string{}, &proxy_pool_)),
           worker_([this](std::stop_token token) { work_loop(token); }) {
+        proxy_pool_.set_log_sink([this](json::object record) { log(std::move(record)); });
         gateway_->set_log_sink([this](json::object record) { log(std::move(record)); });
         store_.set_tool_registry_size(config_snapshot_->cfg.limits.tool_registry_size);
         store_.recover_requests();
@@ -217,6 +224,7 @@ class Service {
     void shutdown() {
         if (shut_down_.exchange(true)) return;
         stop();
+        proxy_probe_stop_.request_stop();
         worker_.request_stop();
         available_.notify_all();
         if (worker_.joinable())
@@ -233,8 +241,14 @@ class Service {
             bg_pool_->join();
             bg_pool_.reset();
         }
+        if (proxy_probe_pool_) {
+            proxy_probe_pool_->stop();
+            proxy_probe_pool_->join();
+            proxy_probe_pool_.reset();
+        }
         gateway_->close();
         gateway_->set_log_sink({});
+        proxy_pool_.set_log_sink({});
         prices_.stop();
         quotas_.stop();
         // Queued request history reaches the database while logging still works.
@@ -250,6 +264,51 @@ class Service {
     Store &store() { return store_; }
     PriceService &prices() { return prices_; }
     QuotaService &quotas() { return quotas_; }
+    json::object proxies_status() { return proxy_pool_.snapshot(&store_); }
+    struct ManualFullCheckGuard {
+        std::atomic<bool> *flag = nullptr;
+        explicit ManualFullCheckGuard(std::atomic<bool> *f) : flag(f) {}
+        ~ManualFullCheckGuard() {
+            if (flag) flag->store(false, std::memory_order_release);
+        }
+    };
+    std::shared_ptr<ManualFullCheckGuard> acquire_manual_full_check(
+        std::optional<std::string_view> proxy_id) {
+        if (proxy_id && !proxy_id->empty()) return {};
+        if (manual_full_check_running_.exchange(true, std::memory_order_acq_rel)) {
+            throw Error(429, "proxy_check_in_progress",
+                        "A full proxy pool health check is already in progress");
+        }
+        try {
+            return std::make_shared<ManualFullCheckGuard>(&manual_full_check_running_);
+        } catch (...) {
+            manual_full_check_running_.store(false, std::memory_order_release);
+            throw;
+        }
+    }
+    json::object proxies_check(std::optional<std::string_view> proxy_id, std::stop_token token) {
+        return proxy_pool_.check_now(proxy_id, &store_, token);
+    }
+    json::object proxies_check_manual(std::optional<std::string_view> proxy_id, std::stop_token token) {
+        auto lease = acquire_manual_full_check(proxy_id);
+        return proxy_pool_.check_now(proxy_id, &store_, token);
+    }
+    std::stop_token probe_stop_token() const { return proxy_probe_stop_.get_token(); }
+    void cancel_proxy_probes() { proxy_probe_stop_.request_stop(); }
+    void set_proxy_reschedule_callback(std::function<void()> cb) {
+        std::lock_guard lock(proxy_reschedule_mutex_);
+        proxy_reschedule_callback_ = std::move(cb);
+    }
+    void notify_proxy_reschedule() {
+        std::function<void()> cb;
+        {
+            std::lock_guard lock(proxy_reschedule_mutex_);
+            cb = proxy_reschedule_callback_;
+        }
+        if (cb) {
+            try { cb(); } catch (...) {}
+        }
+    }
     // An account list with each account's daily quota view and the next reset.
     json::object with_quota(json::object result) {
         if (auto accounts = result.if_contains("accounts"); accounts && accounts->is_array())
@@ -262,6 +321,9 @@ class Service {
     net::thread_pool::executor_type count_executor() { return token_counter_->get_executor(); }
     // Blocking admin/SQLite/disk work runs here instead of stalling io_context(1).
     net::thread_pool::executor_type bg_executor() { return bg_pool_->get_executor(); }
+    // Active proxy health probes run on an isolated worker thread so slow/stalled
+    // proxies never starve admin HTTP or ACP background RPCs.
+    net::thread_pool::executor_type proxy_probe_executor() { return proxy_probe_pool_->get_executor(); }
     // Readiness cache (2s TTL + instant invalidation on any config or state.sqlite3 mutation).
     std::optional<bool> cached_ready() {
         const auto cfg_epoch = config_epoch_.load(std::memory_order_acquire);
@@ -374,6 +436,7 @@ class Service {
     void stop() {
         stopping_ = true;
         shutdown_.request_stop();
+        proxy_probe_stop_.request_stop();
         std::function<void()> on_stop;
         {
             std::lock_guard lock(stop_callback_mutex_);
@@ -647,12 +710,14 @@ class Service {
                 auto next_snap = std::make_shared<const ConfigSnapshot>(std::move(next));
                 {
                     std::lock_guard lock(config_mutex_);
-                    config_snapshot_ = std::move(next_snap);
+                    config_snapshot_ = next_snap;
                     pending_config_.reset();
                 }
                 store_.set_tool_registry_size(tool_limit);
+                proxy_pool_.reconfigure(next_snap->cfg);
                 config_epoch_.fetch_add(1, std::memory_order_release);
             }
+            notify_proxy_reschedule();
             emit_event("config.changed", {{"action", "reload"}, {"restart_required", false}});
             return {{"status", "reloaded"}};
         }
@@ -685,11 +750,13 @@ class Service {
                         pending_config_.reset();
                     }
                     store_.set_tool_registry_size(next.limits.tool_registry_size);
+                    proxy_pool_.reconfigure(next);
                     config_epoch_.fetch_add(1, std::memory_order_release);
                 } else {
                     pending_config_ = next;
                 }
             }
+            if (!restart) notify_proxy_reschedule();
             log({{"event", "config_saved"}, {"restart_required", restart}});
             emit_event("config.changed",
                        {{"action", "patch"}, {"applied", !restart}, {"restart_required", restart}});
@@ -735,16 +802,17 @@ class Service {
         if (action == "config.show") {
             std::lock_guard update_lock(config_update_mutex_);
             auto current = config();
-            auto result = manage(store_, current, command);
+            auto result = manage(store_, current, command, &proxy_pool_);
             result["restart_required"] = pending_config_.has_value();
             if (pending_config_) {
                 auto pending = *pending_config_;
-                result["saved_config"] = manage(store_, pending, command).at("config");
+                result["saved_config"] = manage(store_, pending, command, &proxy_pool_).at("config");
             }
             return result;
         }
         if (action == "rotation.status") return with_quota(store_.rotation_status(config()));
         if (action == "browser.diagnostics") return gateway_->diagnostics();
+        if (action == "proxy_pool.summary") return proxy_pool_.summary_json();
         if (action == "runtime.summary") {
             // Sanitized runtime inventory for management clients (no filesystem paths).
             const auto cfg = config();
@@ -826,7 +894,7 @@ class Service {
         // HTTP may reach only the explicitly allowlisted management routes,
         // behind the separate admin credential. IPC remains owner-only.
         auto cfg = config();
-        auto result = manage(store_, cfg, command);
+        auto result = manage(store_, cfg, command, &proxy_pool_);
         if (action == "accounts.import")
             discover_models_after_import(result.at("accounts").as_array());
         return result;
@@ -846,6 +914,7 @@ class Service {
         sources.journal = std::move(excerpt.failures);
         sources.timeline = std::move(excerpt.timeline);
         sources.logs = log_sources(cfg.data_dir);
+        sources.proxy_pool = proxy_pool_.summary_json();
         sources.platform = runtime_platform();
         return safe_report(sources);
     }
@@ -891,7 +960,7 @@ class Service {
                 check_cancel(job->cancellation.get_token());
                 if (job->started_at - job->queued > std::chrono::seconds(job->config.limits.queue_seconds))
                     throw Error(504, "queue_timeout", "Cookie import queue wait exceeded limit");
-                gateway_->reconfigure(job->config);
+                gateway_->reconfigure(config());
                 // Stop scanning early enough to save verified accounts and
                 // answer before the HTTP handler's timeout discards them.
                 const auto scan_deadline = job->started_at +
@@ -1010,13 +1079,17 @@ class Service {
     net::thread_pool log_writer_{1};
     std::optional<net::thread_pool> token_counter_;
     std::optional<net::thread_pool> bg_pool_;
+    std::optional<net::thread_pool> proxy_probe_pool_;
     std::mutex stop_callback_mutex_;
     std::function<void()> stop_callback_;
+    std::mutex proxy_reschedule_mutex_;
+    std::function<void()> proxy_reschedule_callback_;
     std::atomic<unsigned> pending_logs_{0};
     std::mutex log_queue_mutex_;
     std::vector<json::object> log_queue_;
     std::atomic<bool> logging_healthy_{true};
     Store store_;
+    ProxyPool proxy_pool_;
     PriceService prices_;
     QuotaService quotas_;
     ModelCongestionTracker congestion_;
@@ -1034,6 +1107,8 @@ class Service {
     std::map<std::string, Operation> operations_;
     std::atomic<bool> stopping_{false}, shut_down_{false};
     std::stop_source shutdown_;
+    std::stop_source proxy_probe_stop_;
+    std::atomic<bool> manual_full_check_running_{false};
     std::jthread worker_;
     void work_loop(std::stop_token token) {
         // All browser work runs on this thread, so its idle time is the
@@ -1141,6 +1216,8 @@ class Service {
                              (void)store_.account(only);
                              for (auto &a : store_.accounts())
                                  if (a.id != only) excluded.push_back(a.id);
+                         } else if (proxy_pool_.enabled()) {
+                             excluded = proxy_pool_.unavailable_accounts(store_.enabled_account_ids(), store_);
                          }
                          auto account = store_.choose("model_discovery", excluded, false, nullptr, config().cooldown);
                          if (!account)
@@ -1397,6 +1474,20 @@ class Service {
             trace.normalized = Clock::now();
             json::object().swap(work->body);
             std::vector<std::string> excluded;
+            std::vector<std::string> proxy_excluded;
+            bool proxy_excluded_any = false;
+            const auto add_unique = [](std::vector<std::string> &list, const std::string &id) {
+                if (std::find(list.begin(), list.end(), id) == list.end())
+                    list.push_back(id);
+            };
+            const auto refresh_proxy_exclusions = [&] {
+                if (!proxy_pool_.enabled()) return;
+                for (const auto &id : proxy_pool_.unavailable_accounts(store_.enabled_account_ids(), store_)) {
+                    add_unique(excluded, id);
+                    add_unique(proxy_excluded, id);
+                    proxy_excluded_any = true;
+                }
+            };
             std::optional<Error> previous;
             std::optional<Account> retry_account;
             bool delivered = false;
@@ -1455,6 +1546,20 @@ class Service {
             // account's tier refuses the model; otherwise no usable account.
             const auto unavailable = [&]() -> Error {
                 if (previous) return *previous;
+                if (proxy_excluded_any) {
+                    std::vector<std::string> non_proxy_excluded;
+                    non_proxy_excluded.reserve(excluded.size());
+                    for (const auto &id : excluded) {
+                        if (std::find(proxy_excluded.begin(), proxy_excluded.end(), id) ==
+                            proxy_excluded.end())
+                            non_proxy_excluded.push_back(id);
+                    }
+                    if (store_.choose(request.model, non_proxy_excluded, false, tiers.get(), cfg.cooldown)
+                            .has_value()) {
+                        return Error(503, "proxy_pool_exhausted",
+                                     "All eligible accounts have unhealthy or unavailable pool proxies");
+                    }
+                }
                 if (store_.tier_blocked(request.model, *tiers))
                     return Error(403, "tier_insufficient",
                                  "No account has a subscription tier that can use " + request.model);
@@ -1464,6 +1569,13 @@ class Service {
             for (unsigned attempt = 0; attempt < max_attempts; ++attempt) {
                 ++trace.attempts;
                 check_cancel(token);
+                refresh_proxy_exclusions();
+                if (retry_account &&
+                    std::find(proxy_excluded.begin(), proxy_excluded.end(), retry_account->id) !=
+                        proxy_excluded.end()) {
+                    retry_account.reset();
+                    ambiguous_429_retried = false;
+                }
                 std::string probed_kind;
                 auto account = retry_account
                                    ? std::exchange(retry_account, std::nullopt)
@@ -2228,6 +2340,28 @@ net::awaitable<bool> run_bg_bool(Service &service, std::function<bool()> fn) {
     co_await run_bg_void(service, [out, fn = std::move(fn)]() mutable { *out = fn(); });
     co_return *out;
 }
+net::awaitable<void> run_proxy_probe_void(Service &service, std::function<void()> fn) {
+    auto ex = co_await net::this_coro::executor;
+    auto timer = std::make_shared<net::steady_timer>(ex, Clock::time_point::max());
+    auto err = std::make_shared<std::exception_ptr>();
+    net::post(service.proxy_probe_executor(), [ex, timer, err, fn = std::move(fn)]() mutable {
+        try {
+            fn();
+        } catch (...) {
+            *err = std::current_exception();
+        }
+        fn = {};
+        net::post(ex, [timer] { timer->cancel(); });
+    });
+    boost::system::error_code ec;
+    co_await timer->async_wait(net::redirect_error(net::use_awaitable, ec));
+    if (*err) std::rethrow_exception(*err);
+}
+net::awaitable<json::object> run_proxy_probe_json(Service &service, std::function<json::object()> fn) {
+    auto out = std::make_shared<json::object>();
+    co_await run_proxy_probe_void(service, [out, fn = std::move(fn)]() mutable { *out = fn(); });
+    co_return std::move(*out);
+}
 bool accepts_gzip(std::string_view header) {
     auto trim = [](std::string_view s) {
         while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
@@ -2396,6 +2530,7 @@ std::string normalize_http_route(std::string_view path) {
             "/auth/check", "/auth/password", "/version", "/capabilities", "/status", "/stats",
             "/usage/requests", "/usage/summary", "/usage/timeseries",
             "/pricing", "/pricing/refresh", "/quotas", "/quotas/refresh",
+            "/proxies", "/proxies/check",
             "/accounts", "/accounts/active", "/accounts/probe", "/accounts/probe-import", "/accounts/import",
             "/rotation", "/rotation/next", "/rotation/clear-cooldown",
             "/config", "/config/validate", "/config/reload",
@@ -2920,6 +3055,31 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
         });
         status = 202;
     }
+    else if (get && path == "/proxies") {
+        result = co_await run_bg_json(service, [&service] { return service.proxies_status(); });
+    }
+    else if (post && path == "/proxies/check") {
+        const auto body = admin_body(request);
+        std::optional<std::string> proxy_id;
+        for (const auto &field : body) {
+            if (field.key() != "proxy_id")
+                throw Error(400, "invalid_command", "Unknown proxy check field");
+            if (!field.value().is_string())
+                throw Error(400, "invalid_command", "proxy_id must be a string");
+            if (!field.value().as_string().empty())
+                proxy_id = std::string(field.value().as_string().data(),
+                                       field.value().as_string().size());
+        }
+        const auto id_view = proxy_id ? std::optional<std::string_view>(*proxy_id) : std::nullopt;
+        auto lease = service.acquire_manual_full_check(id_view);
+        result = co_await run_proxy_probe_json(
+            service, [&service, proxy_id = std::move(proxy_id), lease = std::move(lease)]() mutable {
+                auto guard = std::move(lease);
+                return service.proxies_check(
+                    proxy_id ? std::optional<std::string_view>(*proxy_id) : std::nullopt,
+                    service.probe_stop_token());
+            });
+    }
     else if (method == http::verb::delete_ && path == "/stats") command = {{"command", "stats.reset"}};
     else if (get && path == "/accounts") command = {{"command", "accounts.list"}};
     else if (get && path == "/accounts/active") {
@@ -3036,6 +3196,7 @@ net::awaitable<void> handle_admin(beast::tcp_stream& stream, Service& service,
                 {"config", service.control({{"command", "config.show"}})},
                 {"stats", service.control({{"command", "stats"}})},
                 {"events", service.control({{"command", "diagnostics.events"}})},
+                {"proxy_pool", service.control({{"command", "proxy_pool.summary"}})},
                 {"logs", log_sources(data_dir)},
                 {"google_verified", false}};
         });
@@ -3068,6 +3229,7 @@ void set_flavor(const http::request_header<> &head, std::string_view path, Conne
 bool is_admin_body_route(http::verb method, std::string_view path) {
     if (method == http::verb::post) {
         if (path == "/auth/password" || path == "/pricing/refresh" || path == "/quotas/refresh" ||
+            path == "/proxies/check" ||
             path == "/rotation/next" || path == "/rotation/clear-cooldown" ||
             path == "/config/validate" || path == "/config/reload" ||
             path == "/keys" || path == "/models/refresh" ||
@@ -3948,6 +4110,76 @@ net::awaitable<void> accept_loop(tcp::acceptor &acceptor, Service &service,
                       net::detached);
     }
 }
+struct ProxyHealthScheduler : std::enable_shared_from_this<ProxyHealthScheduler> {
+    net::io_context &io;
+    Service &service;
+    net::steady_timer timer;
+    std::atomic<bool> stopped{false};
+    bool running_check = false;
+    std::uint64_t generation = 0;
+
+    ProxyHealthScheduler(net::io_context &io_ctx, Service &svc)
+        : io(io_ctx), service(svc), timer(io_ctx) {}
+
+    void stop() {
+        stopped.store(true, std::memory_order_release);
+        try { timer.cancel(); } catch (...) {}
+    }
+
+    void request_reschedule() {
+        std::weak_ptr<ProxyHealthScheduler> weak_self = shared_from_this();
+        net::post(io, [weak_self] {
+            auto self = weak_self.lock();
+            if (!self || self->stopped.load(std::memory_order_acquire)) return;
+            if (self->running_check) return;
+            self->arm_on_io();
+        });
+    }
+
+    void arm_on_io() {
+        if (stopped.load(std::memory_order_acquire) || service.stopping()) return;
+        const auto gen = ++generation;
+        try { timer.cancel(); } catch (...) {}
+        const auto cfg = service.config();
+        const bool any_enabled = std::any_of(cfg.proxy_pool.proxies.begin(), cfg.proxy_pool.proxies.end(),
+                                             [](const ProxyPoolEntry &e) { return e.enabled; });
+        if (!cfg.proxy_pool.enabled || cfg.proxy_pool.health_check_interval_seconds == 0 ||
+            cfg.proxy_pool.proxies.empty() || !any_enabled) {
+            return;
+        }
+        timer.expires_after(std::chrono::seconds(cfg.proxy_pool.health_check_interval_seconds));
+        std::weak_ptr<ProxyHealthScheduler> weak_self = shared_from_this();
+        timer.async_wait([weak_self, gen](const boost::system::error_code &ec) {
+            auto self = weak_self.lock();
+            if (!self || ec || self->stopped.load(std::memory_order_acquire) || self->service.stopping()) return;
+            if (gen != self->generation || self->running_check) return;
+            self->running_check = true;
+            const auto token = self->service.probe_stop_token();
+            try {
+                net::post(self->service.proxy_probe_executor(),
+                          [weak_self, &service = self->service, &io = self->io, token] {
+                    try {
+                        if (!token.stop_requested() && !service.stopping()) {
+                            (void)service.proxies_check(std::nullopt, token);
+                        }
+                    } catch (...) {
+                    }
+                    if (!token.stop_requested() && !service.stopping()) {
+                        net::post(io, [weak_self] {
+                            auto s = weak_self.lock();
+                            if (!s) return;
+                            s->running_check = false;
+                            if (s->stopped.load(std::memory_order_acquire) || s->service.stopping()) return;
+                            s->arm_on_io();
+                        });
+                    }
+                });
+            } catch (...) {
+                self->running_check = false;
+            }
+        });
+    }
+};
 } // namespace
 int serve(Config config) { return serve_with_backend(std::move(config), {}); }
 int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend) {
@@ -4001,6 +4233,50 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
         service.quotas().refresh();
         return service.quotas().status();
     };
+    acp_host.proxies_status = [&] { return service.proxies_status(); };
+    acp_host.proxies_check = [&](std::optional<std::string_view> proxy_id) {
+        return service.proxies_check_manual(proxy_id, service.probe_stop_token());
+    };
+    acp_host.proxies_check_async = [&](std::optional<std::string> proxy_id,
+                                       std::function<void(std::optional<json::object>, std::optional<Error>)> done) {
+        using DoneFn = std::function<void(std::optional<json::object>, std::optional<Error>)>;
+        auto done_ptr = std::make_shared<DoneFn>(std::move(done));
+        std::shared_ptr<Service::ManualFullCheckGuard> lease;
+        try {
+            const auto id_view = proxy_id ? std::optional<std::string_view>(*proxy_id) : std::nullopt;
+            lease = service.acquire_manual_full_check(id_view);
+        } catch (const Error &e) {
+            if (*done_ptr) (*done_ptr)(std::nullopt, e);
+            return;
+        } catch (...) {
+            if (*done_ptr) (*done_ptr)(std::nullopt, Error(500, "internal", "Proxy check failed internally"));
+            return;
+        }
+        const auto token = service.probe_stop_token();
+        try {
+            net::post(service.proxy_probe_executor(),
+                      [&service, proxy_id = std::move(proxy_id), lease = std::move(lease), token,
+                       done_ptr]() mutable {
+                          std::optional<json::object> res;
+                          std::optional<Error> err;
+                          try {
+                              auto guard = std::move(lease);
+                              const auto id_view =
+                                  proxy_id ? std::optional<std::string_view>(*proxy_id) : std::nullopt;
+                              res = service.proxies_check(id_view, token);
+                          } catch (const Error &e) {
+                              err = e;
+                          } catch (...) {
+                              err = Error(500, "internal", "Proxy check failed internally");
+                          }
+                          if (done_ptr && *done_ptr) (*done_ptr)(std::move(res), std::move(err));
+                      });
+        } catch (...) {
+            lease.reset();
+            if (done_ptr && *done_ptr)
+                (*done_ptr)(std::nullopt, Error(500, "internal", "Proxy check failed internally"));
+        }
+    };
     acp_host.queue_snapshot = [&] { return service.queue_snapshot(); };
     acp_host.queue_cancel = [&](std::string_view id) { return service.cancel_request(id); };
     acp_host.queue_drain = [&](bool include_active) { return service.drain_queue(include_active); };
@@ -4043,40 +4319,56 @@ int serve_with_backend(Config config, std::unique_ptr<GenerationBackend> backend
     service.set_event_sink([&](std::string topic, json::object data) {
         if (acp_server) acp_server->publish_event(std::move(topic), std::move(data));
     });
+    auto proxy_scheduler = std::make_shared<ProxyHealthScheduler>(io, service);
+    service.set_proxy_reschedule_callback([weak = std::weak_ptr<ProxyHealthScheduler>(proxy_scheduler)] {
+        if (auto scheduler = weak.lock()) scheduler->request_reschedule();
+    });
     struct ShutdownGuard {
+        std::shared_ptr<ProxyHealthScheduler> &proxy_scheduler;
         std::optional<acp::AcpServer> &acp_server;
         std::optional<ControlServer> &control;
         Service &service;
         ~ShutdownGuard() {
             service.set_stop_callback({});
             service.set_event_sink({});
+            service.set_proxy_reschedule_callback({});
+            if (proxy_scheduler) proxy_scheduler->stop();
+            service.cancel_proxy_probes();
             acp_server.reset();
             control.reset();
             service.shutdown();
+            proxy_scheduler.reset();
         }
-    } shutdown_guard{acp_server, control, service};
+    } shutdown_guard{proxy_scheduler, acp_server, control, service};
     net::signal_set signals(io, SIGINT, SIGTERM);
     signals.async_wait([&](auto, int) {
         service.stop();
+        if (proxy_scheduler) proxy_scheduler->stop();
         boost::system::error_code ec;
         acceptor.close(ec);
         io.stop();
     });
     service.set_stop_callback([&] {
         net::post(io, [&] {
+            if (proxy_scheduler) proxy_scheduler->stop();
             boost::system::error_code ignored;
             acceptor.close(ignored);
             io.stop();
         });
     });
+    proxy_scheduler->arm_on_io();
     service.log({{"event", "listening"}, {"bind", config.bind}, {"port", config.port}});
     net::co_spawn(io, accept_loop(acceptor, service, &*acp_server), net::detached);
     io.run();
     service.set_stop_callback({});
     service.set_event_sink({});
+    service.set_proxy_reschedule_callback({});
+    if (proxy_scheduler) proxy_scheduler->stop();
+    service.cancel_proxy_probes();
     acp_server.reset();
     control.reset();
     service.shutdown();
+    proxy_scheduler.reset();
     service.log({{"event", "stopped"}});
     return 0;
 }

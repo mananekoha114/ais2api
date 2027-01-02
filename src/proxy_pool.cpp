@@ -511,6 +511,65 @@ ProxyTarget ProxyPool::resolve_for_account(std::string_view account_id, Store &s
     return resolve_for_account(account_id, store, false);
 }
 
+std::vector<std::string> ProxyPool::unavailable_accounts(const std::vector<std::string> &account_ids,
+                                                         Store &store) const {
+    if (account_ids.empty() || !enabled()) return {};
+    const auto all_bindings = store.all_account_proxies();
+    const auto counts = count_bindings(all_bindings);
+
+    std::lock_guard lock(mutex_);
+    if (!config_.pool.enabled) return {};
+    const std::int64_t now = clock_();
+    const bool strict = config_.pool.failover_policy != "sticky_failover";
+    auto has_failover = [&](std::string_view account_id, std::string_view exclude_id) -> bool {
+        return active_failover_entry_locked(account_id, exclude_id, now) != nullptr ||
+               pick_candidate_locked(account_id, exclude_id, counts, now) != nullptr;
+    };
+
+    std::vector<std::string> unavailable;
+    for (const auto &account_id : account_ids) {
+        const auto bind_it = account_id.empty() ? all_bindings.end() : all_bindings.find(account_id);
+        const AccountProxyBinding *binding = bind_it == all_bindings.end() ? nullptr : &bind_it->second;
+
+        if (binding && binding->pinned && (binding->proxy_id == "direct" || binding->proxy_id == "global")) {
+            continue;
+        }
+
+        if (binding && !binding->proxy_id.empty()) {
+            const auto *entry = find_entry(config_.pool, binding->proxy_id);
+            if (binding->pinned) {
+                if (!entry || !entry->enabled) {
+                    if (!strict && has_failover(account_id, binding->proxy_id)) continue;
+                    unavailable.push_back(account_id);
+                    continue;
+                }
+                const auto it = states_.find(entry->id);
+                const NodeState state = it == states_.end() ? NodeState{} : it->second;
+                if (!is_unhealthy(state, now)) continue;
+                if (!strict && has_failover(account_id, entry->id)) continue;
+                unavailable.push_back(account_id);
+                continue;
+            }
+
+            // Automatic sticky binding.
+            if (entry && entry->enabled) {
+                const auto it = states_.find(entry->id);
+                const NodeState state = it == states_.end() ? NodeState{} : it->second;
+                if (!is_unhealthy(state, now)) continue;
+                if (!strict && has_failover(account_id, entry->id)) continue;
+                unavailable.push_back(account_id);
+                continue;
+            }
+            // Stale automatic binding (removed or disabled): falls through to fresh candidate check.
+        }
+
+        if (!pick_candidate_locked(account_id, {}, counts, now)) {
+            unavailable.push_back(account_id);
+        }
+    }
+    return unavailable;
+}
+
 AccountProxyView ProxyPool::inspect_account(
     std::string_view account_id, const std::optional<AccountProxyBinding> &binding,
     const std::unordered_map<std::string, std::size_t> *binding_counts) const {

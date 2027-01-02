@@ -2083,6 +2083,12 @@ TEST_CASE("Camoufox resident-page proxy reaction gates relay failures behind tra
         CHECK_FALSE(rt.failure_code.has_value());
         CHECK_FALSE(browser_detail::camoufox_page_proxy_reaction(incompat, false, true, true).recheck);
         CHECK_FALSE(browser_detail::camoufox_page_proxy_reaction(incompat, true, false, true).recheck);
+
+        Error models_http_429(502, "browser_incompatible", "ListModels returned an HTTP error");
+        models_http_429.upstream_status = 429;
+        const auto rm429 = browser_detail::camoufox_page_proxy_reaction(models_http_429, true, true, true);
+        CHECK_FALSE(rm429.recheck);
+        CHECK_FALSE(rm429.failure_code.has_value());
     }
     {
         Error direct_proxy(502, "proxy_failed", "proxy failed");
@@ -2124,4 +2130,140 @@ TEST_CASE("ProxyPool forget_account clears remembered failover state", "[proxy-p
 
     pool.forget_account(a1.id);
     CHECK(pool.resolve_for_account(a1.id, store).proxy_id == other);
+}
+
+TEST_CASE("ProxyPool unavailable_accounts matches resolve_for_account across policies and Store::enabled_account_ids",
+          "[proxy-pool][proxy_pool]") {
+    TempDir dir;
+    Store store(dir.path);
+
+    const std::vector<std::string> enabled_ids = {
+        "acc_direct",
+        "acc_global",
+        "acc_pin_ok",
+        "acc_pin_bad",
+        "acc_pin_disabled",
+        "acc_pin_missing",
+        "acc_auto_ok",
+        "acc_auto_bad",
+        "acc_auto_disabled",
+        "acc_auto_missing",
+        "acc_unbound",
+    };
+    for (const auto &id : enabled_ids) store.put_account(make_account(id));
+
+    Account disabled_acc = make_account("acc_disabled");
+    disabled_acc.disabled = true;
+    store.put_account(disabled_acc);
+
+    store.put_account(make_account("acc_expired"));
+    store.failure("acc_expired", "*", "login_expired");
+
+    CHECK(store.enabled_account_ids() == enabled_ids);
+
+    store.set_account_proxy("acc_direct", "direct", true);
+    store.set_account_proxy("acc_global", "global", true);
+    store.set_account_proxy("acc_pin_ok", "p_ok", true);
+    store.set_account_proxy("acc_pin_bad", "p_bad", true);
+    store.set_account_proxy("acc_pin_disabled", "p_off", true);
+    store.set_account_proxy("acc_pin_missing", "p_missing", true);
+    store.set_account_proxy("acc_auto_ok", "p_ok", false);
+    store.set_account_proxy("acc_auto_bad", "p_bad", false);
+    store.set_account_proxy("acc_auto_disabled", "p_off", false);
+    store.set_account_proxy("acc_auto_missing", "p_missing", false);
+
+    auto verify_matches = [&](ProxyPool &pool) {
+        const auto ids = store.enabled_account_ids();
+        const auto got = pool.unavailable_accounts(ids, store);
+        std::vector<std::string> expected;
+        for (const auto &id : ids) {
+            if (!pool.resolve_for_account(id, store, false).available) expected.push_back(id);
+        }
+        CHECK(got == expected);
+        return got;
+    };
+
+    const std::vector<ProxyPoolEntry> entries = {
+        make_entry("p_ok", "http://127.0.0.1:18201", true),
+        make_entry("p_bad", "http://127.0.0.1:18202", true),
+        make_entry("p_off", "http://127.0.0.1:18203", false),
+    };
+
+    // 1. Strict mode with one healthy node, one unhealthy node, and one disabled node.
+    {
+        std::int64_t now = 2000;
+        ProxyPool pool(make_pool_config(dir.path, entries, true, "strict", 1, 300), {}, [&] { return now; });
+        pool.record_success("p_ok", 10);
+        pool.record_failure("p_bad", "proxy_timeout");
+
+        const auto unavail = verify_matches(pool);
+        const std::vector<std::string> expected = {
+            "acc_pin_bad",
+            "acc_pin_disabled",
+            "acc_pin_missing",
+            "acc_auto_bad",
+        };
+        CHECK(unavail == expected);
+
+        // Pool exhaustion in strict mode leaves only direct & global available.
+        pool.record_failure("p_ok", "proxy_timeout");
+        const auto exhausted = verify_matches(pool);
+        const std::vector<std::string> expected_exhausted = {
+            "acc_pin_ok",
+            "acc_pin_bad",
+            "acc_pin_disabled",
+            "acc_pin_missing",
+            "acc_auto_ok",
+            "acc_auto_bad",
+            "acc_auto_disabled",
+            "acc_auto_missing",
+            "acc_unbound",
+        };
+        CHECK(exhausted == expected_exhausted);
+
+        // After recovery_seconds elapse, unhealthy nodes become eligible again while disabled/missing pins stay blocked.
+        now += 301;
+        const auto recovered = verify_matches(pool);
+        const std::vector<std::string> expected_recovered = {
+            "acc_pin_disabled",
+            "acc_pin_missing",
+        };
+        CHECK(recovered == expected_recovered);
+    }
+
+    // 2. Sticky failover mode: failover covers unhealthy/disabled/missing nodes while an alternate is healthy.
+    {
+        std::int64_t now = 4000;
+        ProxyPool pool(make_pool_config(dir.path, entries, true, "sticky_failover", 1, 300), {}, [&] { return now; });
+        pool.record_success("p_ok", 10);
+        pool.record_failure("p_bad", "proxy_timeout");
+        // Seed remembered active failover for acc_pin_bad.
+        REQUIRE(pool.resolve_for_account("acc_pin_bad", store, false).failover_active);
+
+        const auto unavail = verify_matches(pool);
+        CHECK(unavail.empty());
+
+        // When every enabled pool node is unhealthy, only direct & global stay available.
+        pool.record_failure("p_ok", "proxy_timeout");
+        const auto exhausted = verify_matches(pool);
+        const std::vector<std::string> expected_exhausted = {
+            "acc_pin_ok",
+            "acc_pin_bad",
+            "acc_pin_disabled",
+            "acc_pin_missing",
+            "acc_auto_ok",
+            "acc_auto_bad",
+            "acc_auto_disabled",
+            "acc_auto_missing",
+            "acc_unbound",
+        };
+        CHECK(exhausted == expected_exhausted);
+    }
+
+    // 3. Disabled pool always reports zero unavailable accounts.
+    {
+        ProxyPool pool(make_pool_config(dir.path, entries, false, "strict", 1, 300), {}, [] { return 5000; });
+        const auto unavail = verify_matches(pool);
+        CHECK(unavail.empty());
+    }
 }

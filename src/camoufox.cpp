@@ -161,10 +161,10 @@ browser_detail::CamoufoxPageProxyReaction browser_detail::camoufox_page_proxy_re
                                                                                        bool relay_failed) {
     CamoufoxPageProxyReaction reaction;
     if (!from_pool) return reaction;
-    reaction.recheck = models_call
-                           ? (error.code == "browser_incompatible" || error.code == "browser_timeout")
-                           : (error.upstream_status == 0 &&
-                              (error.code == "upstream_error" || error.code == "upstream_timeout"));
+    reaction.recheck = error.upstream_status == 0 &&
+                       (models_call
+                            ? (error.code == "browser_incompatible" || error.code == "browser_timeout")
+                            : (error.code == "upstream_error" || error.code == "upstream_timeout"));
     if (reaction.recheck && relay_failed) {
         reaction.failure_code = std::string("proxy_failed");
     } else if (error.code == "proxy_failed" || error.code == "proxy_auth_unsupported") {
@@ -1626,8 +1626,18 @@ json::array CamoufoxGateway::models(const Account& account, std::stop_token canc
     try {
         const auto authorization = impl_->authorization(cancel);
         auto result = impl_->call_bridge(
-            "function(bridge, authUser, authorization) { return bridge.discoverModels(authUser, authorization); }",
+            "async function(bridge, authUser, authorization) {"
+            " try { return await bridge.discoverModels(authUser, authorization); }"
+            " catch (e) { const m = /ListModels_http_(\\d+)/.exec(String(e));"
+            " if (m) return { httpStatus: Number(m[1]) }; throw e; } }",
             {account.auth_user, authorization}, cancel, 25s);
+        if (result.is_object()) {
+            if (const auto* st = result.as_object().if_contains("httpStatus"); st && st->is_int64()) {
+                Error error(502, "browser_incompatible", "ListModels returned an HTTP error");
+                error.upstream_status = static_cast<int>(st->as_int64());
+                throw error;
+            }
+        }
         if (!result.is_array()) incompatible("ListModels returned an unsupported response");
         impl_->models_discovered = true;
         impl_->note_proxy_success(proxy_id, from_pool, proxy_url);

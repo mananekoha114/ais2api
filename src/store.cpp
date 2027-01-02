@@ -640,6 +640,15 @@ std::vector<Account> Store::accounts() {
         return out;
     });
 }
+std::vector<std::string> Store::enabled_account_ids() {
+    return impl_->run([&] {
+        std::vector<std::string> out;
+        Statement s(impl_->db, "SELECT id FROM accounts WHERE disabled=0 AND expired=0 ORDER BY rowid");
+        while (s.row())
+            out.push_back(s.str(0));
+        return out;
+    });
+}
 Account Store::account(std::string_view id) {
     return impl_->run([&] {
         Statement s(impl_->db, "SELECT id,name,email,auth_user,state,disabled FROM "

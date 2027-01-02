@@ -83,6 +83,7 @@ public:
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
     std::vector<Account> accounts();
+    std::vector<std::string> enabled_account_ids();
     Account account(std::string_view id);
     json::array import_accounts(const json::value& input, std::string name = {});
     // Reports raw Cookie header leaves, which have no browser metadata.

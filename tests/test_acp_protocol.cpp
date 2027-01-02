@@ -1588,3 +1588,308 @@ TEST_CASE("ACP logs.tail handles concurrent cancel, stream ID reuse, and live re
     CHECK(ws_terminated);
     CHECK(ipc.rpc(715, "domain.status").at("ok") == true);
 }
+
+namespace {
+class AcpLoopbackProxy {
+  public:
+    explicit AcpLoopbackProxy(int status_code)
+        : acceptor_(io_, {net::ip::make_address("127.0.0.1"), 0}), status_code_(status_code) {
+        accept_next();
+        thread_ = std::jthread([this] { io_.run(); });
+    }
+    ~AcpLoopbackProxy() {
+        set_hold(false);
+        net::post(io_, [this] {
+            boost::system::error_code ignored;
+            acceptor_.close(ignored);
+        });
+        io_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    unsigned short port() const { return acceptor_.local_endpoint().port(); }
+    void set_hold(bool hold) {
+        std::vector<std::shared_ptr<tcp::socket>> to_reply;
+        {
+            std::lock_guard lock(mu_);
+            hold_ = hold;
+            if (!hold_) to_reply.swap(held_sockets_);
+        }
+        if (!to_reply.empty()) {
+            net::post(io_, [this, sockets = std::move(to_reply)] {
+                for (const auto &sock : sockets) write_reply(sock);
+            });
+        }
+    }
+    void reset_hits() {
+        std::lock_guard lock(mu_);
+        hits_ = 0;
+    }
+    bool wait_for_request(std::chrono::milliseconds timeout = 5000ms) {
+        std::unique_lock lock(mu_);
+        return cv_.wait_for(lock, timeout, [&] { return hits_ > 0; });
+    }
+
+  private:
+    void write_reply(const std::shared_ptr<tcp::socket> &sock) {
+        const int code = status_code_.load();
+        auto reply = std::make_shared<std::string>(
+            code == 200
+                ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                : "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        net::async_write(*sock, net::buffer(*reply),
+            [sock, reply](const boost::system::error_code &, std::size_t) {
+                boost::system::error_code ignored;
+                sock->shutdown(tcp::socket::shutdown_both, ignored);
+                sock->close(ignored);
+            });
+    }
+    void accept_next() {
+        auto sock = std::make_shared<tcp::socket>(io_);
+        acceptor_.async_accept(*sock, [this, sock](const boost::system::error_code &ec) {
+            if (ec) return;
+            accept_next();
+            auto req = std::make_shared<std::string>();
+            net::async_read_until(*sock, net::dynamic_buffer(*req, 8192), "\r\n\r\n",
+                [this, sock, req](const boost::system::error_code &rec, std::size_t) {
+                    if (rec) return;
+                    bool hold_now = false;
+                    {
+                        std::lock_guard lock(mu_);
+                        ++hits_;
+                        hold_now = hold_;
+                        if (hold_now) held_sockets_.push_back(sock);
+                    }
+                    cv_.notify_all();
+                    if (!hold_now) write_reply(sock);
+                });
+        });
+    }
+    net::io_context io_{1};
+    tcp::acceptor acceptor_;
+    std::atomic<int> status_code_{200};
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool hold_ = false;
+    std::size_t hits_ = 0;
+    std::vector<std::shared_ptr<tcp::socket>> held_sockets_;
+    std::jthread thread_;
+};
+} // namespace
+
+TEST_CASE("ACP v2 domain.proxies status/check and account proxy_id RPCs", "[acp][ipc][proxy-pool]") {
+    AcpLoopbackProxy ok_proxy(200);
+    AcpLoopbackProxy fail_proxy(502);
+    AcpTestServer server(true);
+
+    IpcClient ipc(acp::local_endpoint_address(server.config));
+    ipc.hello();
+
+    // 1. Initial disabled/empty proxy pool status & check validation.
+    {
+        auto st = ipc.rpc(1, "domain.proxies.status");
+        REQUIRE(st.at("ok") == true);
+        const auto &data = st.at("data").as_object();
+        CHECK(data.at("enabled") == false);
+        CHECK(data.at("proxies").as_array().empty());
+
+        auto check_empty = ipc.rpc(3, "domain.proxies.check", {});
+        REQUIRE(check_empty.at("ok") == true);
+        CHECK(check_empty.at("data").as_object().at("proxies").as_array().empty());
+
+        auto check_blank = ipc.rpc(5, "domain.proxies.check", {{"proxy_id", ""}});
+        CHECK(check_blank.at("ok") == true);
+
+        auto check_unknown_id = ipc.rpc(7, "domain.proxies.check", {{"proxy_id", "missing"}});
+        REQUIRE(check_unknown_id.at("ok") == false);
+        CHECK(check_unknown_id.at("error").as_object().at("status") == 404);
+        CHECK(string_or(check_unknown_id.at("error").as_object(), "code") == "proxy_not_found");
+
+        auto check_bad_field = ipc.rpc(9, "domain.proxies.check", {{"unknown", 1}});
+        REQUIRE(check_bad_field.at("ok") == false);
+        CHECK(check_bad_field.at("error").as_object().at("status") == 400);
+        CHECK(string_or(check_bad_field.at("error").as_object(), "code") == "invalid_command");
+
+        auto check_bad_type = ipc.rpc(11, "domain.proxies.check", {{"proxy_id", 123}});
+        REQUIRE(check_bad_type.at("ok") == false);
+        CHECK(check_bad_type.at("error").as_object().at("status") == 400);
+        CHECK(string_or(check_bad_type.at("error").as_object(), "code") == "invalid_command");
+
+        auto check_null_id = ipc.rpc(13, "domain.proxies.check", {{"proxy_id", nullptr}});
+        REQUIRE(check_null_id.at("ok") == false);
+        CHECK(check_null_id.at("error").as_object().at("status") == 400);
+        CHECK(string_or(check_null_id.at("error").as_object(), "code") == "invalid_command");
+    }
+
+    // 2. Hot-patch proxy_pool config with loopback mock proxies.
+    const std::string ok_url = "http://acpuser:acpsecretpw@127.0.0.1:" + std::to_string(ok_proxy.port());
+    const std::string fail_url = "http://127.0.0.1:" + std::to_string(fail_proxy.port());
+    const json::object pool_patch{
+        {"proxy_pool",
+         json::object{
+             {"enabled", true},
+             {"failover_policy", "strict"},
+             {"failure_threshold", 1},
+             {"recovery_seconds", 300},
+             {"health_check_interval_seconds", 0},
+             {"health_check_timeout_seconds", 5},
+             {"health_check_url", "http://127.0.0.1:80/probe"},
+             {"proxies",
+              json::array{
+                  json::object{{"id", "p-ok"}, {"name", "OK Node"}, {"url", ok_url}, {"enabled", true}},
+                  json::object{{"id", "p-fail"}, {"name", "Fail Node"}, {"url", fail_url}, {"enabled", true}},
+              }},
+         }}};
+    auto patched = ipc.rpc(15, "domain.config.patch", {{"patch", pool_patch}});
+    REQUIRE(patched.at("ok") == true);
+    CHECK(patched.at("data").as_object().at("applied") == true);
+
+    // 3. Import account and test domain.accounts.list + domain.accounts.update with proxy_id.
+    auto imported = ipc.rpc(17, "domain.accounts.import",
+                            {{"name", "acp-acct"}, {"input", "SAPISID=acp-proxy-cookie"}});
+    REQUIRE(imported.at("ok") == true);
+    const auto &imp_acc = imported.at("data").as_object().at("accounts").as_array().front().as_object();
+    const auto acc_id = string_or(imp_acc, "id");
+    CHECK(imp_acc.contains("proxy_id"));
+    CHECK(imp_acc.contains("proxy_pinned"));
+    CHECK(imp_acc.contains("effective_proxy_id"));
+    CHECK(imp_acc.contains("proxy_status"));
+
+    auto pin_ok = ipc.rpc(19, "domain.accounts.update", {{"id", acc_id}, {"proxy_id", "p-ok"}});
+    REQUIRE(pin_ok.at("ok") == true);
+    {
+        auto listed = ipc.rpc(21, "domain.accounts.list");
+        REQUIRE(listed.at("ok") == true);
+        const auto &acc = listed.at("data").as_object().at("accounts").as_array().front().as_object();
+        CHECK(string_or(acc, "proxy_id") == "p-ok");
+        CHECK(bool_or(acc, "proxy_pinned") == true);
+        CHECK(string_or(acc, "effective_proxy_id") == "p-ok");
+        CHECK(string_or(acc, "proxy_status") == "unknown");
+    }
+
+    auto pin_direct = ipc.rpc(23, "domain.accounts.update", {{"id", acc_id}, {"proxy_id", "direct"}});
+    REQUIRE(pin_direct.at("ok") == true);
+    {
+        auto listed = ipc.rpc(25, "domain.accounts.list");
+        const auto &acc = listed.at("data").as_object().at("accounts").as_array().front().as_object();
+        CHECK(string_or(acc, "effective_proxy_id") == "direct");
+        CHECK(string_or(acc, "proxy_status") == "direct");
+    }
+
+    auto pin_null = ipc.rpc(27, "domain.accounts.update", {{"id", acc_id}, {"proxy_id", nullptr}});
+    REQUIRE(pin_null.at("ok") == true);
+    {
+        auto listed = ipc.rpc(29, "domain.accounts.list");
+        const auto &acc = listed.at("data").as_object().at("accounts").as_array().front().as_object();
+        CHECK(string_or(acc, "proxy_id").empty());
+        CHECK_FALSE(bool_or(acc, "proxy_pinned"));
+    }
+
+    auto pin_bad = ipc.rpc(31, "domain.accounts.update", {{"id", acc_id}, {"proxy_id", "no-such-node"}});
+    REQUIRE(pin_bad.at("ok") == false);
+    CHECK(pin_bad.at("error").as_object().at("status") == 400);
+    CHECK(string_or(pin_bad.at("error").as_object(), "code") == "invalid_proxy_id");
+
+    // Re-pin to p-ok for bound_accounts & status verification.
+    REQUIRE(ipc.rpc(33, "domain.accounts.update", {{"id", acc_id}, {"proxy_id", "p-ok"}}).at("ok") == true);
+
+    // 4. Verify domain.proxies.status redaction and bound_accounts.
+    {
+        auto st = ipc.rpc(35, "domain.proxies.status");
+        REQUIRE(st.at("ok") == true);
+        const std::string raw = json::serialize(st);
+        CHECK(raw.find("acpsecretpw") == std::string::npos);
+        CHECK(raw.find("acpuser") == std::string::npos);
+        const auto &proxies = st.at("data").as_object().at("proxies").as_array();
+        REQUIRE(proxies.size() == 2);
+        CHECK(string_or(proxies[0].as_object(), "id") == "p-ok");
+        CHECK(bool_or(proxies[0].as_object(), "has_credentials") == true);
+        CHECK(proxies[0].as_object().at("bound_accounts") == 1);
+    }
+
+    // 5. Run domain.proxies.check (full pool + targeted + 404).
+    {
+        auto chk = ipc.rpc(37, "domain.proxies.check", {});
+        REQUIRE(chk.at("ok") == true);
+        const auto &proxies = chk.at("data").as_object().at("proxies").as_array();
+        REQUIRE(proxies.size() == 2);
+        CHECK(string_or(proxies[0].as_object(), "status") == "healthy");
+        CHECK(string_or(proxies[1].as_object(), "status") == "unhealthy");
+
+        auto single = ipc.rpc(39, "domain.proxies.check", {{"proxy_id", "p-ok"}});
+        REQUIRE(single.at("ok") == true);
+        CHECK(string_or(single.at("data").as_object().at("proxies").as_array()[0].as_object(), "status") == "healthy");
+
+        auto missing = ipc.rpc(41, "domain.proxies.check", {{"proxy_id", "nope"}});
+        REQUIRE(missing.at("ok") == false);
+        CHECK(missing.at("error").as_object().at("status") == 404);
+        CHECK(string_or(missing.at("error").as_object(), "code") == "proxy_not_found");
+    }
+
+    // 6. Verify domain.diagnostics.export and domain.diagnostics.summary carry safe 6-field proxy_pool without secrets.
+    {
+        auto diag = ipc.rpc(43, "domain.diagnostics.export");
+        REQUIRE(diag.at("ok") == true);
+        const std::string raw = json::serialize(diag);
+        CHECK(raw.find("acpsecretpw") == std::string::npos);
+        CHECK(raw.find("acpuser") == std::string::npos);
+        const auto &pp = diag.at("data").as_object().at("proxy_pool").as_object();
+        CHECK(pp.size() == 6);
+        CHECK(pp.at("enabled") == true);
+        CHECK(pp.at("healthy_count") == 1);
+        CHECK(pp.at("unhealthy_count") == 1);
+
+        auto diag_summary = ipc.rpc(45, "domain.diagnostics.summary");
+        REQUIRE(diag_summary.at("ok") == true);
+        const std::string summary_raw = json::serialize(diag_summary);
+        CHECK(summary_raw.find("acpsecretpw") == std::string::npos);
+        CHECK(summary_raw.find("acpuser") == std::string::npos);
+        const auto &summary_data = diag_summary.at("data").as_object();
+        REQUIRE(summary_data.contains("proxy_pool"));
+        const auto &spp = summary_data.at("proxy_pool").as_object();
+        CHECK(spp.size() == 6);
+        CHECK(spp.at("enabled") == true);
+        CHECK(string_or(spp, "failover_policy") == "strict");
+        CHECK(spp.at("count") == 2);
+        CHECK(spp.at("enabled_count") == 2);
+        CHECK(spp.at("healthy_count") == 1);
+        CHECK(spp.at("unhealthy_count") == 1);
+        const std::string spp_raw = json::serialize(spp);
+        CHECK(spp_raw.find("acpsecretpw") == std::string::npos);
+        CHECK(spp_raw.find("acpuser") == std::string::npos);
+        CHECK(spp_raw.find(std::to_string(ok_proxy.port())) == std::string::npos);
+        CHECK(spp_raw.find(std::to_string(fail_proxy.port())) == std::string::npos);
+    }
+
+    // 7. Concurrent ACP full proxy check returns 429 immediately while other ACP bg_pool RPCs stay responsive.
+    {
+        ok_proxy.reset_hits();
+        ok_proxy.set_hold(true);
+
+        json::object first_reply;
+        std::jthread first_check([&] {
+            IpcClient ipc_slow(acp::local_endpoint_address(server.config));
+            ipc_slow.hello();
+            first_reply = ipc_slow.rpc(47, "domain.proxies.check", {});
+        });
+        struct ReleaseOnExit {
+            AcpLoopbackProxy &proxy;
+            ~ReleaseOnExit() { proxy.set_hold(false); }
+        } release_guard{ok_proxy};
+
+        REQUIRE(ok_proxy.wait_for_request(5000ms));
+
+        auto concurrent = ipc.rpc(49, "domain.proxies.check", {});
+        REQUIRE(concurrent.at("ok") == false);
+        CHECK(concurrent.at("error").as_object().at("status") == 429);
+        CHECK(string_or(concurrent.at("error").as_object(), "code") == "proxy_check_in_progress");
+
+        auto bg_status = ipc.rpc(51, "domain.status");
+        CHECK(bg_status.at("ok") == true);
+
+        ok_proxy.set_hold(false);
+        first_check.join();
+        REQUIRE(first_reply.at("ok") == true);
+        CHECK(string_or(first_reply.at("data").as_object().at("proxies").as_array()[0].as_object(), "status") ==
+              "healthy");
+    }
+}

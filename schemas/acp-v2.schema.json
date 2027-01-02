@@ -91,6 +91,8 @@
     "domain.pricing.refresh",
     "domain.quotas.status",
     "domain.quotas.refresh",
+    "domain.proxies.status",
+    "domain.proxies.check",
     "domain.logs.sources",
     "domain.logs.read",
     "logs.tail",
@@ -406,6 +408,99 @@
               "default": "https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json"
             }
           }
+        },
+        "proxy_pool": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Hot-reloadable per-account proxy pool with sticky/pinned routing and active health checks. Takes effect without restarting.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable the per-account proxy pool. When false, accounts use the global proxy setting or direct connection."
+            },
+            "failover_policy": {
+              "type": "string",
+              "enum": ["strict", "sticky_failover"],
+              "default": "strict",
+              "description": "Behavior when an account's bound proxy is unhealthy: strict fails closed without switching, sticky_failover temporarily routes through another healthy pool proxy while preserving the binding."
+            },
+            "health_check_interval_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 86400,
+              "default": 300,
+              "description": "Periodic active health check interval in seconds. 0 disables periodic background checks; otherwise must be 30..86400."
+            },
+            "health_check_timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60,
+              "default": 10,
+              "description": "Per-probe timeout in seconds for active proxy health checks (1..60)."
+            },
+            "health_check_url": {
+              "type": "string",
+              "default": "https://www.gstatic.com/generate_204",
+              "description": "Probe URL used by active proxy health checks. Must be an HTTPS URL or a private/loopback HTTP URL without credentials or fragment."
+            },
+            "failure_threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20,
+              "default": 3,
+              "description": "Consecutive proxy failures required to mark a node unhealthy (1..20)."
+            },
+            "recovery_seconds": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 86400,
+              "default": 300,
+              "description": "Duration in seconds a node remains marked unhealthy before becoming eligible for automatic recovery (10..86400)."
+            },
+            "proxies": {
+              "type": "array",
+              "maxItems": 64,
+              "default": [],
+              "description": "Configured proxy pool nodes (at most 64 entries with unique ids). Credentials are redacted in management output; echoing a redacted URL for an existing id preserves stored credentials.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "url"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9._-]+$",
+                    "description": "Unique proxy pool entry identifier (1..64 ASCII letters, digits, '.', '_' or '-'); reserved names 'auto', 'direct', and 'global' are rejected."
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "default": "",
+                    "description": "Optional human-readable display label (at most 128 bytes)."
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Upstream proxy URL (http://, https://, socks4://, socks4a://, socks5://, or socks5h://; credentials are redacted on read)."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether this proxy node is active for assignment and health checks."
+                  },
+                  "relay": {
+                    "type": ["boolean", "null"],
+                    "default": null,
+                    "description": "Per-node local browser relay override; null inherits browser_proxy_relay."
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -437,7 +532,8 @@
                   "backend": { "enum": ["auto", "camoufox", "spidermonkey", ""] }
                 }
               },
-              "firefox_identity": { "type": ["object", "null"] }
+              "firefox_identity": { "type": ["object", "null"] },
+              "proxy_id": { "type": ["string", "null"], "maxLength": 64 }
             }
           }
         },
@@ -512,7 +608,8 @@
         "stats": { "type": "object" },
         "events": { "type": "object" },
         "logs": { "type": "object" },
-        "google_verified": { "type": "boolean" }
+        "google_verified": { "type": "boolean" },
+        "proxy_pool": { "$ref": "#/$defs/ProxyPoolDiagnosticsSummary" }
       }
     },
     "LogsReadParams": {
@@ -585,6 +682,188 @@
         "encoding": { "const": "base64" },
         "data": { "type": "string", "contentEncoding": "base64" },
         "truncated_head": { "type": "boolean" }
+      }
+    },
+    "AccountSummary": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "auth_user": { "type": "string" },
+        "disabled": { "type": "boolean" },
+        "expired": { "type": "boolean" },
+        "fingerprint": {
+          "type": "object",
+          "properties": {
+            "seed": { "type": "integer" },
+            "timezone": { "type": "string" },
+            "locale": { "type": "string" }
+          }
+        },
+        "backend": {
+          "type": "string",
+          "enum": ["", "auto", "camoufox", "spidermonkey"]
+        },
+        "effective_backend": {
+          "type": "string",
+          "enum": ["", "camoufox", "spidermonkey"]
+        },
+        "backend_switched_until": { "type": "integer", "minimum": 0 },
+        "firefox_identity": { "type": "boolean" },
+        "benefit_tier": { "enum": ["", "free", "plus", "pro", "ultra"] },
+        "benefit_tier_at": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "daily_usage": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "proxy_id": {
+          "type": "string",
+          "readOnly": true,
+          "description": "Bound proxy pool entry id (or reserved 'direct'/'global' when pinned), or empty string when unbound."
+        },
+        "proxy_pinned": {
+          "type": "boolean",
+          "readOnly": true,
+          "description": "True when proxy_id was explicitly pinned by the administrator; false for automatic sticky assignment or unbound accounts."
+        },
+        "effective_proxy_id": {
+          "type": "string",
+          "readOnly": true,
+          "description": "Effective proxy target currently serving this account ('direct', 'global', a pool entry id which may differ from proxy_id during sticky_failover, or empty string when unassigned)."
+        },
+        "proxy_status": {
+          "type": "string",
+          "readOnly": true,
+          "enum": [
+            "direct",
+            "global",
+            "unassigned",
+            "unknown",
+            "healthy",
+            "degraded",
+            "unhealthy",
+            "disabled",
+            "missing"
+          ],
+          "description": "Effective proxy routing and health state for this account."
+        }
+      }
+    },
+    "AccountUpdateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "disabled": { "type": "boolean" },
+        "proxy_id": {
+          "type": ["string", "null"],
+          "maxLength": 64,
+          "description": "Pin the account to a proxy pool entry id, 'direct', or 'global'; pass null or empty string to unpin and return to automatic sticky assignment."
+        }
+      },
+      "anyOf": [
+        { "required": ["name"] },
+        { "required": ["disabled"] },
+        { "required": ["proxy_id"] }
+      ]
+    },
+    "ProxyNodeStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "url_redacted",
+        "has_credentials",
+        "enabled",
+        "relay",
+        "status",
+        "consecutive_failures",
+        "last_checked_at",
+        "last_success_at",
+        "last_latency_ms",
+        "unhealthy_until",
+        "last_error",
+        "bound_accounts"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "url_redacted": { "type": "string" },
+        "has_credentials": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "relay": { "type": ["boolean", "null"] },
+        "status": {
+          "type": "string",
+          "enum": ["unknown", "healthy", "degraded", "unhealthy", "disabled"]
+        },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "last_checked_at": { "type": "integer" },
+        "last_success_at": { "type": "integer" },
+        "last_latency_ms": { "type": "integer" },
+        "unhealthy_until": { "type": "integer" },
+        "last_error": { "type": "string" },
+        "bound_accounts": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ProxyPoolStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "failover_policy",
+        "health_check_interval_seconds",
+        "proxies"
+      ],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "failover_policy": {
+          "type": "string",
+          "enum": ["strict", "sticky_failover"]
+        },
+        "health_check_interval_seconds": { "type": "integer", "minimum": 0 },
+        "proxies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ProxyNodeStatus" }
+        }
+      }
+    },
+    "ProxyCheckParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proxy_id": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional proxy pool entry id to probe. Omit or leave empty to check all enabled proxies."
+        }
+      }
+    },
+    "ProxyPoolDiagnosticsSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "failover_policy",
+        "count",
+        "enabled_count",
+        "healthy_count",
+        "unhealthy_count"
+      ],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "failover_policy": {
+          "type": "string",
+          "enum": ["strict", "sticky_failover"]
+        },
+        "count": { "type": "integer", "minimum": 0 },
+        "enabled_count": { "type": "integer", "minimum": 0 },
+        "healthy_count": { "type": "integer", "minimum": 0 },
+        "unhealthy_count": { "type": "integer", "minimum": 0 }
       }
     }
   }

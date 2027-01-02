@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Mana Nekoha (mananekoha114)
 // SPDX-License-Identifier: MPL-2.0
+#include "ais2api/management.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/store.hpp"
 #include "ais2api/vault.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -345,4 +347,149 @@ TEST_CASE("vault export/import round-trips pinned proxy_id while preserving lega
 
     direct_rec.proxy_id = "bad/proxy";
     CHECK_THROWS_AS(legacy_dst_store.import_vault_accounts({direct_rec}, dst_cfg), Error);
+}
+
+TEST_CASE("management accounts.list, accounts.update, and accounts.remove integrate with ProxyPool",
+          "[management][store][admin][proxy-pool]") {
+    AdminDirectory dir;
+    Config cfg = Config::load(dir.path / "config.json");
+    cfg.data_dir = dir.path / "data";
+    cfg.proxy_pool.enabled = true;
+    cfg.proxy_pool.failover_policy = "sticky_failover";
+    cfg.proxy_pool.failure_threshold = 1;
+    cfg.proxy_pool.proxies = {
+        ProxyPoolEntry{"p1", "Proxy 1", "http://user:secret@127.0.0.1:18101", true, std::nullopt},
+        ProxyPoolEntry{"p2", "Proxy 2", "http://127.0.0.1:18102", true, std::nullopt},
+        ProxyPoolEntry{"p3", "Proxy 3", "http://127.0.0.1:18103", true, std::nullopt},
+    };
+    Store store(cfg.data_dir);
+
+    // Import via manage() and check 4 proxy fields on accounts.import response.
+    const json::object import_input{
+        {"cookies", json::array{json::object{{"name", "SID"}, {"value", "fixture-1"},
+                                             {"domain", ".google.com"}, {"path", "/"}, {"secure", true}}}},
+        {"origins", json::array{}}};
+    const auto imported = manage(store, cfg, {{"command", "accounts.import"}, {"name", "a1"}, {"input", import_input}});
+    REQUIRE(imported.at("accounts").as_array().size() == 1);
+    const auto &imp_acc = imported.at("accounts").as_array().front().as_object();
+    const auto a1 = string_or(imp_acc, "id");
+    CHECK(imp_acc.contains("proxy_id"));
+    CHECK(imp_acc.contains("proxy_pinned"));
+    CHECK(imp_acc.contains("effective_proxy_id"));
+    CHECK(imp_acc.contains("proxy_status"));
+    CHECK(string_or(imp_acc, "proxy_id").empty());
+    CHECK_FALSE(bool_or(imp_acc, "proxy_pinned"));
+
+    const auto a2 = add(store, "a2");
+    const auto a3 = add(store, "a3");
+    const auto a_free = add(store, "a-free");
+
+    // Pin a1, a2 -> p1 and a3 -> p2 so p3 has the lowest binding count (0).
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a1}, {"proxy_id", "p1"}}).at("ok") == true);
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a2}, {"proxy_id", "p1"}}).at("ok") == true);
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a3}, {"proxy_id", "p2"}}).at("ok") == true);
+
+    auto find_account = [](const json::array &arr, std::string_view id) -> const json::object & {
+        for (const auto &item : arr) {
+            if (string_or(item.as_object(), "id") == id) return item.as_object();
+        }
+        FAIL("account not found in list");
+        return arr.front().as_object();
+    };
+
+    // Offline manage() (proxy_pool == nullptr) and live manage() expose identical 4 fields using binding_counts.
+    {
+        const auto offline_list = manage(store, cfg, {{"command", "accounts.list"}}).at("accounts").as_array();
+        const auto &o_a1 = find_account(offline_list, a1);
+        CHECK(string_or(o_a1, "proxy_id") == "p1");
+        CHECK(bool_or(o_a1, "proxy_pinned") == true);
+        CHECK(string_or(o_a1, "effective_proxy_id") == "p1");
+        CHECK(string_or(o_a1, "proxy_status") == "unknown");
+
+        const auto &o_free = find_account(offline_list, a_free);
+        CHECK(string_or(o_free, "proxy_id").empty());
+        CHECK_FALSE(bool_or(o_free, "proxy_pinned"));
+        CHECK(string_or(o_free, "effective_proxy_id").empty());
+        CHECK(string_or(o_free, "proxy_status") == "unassigned");
+    }
+
+    // Valid special proxy_id values: "direct", "global", "" and null.
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a_free}, {"proxy_id", "direct"}}).at("ok") == true);
+    {
+        const auto list = manage(store, cfg, {{"command", "accounts.list"}}).at("accounts").as_array();
+        const auto &view = find_account(list, a_free);
+        CHECK(string_or(view, "proxy_id") == "direct");
+        CHECK(bool_or(view, "proxy_pinned") == true);
+        CHECK(string_or(view, "effective_proxy_id") == "direct");
+        CHECK(string_or(view, "proxy_status") == "direct");
+    }
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a_free}, {"proxy_id", "global"}}).at("ok") == true);
+    {
+        const auto list = manage(store, cfg, {{"command", "accounts.list"}}).at("accounts").as_array();
+        const auto &view = find_account(list, a_free);
+        CHECK(string_or(view, "proxy_id") == "global");
+        CHECK(bool_or(view, "proxy_pinned") == true);
+        CHECK(string_or(view, "effective_proxy_id") == "global");
+        CHECK(string_or(view, "proxy_status") == "global");
+    }
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a_free}, {"proxy_id", nullptr}}).at("ok") == true);
+    CHECK_FALSE(store.account_proxy(a_free).has_value());
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a_free}, {"proxy_id", "p2"}}).at("ok") == true);
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a_free}, {"proxy_id", ""}}).at("ok") == true);
+    CHECK_FALSE(store.account_proxy(a_free).has_value());
+
+    // Invalid and unknown pool IDs throw 400 invalid_proxy_id.
+    for (const auto &bad_val : std::vector<json::value>{"missing-node", "auto", "BAD ID", 123, true}) {
+        bool threw = false;
+        try {
+            (void)manage(store, cfg, {{"command", "accounts.update"}, {"id", a1}, {"proxy_id", bad_val}});
+        } catch (const Error &e) {
+            threw = true;
+            CHECK(e.status == 400);
+            CHECK(e.code == "invalid_proxy_id");
+        }
+        CHECK(threw);
+    }
+
+    // Live ProxyPool: accounts.update (with proxy_id) and accounts.remove both call forget_account().
+    std::int64_t now = 1000;
+    ProxyPool pool(cfg, {}, [&] { return now; });
+    pool.record_failure("p1", "proxy_failed", 10, false, "http://user:secret@127.0.0.1:18101");
+    // Currently: p1 has a1,a2 (unhealthy); p2 has a3 (1); p3 has 0.
+    // Resolve a1 -> fails over to least-loaded p3 and remembers active_failovers_[a1] = "p3".
+    const auto resolved_a1 = pool.resolve_for_account(a1, store, false);
+    CHECK(resolved_a1.available);
+    CHECK(resolved_a1.failover_active);
+    CHECK(resolved_a1.proxy_id == "p3");
+
+    // Also resolve a2 -> remembers p3.
+    const auto resolved_a2 = pool.resolve_for_account(a2, store, false);
+    CHECK(resolved_a2.proxy_id == "p3");
+
+    // Rebalance bindings so p3 now has 2 pinned accounts while p2 has 0.
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a3}, {"proxy_id", "p3"}}, &pool).at("ok") == true);
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a_free}, {"proxy_id", "p3"}}, &pool).at("ok") == true);
+
+    // Before forgetting a1, live accounts.list still shows remembered failover p3 for a1!
+    {
+        const auto live_list = manage(store, cfg, {{"command", "accounts.list"}}, &pool).at("accounts").as_array();
+        const auto &live_a1 = find_account(live_list, a1);
+        CHECK(string_or(live_a1, "proxy_id") == "p1");
+        CHECK(string_or(live_a1, "effective_proxy_id") == "p3");
+    }
+
+    // Updating proxy_id on a1 calls forget_account(a1), clearing remembered p3 -> now picks least-loaded p2!
+    CHECK(manage(store, cfg, {{"command", "accounts.update"}, {"id", a1}, {"proxy_id", "p1"}}, &pool).at("ok") == true);
+    {
+        const auto live_list = manage(store, cfg, {{"command", "accounts.list"}}, &pool).at("accounts").as_array();
+        const auto &live_a1 = find_account(live_list, a1);
+        CHECK(string_or(live_a1, "effective_proxy_id") == "p2");
+    }
+
+    // Removing a2 calls forget_account(a2), clearing remembered p3 -> inspecting a2 with a synthetic p1 binding picks p2!
+    CHECK(manage(store, cfg, {{"command", "accounts.remove"}, {"id", a2}}, &pool).at("ok") == true);
+    const auto counts_after_remove = ProxyPool::count_bindings(store.all_account_proxies());
+    const auto after_remove_view =
+        pool.inspect_account(a2, AccountProxyBinding{"p1", true, 0}, &counts_after_remove);
+    CHECK(after_remove_view.effective_proxy_id == "p2");
 }

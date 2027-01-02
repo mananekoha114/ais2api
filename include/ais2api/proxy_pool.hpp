@@ -108,6 +108,10 @@ class ProxyPool {
     // existing pin and never calling `set_account_proxy(id, "", false)`).
     ProxyTarget resolve_for_account(std::string_view account_id, Store &store, bool persist_auto = true);
 
+    // Batch read-only availability check matching `resolve_for_account(..., false).available`,
+    // querying `Store::all_account_proxies()` once outside `mutex_` and acquiring `mutex_` once.
+    std::vector<std::string> unavailable_accounts(const std::vector<std::string> &account_ids, Store &store) const;
+
     // Counts bound accounts per proxy_id from Store::all_account_proxies().
     static std::unordered_map<std::string, std::size_t> count_bindings(
         const std::unordered_map<std::string, AccountProxyBinding> &bindings);

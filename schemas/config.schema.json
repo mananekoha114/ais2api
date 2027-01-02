@@ -390,6 +390,99 @@
         }
       }
     },
+    "proxy_pool": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Hot-reloadable per-account proxy pool with sticky/pinned routing and active health checks. Takes effect without restarting.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable the per-account proxy pool. When false, accounts use the global proxy setting or direct connection."
+        },
+        "failover_policy": {
+          "type": "string",
+          "enum": ["strict", "sticky_failover"],
+          "default": "strict",
+          "description": "Behavior when an account's bound proxy is unhealthy: strict fails closed without switching, sticky_failover temporarily routes through another healthy pool proxy while preserving the binding."
+        },
+        "health_check_interval_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 300,
+          "description": "Periodic active health check interval in seconds. 0 disables periodic background checks; otherwise must be 30..86400."
+        },
+        "health_check_timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 10,
+          "description": "Per-probe timeout in seconds for active proxy health checks (1..60)."
+        },
+        "health_check_url": {
+          "type": "string",
+          "default": "https://www.gstatic.com/generate_204",
+          "description": "Probe URL used by active proxy health checks. Must be an HTTPS URL or a private/loopback HTTP URL without credentials or fragment."
+        },
+        "failure_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3,
+          "description": "Consecutive proxy failures required to mark a node unhealthy (1..20)."
+        },
+        "recovery_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 86400,
+          "default": 300,
+          "description": "Duration in seconds a node remains marked unhealthy before becoming eligible for automatic recovery (10..86400)."
+        },
+        "proxies": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "description": "Configured proxy pool nodes (at most 64 entries with unique ids). Credentials are redacted in management output; echoing a redacted URL for an existing id preserves stored credentials.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "url"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9._-]+$",
+                "description": "Unique proxy pool entry identifier (1..64 ASCII letters, digits, '.', '_' or '-'); reserved names 'auto', 'direct', and 'global' are rejected."
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 128,
+                "default": "",
+                "description": "Optional human-readable display label (at most 128 bytes)."
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Upstream proxy URL (http://, https://, socks4://, socks4a://, socks5://, or socks5h://; credentials are redacted on read)."
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true,
+                "description": "Whether this proxy node is active for assignment and health checks."
+              },
+              "relay": {
+                "type": ["boolean", "null"],
+                "default": null,
+                "description": "Per-node local browser relay override; null inherits browser_proxy_relay."
+              }
+            }
+          }
+        }
+      }
+    },
     "admin_key": {
       "type": "string",
       "default": "",
