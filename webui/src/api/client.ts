@@ -49,6 +49,10 @@ const REASONS: Record<string, string> = {
     '默认管理密码 admin 只能在本机或局域网内使用。请在本机或局域网内登录并修改密码，或在 config.json 中直接设置 admin_key。',
   admin_password_invalid: '新密码不符合要求：需 8–4096 个可见 ASCII 字符（不含空格），且不能是 admin 或与当前密码相同。',
   invalid_password: '请求格式无效：只需提供新密码。',
+  proxy_pool_exhausted: '代理池中没有可用的健康节点，请检查代理连通性或代理池策略。',
+  proxy_check_in_progress: '已有代理池检测正在运行，请稍后再试。',
+  invalid_proxy_id: '代理 ID 无效或不存在于当前代理池中。',
+  proxy_not_found: '代理池中未找到指定的代理节点。',
 }
 
 export function describeError(error: unknown): string {

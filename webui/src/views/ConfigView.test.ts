@@ -6,17 +6,21 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ConfigView from './ConfigView.vue'
-import type { Config } from '../api/types'
-import { confirmState, settleConfirm } from '../stores/ui'
+import { ApiError } from '../api/client'
+import type { Config, ProxyPoolStatus } from '../api/types'
+import { confirmState, settleConfirm, toasts } from '../stores/ui'
 
 const backend = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), post: vi.fn() }))
-vi.mock('../api/client', () => ({
-  ApiError: class extends Error {},
-  api: backend,
-  describeError: (error: Error) => error.message,
-}))
+vi.mock('../api/client', async () => {
+  const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
+  return {
+    ...actual,
+    api: backend,
+  }
+})
 
 let config: Config
+let proxyPoolStatus: ProxyPoolStatus
 let wrapper: VueWrapper | undefined
 async function show() {
   wrapper = mount(ConfigView, { global: { stubs: { RouterLink: true } } })
@@ -38,7 +42,17 @@ beforeEach(() => {
       queue_size: 8, queue_seconds: 30, response_header_seconds: 120, generation_seconds: 240, stream_idle_seconds: 240,
       max_attempts: 3, max_continuation_retries: 1 },
   }
-  backend.get.mockReset().mockImplementation(async () => ({ config, restart_required: false, config_file: 'config.json' }))
+  proxyPoolStatus = {
+    enabled: false,
+    failover_policy: 'strict',
+    health_check_interval_seconds: 300,
+    proxies: [],
+  }
+  toasts.splice(0)
+  backend.get.mockReset().mockImplementation(async (path: string) => {
+    if (path === '/proxies') return proxyPoolStatus
+    return { config, restart_required: false, config_file: 'config.json' }
+  })
   backend.patch.mockReset().mockImplementation(async (_path: string, patch: Config) => {
     config = {
       ...config,
@@ -47,6 +61,7 @@ beforeEach(() => {
       ...(patch.cooldown ? { cooldown: { ...config.cooldown, ...patch.cooldown } } : {}),
       ...(patch.downloads ? { downloads: { ...config.downloads, ...patch.downloads } } : {}),
       ...(patch.catalogs ? { catalogs: { ...config.catalogs, ...patch.catalogs } } : {}),
+      ...(patch.proxy_pool ? { proxy_pool: { ...config.proxy_pool, ...patch.proxy_pool } } : {}),
     }
     return { saved: true, applied: true, restart_required: false }
   })
@@ -503,4 +518,465 @@ it('validates and patches new top-level, limits, cooldown, downloads, catalogs, 
       quota_url: 'http://192.168.1.10:8080/quota.json',
     },
   })
+})
+
+it('renders proxy pool defaults without unsaved changes and validates scalar ranges', async () => {
+  const view = await show()
+  expect(view.text()).toContain('代理池')
+  const enabledToggle = view.get<HTMLInputElement>('input[aria-label="启用代理池"]')
+  const failoverSelect = view.get<HTMLSelectElement>('select[id="f-proxy_pool.failover_policy"]')
+  const intervalInput = view.get<HTMLInputElement>('input[id="f-proxy_pool.health_check_interval_seconds"]')
+  const timeoutInput = view.get<HTMLInputElement>('input[id="f-proxy_pool.health_check_timeout_seconds"]')
+  const urlInput = view.get<HTMLInputElement>('input[id="f-proxy_pool.health_check_url"]')
+  const thresholdInput = view.get<HTMLInputElement>('input[id="f-proxy_pool.failure_threshold"]')
+  const recoveryInput = view.get<HTMLInputElement>('input[id="f-proxy_pool.recovery_seconds"]')
+
+  expect(enabledToggle.element.checked).toBe(false)
+  expect(failoverSelect.element.value).toBe('strict')
+  expect(intervalInput.element.value).toBe('300')
+  expect(timeoutInput.element.value).toBe('10')
+  expect(urlInput.element.value).toBe('https://www.gstatic.com/generate_204')
+  expect(thresholdInput.element.value).toBe('3')
+  expect(recoveryInput.element.value).toBe('300')
+  expect(view.find('.save-bar').exists()).toBe(false)
+
+  // Interval must be 0 or 30..86400.
+  await intervalInput.setValue('15')
+  expect(intervalInput.attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+  await intervalInput.setValue('0')
+  expect(intervalInput.attributes('aria-invalid')).toBeUndefined()
+  await intervalInput.setValue('60')
+  expect(intervalInput.attributes('aria-invalid')).toBeUndefined()
+
+  // Timeout 1..60, threshold 1..20, recovery 10..86400, health_check_url non-empty HTTPS or private HTTP.
+  await timeoutInput.setValue('61')
+  expect(timeoutInput.attributes('aria-invalid')).toBe('true')
+  await timeoutInput.setValue('15')
+  await thresholdInput.setValue('21')
+  expect(thresholdInput.attributes('aria-invalid')).toBe('true')
+  await thresholdInput.setValue('4')
+  await recoveryInput.setValue('9')
+  expect(recoveryInput.attributes('aria-invalid')).toBe('true')
+  await recoveryInput.setValue('120')
+  await urlInput.setValue('')
+  expect(urlInput.attributes('aria-invalid')).toBe('true')
+  await urlInput.setValue('http://public.example.com/check')
+  expect(urlInput.attributes('aria-invalid')).toBe('true')
+  await urlInput.setValue('https://probe.example.com/204')
+  expect(urlInput.attributes('aria-invalid')).toBeUndefined()
+
+  await enabledToggle.setValue(true)
+  await failoverSelect.setValue('sticky_failover')
+
+  expect(saveButton().element.disabled).toBe(false)
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    proxy_pool: {
+      enabled: true,
+      failover_policy: 'sticky_failover',
+      health_check_interval_seconds: 60,
+      health_check_timeout_seconds: 15,
+      health_check_url: 'https://probe.example.com/204',
+      failure_threshold: 4,
+      recovery_seconds: 120,
+    },
+  })
+  // Hot-reloadable: save succeeds without a restart warning and refreshes /proxies.
+  expect(toasts.at(-1)?.title).toBe('配置已保存并生效')
+  expect(backend.get.mock.calls.filter(([path]) => path === '/proxies').length).toBeGreaterThanOrEqual(2)
+})
+
+it('supports proxy node CRUD, redacted credential preservation, and client-side validation', async () => {
+  config.proxy_pool = {
+    enabled: true,
+    failover_policy: 'strict',
+    health_check_interval_seconds: 300,
+    health_check_timeout_seconds: 10,
+    health_check_url: 'https://www.gstatic.com/generate_204',
+    failure_threshold: 3,
+    recovery_seconds: 300,
+    proxies: [
+      {
+        id: 'us-1',
+        name: 'US Primary',
+        url: 'http://***@proxy-us.example.com:8080',
+        enabled: true,
+        relay: null,
+      },
+    ],
+  }
+  proxyPoolStatus = {
+    enabled: true,
+    failover_policy: 'strict',
+    health_check_interval_seconds: 300,
+    proxies: [
+      {
+        id: 'us-1',
+        name: 'US Primary',
+        url_redacted: 'http://***@proxy-us.example.com:8080',
+        has_credentials: true,
+        enabled: true,
+        relay: null,
+        status: 'healthy',
+        consecutive_failures: 0,
+        last_checked_at: 1_800_000_000,
+        last_success_at: 1_800_000_000,
+        last_latency_ms: 42,
+        unhealthy_until: 0,
+        last_error: '',
+        bound_accounts: 2,
+      },
+    ],
+  }
+
+  const view = await show()
+  expect(view.text()).toContain('已保存凭据')
+  expect(view.text()).toContain('42 ms')
+  expect(view.text()).toContain('绑定 2 个账号')
+  expect(view.text()).toContain('保持脱敏地址不变可保留密码')
+
+  // Modifying host while keeping ***@ on existing node is rejected client-side.
+  const firstUrl = view.get<HTMLInputElement>('input[aria-label="节点 1 代理地址"]')
+  await firstUrl.setValue('http://***@other-host.example.com:8080')
+  expect(firstUrl.attributes('aria-invalid')).toBe('true')
+  expect(saveButton().element.disabled).toBe(true)
+
+  // Restoring the exact redacted URL is valid (preserves stored credentials).
+  await firstUrl.setValue('http://***@proxy-us.example.com:8080')
+  expect(firstUrl.attributes('aria-invalid')).toBeUndefined()
+
+  // Add a second node and validate reserved/duplicate IDs and redacted URLs on new entries.
+  await view.get('button.proxy-add-btn').trigger('click')
+  const secondCard = () => view.findAll('.proxy-node-card')[1]
+  // Unsaved new entry cannot be probed before saving.
+  expect(secondCard().get<HTMLButtonElement>('button.proxy-check-btn').element.disabled).toBe(true)
+  expect(secondCard().text()).toContain('未保存')
+
+  const secondId = secondCard().get<HTMLInputElement>('input[aria-label="节点 2 ID"]')
+  const secondName = secondCard().get<HTMLInputElement>('input[aria-label="节点 2 名称"]')
+  const secondUrl = secondCard().get<HTMLInputElement>('input[aria-label="节点 2 代理地址"]')
+  const secondRelay = secondCard().get<HTMLSelectElement>('select[aria-label="节点 2 转发代理"]')
+
+  await secondId.setValue('direct')
+  expect(secondId.attributes('aria-invalid')).toBe('true')
+  await secondId.setValue('us-1')
+  expect(secondId.attributes('aria-invalid')).toBe('true')
+  await secondId.setValue('bad id!')
+  expect(secondId.attributes('aria-invalid')).toBe('true')
+  await secondId.setValue('jp-1')
+  expect(secondId.attributes('aria-invalid')).toBeUndefined()
+
+  await secondUrl.setValue('socks5://***@proxy-jp.example.com:1080')
+  expect(secondUrl.attributes('aria-invalid')).toBe('true')
+  await secondUrl.setValue('socks5://user:pass@proxy-jp.example.com:1080')
+  expect(secondUrl.attributes('aria-invalid')).toBeUndefined()
+
+  await secondName.setValue('Tokyo Backup')
+  await secondRelay.setValue('true')
+
+  expect(saveButton().element.disabled).toBe(false)
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    proxy_pool: {
+      proxies: [
+        {
+          id: 'us-1',
+          name: 'US Primary',
+          url: 'http://***@proxy-us.example.com:8080',
+          enabled: true,
+          relay: null,
+        },
+        {
+          id: 'jp-1',
+          name: 'Tokyo Backup',
+          url: 'socks5://user:pass@proxy-jp.example.com:1080',
+          enabled: true,
+          relay: true,
+        },
+      ],
+    },
+  })
+
+  // Remove the newly added node and save.
+  await view.findAll('.proxy-node-card')[1].get('button.proxy-remove-btn').trigger('click')
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    proxy_pool: {
+      proxies: [
+        {
+          id: 'us-1',
+          name: 'US Primary',
+          url: 'http://***@proxy-us.example.com:8080',
+          enabled: true,
+          relay: null,
+        },
+      ],
+    },
+  })
+})
+
+it('runs single-node and full-pool health checks and surfaces 429 proxy_check_in_progress', async () => {
+  config.proxy_pool = {
+    enabled: true,
+    failover_policy: 'strict',
+    proxies: [
+      {
+        id: 'us-1',
+        name: 'US Node',
+        url: 'http://proxy-us.example.com:8080',
+        enabled: true,
+        relay: null,
+      },
+    ],
+  }
+  proxyPoolStatus = {
+    enabled: true,
+    failover_policy: 'strict',
+    health_check_interval_seconds: 300,
+    proxies: [
+      {
+        id: 'us-1',
+        name: 'US Node',
+        url_redacted: 'http://proxy-us.example.com:8080',
+        has_credentials: false,
+        enabled: true,
+        relay: null,
+        status: 'unknown',
+        consecutive_failures: 0,
+        last_checked_at: 0,
+        last_success_at: 0,
+        last_latency_ms: 0,
+        unhealthy_until: 0,
+        last_error: '',
+        bound_accounts: 1,
+      },
+    ],
+  }
+
+  let resolveCheck!: (value: ProxyPoolStatus) => void
+  backend.post.mockImplementationOnce(
+    () =>
+      new Promise<ProxyPoolStatus>((resolve) => {
+        resolveCheck = resolve
+      }),
+  )
+
+  const view = await show()
+  const singleBtn = view.get<HTMLButtonElement>('.proxy-node-card button.proxy-check-btn')
+  const allBtn = view.get<HTMLButtonElement>('button.proxy-check-all-btn')
+  expect(singleBtn.element.disabled).toBe(false)
+  expect(allBtn.element.disabled).toBe(false)
+
+  // Trigger single-node check and verify duplicate clicks are blocked while in flight.
+  await singleBtn.trigger('click')
+  expect(singleBtn.element.disabled).toBe(true)
+  expect(allBtn.element.disabled).toBe(true)
+  await singleBtn.trigger('click')
+  expect(backend.post).toHaveBeenCalledTimes(1)
+  expect(backend.post).toHaveBeenCalledWith('/proxies/check', { proxy_id: 'us-1' })
+
+  resolveCheck({
+    ...proxyPoolStatus,
+    proxies: [
+      {
+        ...proxyPoolStatus.proxies[0],
+        status: 'unhealthy',
+        consecutive_failures: 3,
+        last_checked_at: 1_800_000_010,
+        last_latency_ms: 10002,
+        last_error: 'connection_timeout',
+      },
+    ],
+  })
+  await flushPromises()
+  expect(view.text()).toContain('不可用')
+  expect(view.text()).toContain('connection_timeout')
+  expect(view.text()).toContain('10002 ms')
+
+  // Full-pool check returning 429 proxy_check_in_progress surfaces localized error.
+  backend.post.mockRejectedValueOnce(new ApiError('Proxy check already running', 429, 'proxy_check_in_progress'))
+  await allBtn.trigger('click')
+  await flushPromises()
+  expect(backend.post).toHaveBeenLastCalledWith('/proxies/check', {})
+  expect(view.text()).toContain('已有代理池检测正在运行')
+})
+
+it('accepts unschemed host:port, rejects invalid URLs/relay-incompatible schemes and mixed-case reserved IDs', async () => {
+  config.browser_proxy_relay = true
+  const view = await show()
+
+  await view.get('button.proxy-add-btn').trigger('click')
+  const card = () => view.findAll('.proxy-node-card')[0]
+  const idInput = card().get<HTMLInputElement>('input[aria-label="节点 1 ID"]')
+  const urlInput = card().get<HTMLInputElement>('input[aria-label="节点 1 代理地址"]')
+  const relaySelect = card().get<HTMLSelectElement>('select[aria-label="节点 1 转发代理"]')
+
+  // Case-insensitive reserved IDs (Direct, GLOBAL, Auto) must be rejected.
+  for (const reserved of ['Direct', 'GLOBAL', 'Auto']) {
+    await idInput.setValue(reserved)
+    expect(idInput.attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+  await idInput.setValue('node-1')
+  expect(idInput.attributes('aria-invalid')).toBeUndefined()
+
+  // Bare host:port without scheme is treated as HTTP and allowed even when relay is inherited (true).
+  await urlInput.setValue('127.0.0.1:7890')
+  expect(urlInput.attributes('aria-invalid')).toBeUndefined()
+  expect(saveButton().element.disabled).toBe(false)
+
+  // Invalid port, path, query, fragment are rejected.
+  for (const invalid of [
+    'http://proxy.example.com:0',
+    'http://proxy.example.com:70000',
+    'http://proxy.example.com:8080/path',
+    'http://proxy.example.com:8080?a=1',
+    'http://proxy.example.com:8080#frag',
+  ]) {
+    await urlInput.setValue(invalid)
+    expect(urlInput.attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+
+  // Relay-incompatible schemes (https, socks4, socks4a) are rejected when effective relay is enabled.
+  for (const incompatible of [
+    'https://proxy.example.com:8443',
+    'socks4://proxy.example.com:1080',
+    'socks4a://proxy.example.com:1080',
+  ]) {
+    await urlInput.setValue(incompatible)
+    expect(urlInput.attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+
+  // socks5 and socks5h are supported by the relay.
+  await urlInput.setValue('socks5h://proxy.example.com:1080')
+  expect(urlInput.attributes('aria-invalid')).toBeUndefined()
+
+  // Disabling relay on the node allows https://.
+  await urlInput.setValue('https://proxy.example.com:8443')
+  expect(urlInput.attributes('aria-invalid')).toBe('true')
+  await relaySelect.setValue('false')
+  expect(urlInput.attributes('aria-invalid')).toBeUndefined()
+  expect(saveButton().element.disabled).toBe(false)
+})
+
+it('gates health checks on live config & unsaved edits, warns on degraded/unknown checks, and confirms deleting bound nodes', async () => {
+  const liveConfig: Config = {
+    ...config,
+    proxy_pool: {
+      enabled: true,
+      failover_policy: 'strict',
+      proxies: [
+        { id: 'us-1', name: 'US Live', url: 'http://proxy-us.example.com:8080', enabled: true, relay: null },
+      ],
+    },
+  }
+  const savedConfig: Config = {
+    ...liveConfig,
+    port: 18452,
+    proxy_pool: {
+      ...liveConfig.proxy_pool,
+      proxies: [
+        { id: 'us-1', name: 'US Live', url: 'http://proxy-us.example.com:8080', enabled: true, relay: null },
+        { id: 'jp-pending', name: 'JP Pending', url: 'http://proxy-jp.example.com:8080', enabled: true, relay: null },
+      ],
+    },
+  }
+  proxyPoolStatus = {
+    enabled: true,
+    failover_policy: 'strict',
+    health_check_interval_seconds: 300,
+    proxies: [
+      {
+        id: 'us-1',
+        name: 'US Live',
+        url_redacted: 'http://proxy-us.example.com:8080',
+        has_credentials: false,
+        enabled: true,
+        relay: null,
+        status: 'healthy',
+        consecutive_failures: 0,
+        last_checked_at: 1_800_000_000,
+        last_success_at: 1_800_000_000,
+        last_latency_ms: 35,
+        unhealthy_until: 0,
+        last_error: '',
+        bound_accounts: 2,
+      },
+    ],
+  }
+  backend.get.mockImplementation(async (path: string) => {
+    if (path === '/proxies') return proxyPoolStatus
+    return { config: liveConfig, saved_config: savedConfig, restart_required: true, config_file: 'config.json' }
+  })
+
+  const view = await show()
+  const cards = view.findAll('.proxy-node-card')
+  expect(cards).toHaveLength(2)
+
+  // Live node us-1 is checkable; jp-pending only exists in saved_config (not live) so its check is disabled.
+  const usCheckBtn = cards[0].get<HTMLButtonElement>('button.proxy-check-btn')
+  const jpCheckBtn = cards[1].get<HTMLButtonElement>('button.proxy-check-btn')
+  const allCheckBtn = view.get<HTMLButtonElement>('button.proxy-check-all-btn')
+  expect(usCheckBtn.element.disabled).toBe(false)
+  expect(jpCheckBtn.element.disabled).toBe(true)
+  expect(allCheckBtn.element.disabled).toBe(true)
+
+  // Single-node check returning 'unknown' shows a warning toast reflecting actual status (not misleading success).
+  backend.post.mockResolvedValueOnce({
+    ...proxyPoolStatus,
+    proxies: [{ ...proxyPoolStatus.proxies[0], status: 'unknown', last_error: '' }],
+  })
+  await usCheckBtn.trigger('click')
+  await flushPromises()
+  expect(toasts.at(-1)).toMatchObject({ severity: 'warning', title: '节点 us-1 检测完成' })
+  expect(toasts.at(-1)?.message).toContain('当前状态为未检测')
+
+  // Editing live node URL disables its check button with an unsaved-edit tooltip.
+  const usUrl = cards[0].get<HTMLInputElement>('input[aria-label="节点 1 代理地址"]')
+  await usUrl.setValue('http://proxy-us-2.example.com:8080')
+  expect(usCheckBtn.element.disabled).toBe(true)
+  expect(usCheckBtn.attributes('title')).toContain('未保存')
+
+  // Removing a node with bound_accounts > 0 requires confirmation mentioning bound count and strict mode.
+  await cards[0].get('button.proxy-remove-btn').trigger('click')
+  expect(confirmState.open).toBe(true)
+  expect(confirmState.request?.message).toContain('2 个账号')
+  expect(confirmState.request?.message).toContain('strict')
+  settleConfirm(false)
+  await flushPromises()
+  expect(view.findAll('.proxy-node-card')).toHaveLength(2)
+
+  await cards[0].get('button.proxy-remove-btn').trigger('click')
+  expect(confirmState.open).toBe(true)
+  settleConfirm(true)
+  await flushPromises()
+  expect(view.findAll('.proxy-node-card')).toHaveLength(1)
+
+  // Full-pool check toast warns when any enabled node is degraded (not a green success toast).
+  view.unmount()
+  wrapper = undefined
+  config.proxy_pool = {
+    enabled: true,
+    failover_policy: 'strict',
+    proxies: [{ id: 'us-1', name: 'US Live', url: 'http://proxy-us.example.com:8080', enabled: true, relay: null }],
+  }
+  backend.get.mockImplementation(async (path: string) => {
+    if (path === '/proxies') return proxyPoolStatus
+    return { config, restart_required: false, config_file: 'config.json' }
+  })
+  backend.post.mockResolvedValueOnce({
+    ...proxyPoolStatus,
+    proxies: [{ ...proxyPoolStatus.proxies[0], status: 'degraded', consecutive_failures: 1, last_error: 'timeout' }],
+  })
+  const cleanView = await show()
+  await cleanView.get<HTMLButtonElement>('button.proxy-check-all-btn').trigger('click')
+  await flushPromises()
+  expect(toasts.at(-1)).toMatchObject({ severity: 'warning', title: '代理池检测完成' })
+  expect(toasts.at(-1)?.message).toContain('降级 1')
 })

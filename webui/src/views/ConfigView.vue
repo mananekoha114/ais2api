@@ -7,10 +7,23 @@ import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import SecretInput from '../components/SecretInput.vue'
 import { ApiError, api, describeError } from '../api/client'
-import type { CatalogsConfig, Config, ConfigSaved, ConfigView, CooldownConfig, DownloadsConfig, Limits } from '../api/types'
+import type {
+  CatalogsConfig,
+  Config,
+  ConfigSaved,
+  ConfigView,
+  CooldownConfig,
+  DownloadsConfig,
+  Limits,
+  ProxyNodeStatus,
+  ProxyPoolConfig,
+  ProxyPoolEntry,
+  ProxyPoolStatus,
+} from '../api/types'
 import type { IconName } from '../icons'
 import { session, signIn } from '../stores/session'
 import { confirm, copyText, notify, notifyError } from '../stores/ui'
+import { proxyStatusMeta } from '../utils/accounts'
 import { formatBytes } from '../utils/format'
 
 type ScalarKey =
@@ -33,12 +46,14 @@ type ScalarKey =
   | 'request_retention_days'
   | 'cookie_import_max_accounts'
   | 'cookie_import_timeout_seconds'
+type ProxyPoolScalarKey = Exclude<keyof ProxyPoolConfig, 'proxies'>
 type FieldKey =
   | ScalarKey
   | `limits.${keyof Limits}`
   | `cooldown.${keyof CooldownConfig}`
   | `downloads.${keyof DownloadsConfig}`
   | `catalogs.${keyof CatalogsConfig}`
+  | `proxy_pool.${ProxyPoolScalarKey}`
 
 interface FieldDef {
   key: FieldKey
@@ -58,6 +73,12 @@ interface FieldDef {
 const U32 = 4294967295
 const DEFAULT_PRICING_URL = 'https://raw.githubusercontent.com/mananekoha114/ais2api/pricing-data/gemini.json'
 const DEFAULT_QUOTA_URL = 'https://raw.githubusercontent.com/mananekoha114/ais2api/main/quotas/aistudio.json'
+const DEFAULT_HEALTH_CHECK_URL = 'https://www.gstatic.com/generate_204'
+const MAX_PROXY_ENTRIES = 64
+const PROXY_ID_PATTERN = /^[A-Za-z0-9._-]+$/
+const PROXY_SCHEMES = new Set(['http', 'https', 'socks4', 'socks4a', 'socks5', 'socks5h'])
+const RESERVED_PROXY_IDS = new Set(['auto', 'direct', 'global'])
+const utf8Encoder = new TextEncoder()
 
 const groups: { title: string; icon: IconName; fields: FieldDef[] }[] = [
   {
@@ -188,9 +209,93 @@ const groups: { title: string; icon: IconName; fields: FieldDef[] }[] = [
   },
 ]
 
+const proxyPoolFields: FieldDef[] = [
+  {
+    key: 'proxy_pool.enabled',
+    label: '启用代理池',
+    desc: '默认关闭。开启后按账号粘性或固定分配代理池出口，未启用时账号跟随全局上游代理（固定直连除外）；保存后立即生效。',
+    type: 'bool',
+    defaultValue: false,
+  },
+  {
+    key: 'proxy_pool.failover_policy',
+    label: '故障切换策略',
+    desc: '默认 strict。strict 模式下绑定节点不可用时直接报错，严格保证单账号单出口 IP；sticky_failover 模式下临时切换至其他健康节点并保留原绑定，原节点恢复后切回。保存后立即生效。',
+    type: 'select',
+    defaultValue: 'strict',
+    options: [
+      { value: 'strict', label: 'strict（严格单 IP 绑定）' },
+      { value: 'sticky_failover', label: 'sticky_failover（粘性故障切换）' },
+    ],
+  },
+  {
+    key: 'proxy_pool.health_check_interval_seconds',
+    label: '定期健康检查间隔',
+    desc: '默认 300 秒，设为 0 关闭定期后台探测，开启时可设 30–86400 秒；保存后立即生效。',
+    type: 'number',
+    min: 0,
+    max: 86400,
+    unit: 's',
+    defaultValue: 300,
+  },
+  {
+    key: 'proxy_pool.health_check_timeout_seconds',
+    label: '健康检查超时',
+    desc: '默认 10 秒，可设 1–60 秒。每次主动健康检查等待代理响应的最长时间。',
+    type: 'number',
+    min: 1,
+    max: 60,
+    unit: 's',
+    defaultValue: 10,
+  },
+  {
+    key: 'proxy_pool.health_check_url',
+    label: '健康检查地址',
+    desc: '默认 https://www.gstatic.com/generate_204。主动健康检查探测的 URL，仅允许 https:// 或本机/私网 http://，不能包含凭据或片段 (#)。',
+    type: 'text',
+    placeholder: DEFAULT_HEALTH_CHECK_URL,
+    defaultValue: DEFAULT_HEALTH_CHECK_URL,
+  },
+  {
+    key: 'proxy_pool.failure_threshold',
+    label: '连续失败阈值',
+    desc: '默认 3 次，可设 1–20 次。连续失败达到此次数后将节点标记为不可用。',
+    type: 'number',
+    min: 1,
+    max: 20,
+    defaultValue: 3,
+  },
+  {
+    key: 'proxy_pool.recovery_seconds',
+    label: '不可用恢复时长',
+    desc: '默认 300 秒，可设 10–86400 秒。节点被标记为不可用后，经过此时长重新允许尝试恢复。',
+    type: 'number',
+    min: 10,
+    max: 86400,
+    unit: 's',
+    defaultValue: 300,
+  },
+]
+
+const allFieldDefs: FieldDef[] = [...groups.flatMap((g) => g.fields), ...proxyPoolFields]
+
+interface ProxyDraft {
+  key: number
+  id: string
+  name: string
+  url: string
+  enabled: boolean
+  relay: boolean | null
+}
+let nextProxyKey = 1
+
 const view = ref<ConfigView | null>(null)
 const base = ref<Config>({})
 const form = reactive<Record<string, unknown>>({})
+const proxyEntries = ref<ProxyDraft[]>([])
+const proxyStatus = ref<ProxyPoolStatus | null>(null)
+const proxyCheckBusy = ref<string | null>(null)
+const proxyCheckError = ref('')
 const aliases = ref<{ from: string; to: string }[]>([])
 const origins = ref<string[]>([])
 const apiOriginsText = ref('')
@@ -204,11 +309,134 @@ const loadError = ref('')
 const saving = ref(false)
 const validation = ref<{ ok: boolean; message: string } | null>(null)
 
+function hasRedactedProxyCredentials(raw: string): boolean {
+  const proxy = raw.trim()
+  const schemeIdx = proxy.indexOf('://')
+  const begin = schemeIdx === -1 ? 0 : schemeIdx + 3
+  const rest = proxy.slice(begin)
+  const end = rest.search(/[/?#]/)
+  const authority = end === -1 ? rest : rest.slice(0, end)
+  const at = authority.lastIndexOf('@')
+  return at !== -1 && authority.slice(0, at) === '***'
+}
+
+interface ParsedProxyUrl {
+  scheme: string
+  host: string
+  port: number
+  usernameBytes: number
+  passwordBytes: number
+  credentials: boolean
+}
+
+function parseHexNibble(byte: number): number {
+  if (byte >= 0x30 && byte <= 0x39) return byte - 0x30
+  if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10
+  if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10
+  return -1
+}
+
+function decodePercentBytes(value: string): Uint8Array | null {
+  const out: number[] = []
+  const encoded = utf8Encoder.encode(value)
+  for (let i = 0; i < encoded.length; i++) {
+    if (encoded[i] !== 0x25) {
+      out.push(encoded[i])
+      continue
+    }
+    if (i + 2 >= encoded.length) return null
+    const hi = parseHexNibble(encoded[i + 1])
+    const lo = parseHexNibble(encoded[i + 2])
+    if (hi < 0 || lo < 0) return null
+    out.push((hi << 4) | lo)
+    i += 2
+  }
+  return new Uint8Array(out)
+}
+
+/** Mirrors backend `parse_proxy` (include/ais2api/proxy.hpp): supports standard proxy schemes and bare host[:port] (as HTTP). */
+function parseProxyUrl(raw: string): { parsed?: ParsedProxyUrl; error?: string } {
+  let text = raw.trim()
+  let scheme = 'http'
+  const separator = text.indexOf('://')
+  if (separator !== -1) {
+    scheme = text.slice(0, separator).toLowerCase()
+    text = text.slice(separator + 3)
+  }
+  if (!PROXY_SCHEMES.has(scheme)) {
+    return { error: '协议仅支持 http://、https://、socks4://、socks4a://、socks5://、socks5h:// 或省略协议（默认 http）' }
+  }
+  const restIdx = text.search(/[/?#]/)
+  let authority = restIdx === -1 ? text : text.slice(0, restIdx)
+  const rest = restIdx === -1 ? '' : text.slice(restIdx)
+  if (rest && rest !== '/') {
+    return { error: '代理地址不能包含路径、查询参数 (?) 或片段 (#)' }
+  }
+  let credentials = false
+  let usernameBytes = 0
+  let passwordBytes = 0
+  const at = authority.lastIndexOf('@')
+  if (at !== -1) {
+    const userinfo = authority.slice(0, at)
+    const colon = userinfo.indexOf(':')
+    const rawUser = colon === -1 ? userinfo : userinfo.slice(0, colon)
+    const rawPass = colon === -1 ? '' : userinfo.slice(colon + 1)
+    const decodedUser = decodePercentBytes(rawUser)
+    const decodedPass = decodePercentBytes(rawPass)
+    if (!decodedUser || !decodedPass) return { error: '凭据中的百分号转义 (%XX) 格式无效' }
+    usernameBytes = decodedUser.length
+    passwordBytes = decodedPass.length
+    credentials = true
+    authority = authority.slice(at + 1)
+  }
+  let host = ''
+  let portText = ''
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']')
+    if (end === -1 || end === 1) return { error: 'IPv6 主机格式无效' }
+    host = authority.slice(1, end)
+    if (!/^[0-9A-Fa-f:.]+$/.test(host)) return { error: 'IPv6 主机包含非法字符' }
+    const after = authority.slice(end + 1)
+    if (after) {
+      if (!after.startsWith(':') || after.length === 1) return { error: '端口格式无效' }
+      portText = after.slice(1)
+    }
+  } else {
+    const colon = authority.indexOf(':')
+    host = colon === -1 ? authority : authority.slice(0, colon)
+    if (colon !== -1) {
+      portText = authority.slice(colon + 1)
+      if (!portText) return { error: '端口不能为空' }
+    }
+    if (!host || host.length > 253 || !/^[A-Za-z0-9._-]+$/.test(host)) {
+      return { error: '主机名格式无效' }
+    }
+  }
+  let port = scheme === 'http' ? 80 : scheme === 'https' ? 443 : 1080
+  if (portText) {
+    if (!/^[0-9]+$/.test(portText)) return { error: '端口必须为 1–65535 的整数' }
+    port = Number(portText)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: '端口必须为 1–65535 的整数' }
+  }
+  return { parsed: { scheme, host, port, usernameBytes, passwordBytes, credentials } }
+}
+
+function normalizeProxyEntries(list: readonly Partial<ProxyPoolEntry>[]): ProxyPoolEntry[] {
+  return list.map((entry) => ({
+    id: (entry.id ?? '').trim(),
+    name: (entry.name ?? '').trim(),
+    url: (entry.url ?? '').trim(),
+    enabled: entry.enabled ?? true,
+    relay: entry.relay ?? null,
+  }))
+}
+
 function read(config: Config, key: string): unknown {
   if (key.startsWith('limits.')) return config.limits?.[key.slice(7) as keyof Limits]
   if (key.startsWith('cooldown.')) return config.cooldown?.[key.slice(9) as keyof CooldownConfig]
   if (key.startsWith('downloads.')) return config.downloads?.[key.slice(10) as keyof DownloadsConfig]
   if (key.startsWith('catalogs.')) return config.catalogs?.[key.slice(9) as keyof CatalogsConfig]
+  if (key.startsWith('proxy_pool.')) return config.proxy_pool?.[key.slice(11) as ProxyPoolScalarKey]
   return config[key as keyof Config]
 }
 
@@ -227,7 +455,12 @@ const pretty = (value: unknown) => JSON.stringify(value ?? null, null, 2)
 
 function fill(config: Config) {
   base.value = config
-  for (const group of groups) for (const field of group.fields) form[field.key] = baseline(config, field)
+  for (const field of allFieldDefs) form[field.key] = baseline(config, field)
+  proxyEntries.value = normalizeProxyEntries(config.proxy_pool?.proxies ?? []).map((entry) => ({
+    key: nextProxyKey++,
+    ...entry,
+  }))
+  proxyCheckError.value = ''
   aliases.value = Object.entries(config.model_aliases ?? {}).map(([from, to]) => ({ from, to }))
   origins.value = [...(config.admin_origins ?? [])]
   apiOriginsText.value = (config.api_origins ?? []).join('\n')
@@ -241,9 +474,19 @@ function fill(config: Config) {
   validation.value = null
 }
 
+async function loadProxyStatus() {
+  try {
+    const next = await api.get<ProxyPoolStatus>('/proxies')
+    proxyStatus.value = next && Array.isArray(next.proxies) ? next : null
+  } catch {
+    // Keep configuration editing functional even if /proxies is unavailable.
+  }
+}
+
 async function load() {
   try {
-    view.value = await api.get<ConfigView>('/config')
+    const [cfg] = await Promise.all([api.get<ConfigView>('/config'), loadProxyStatus()])
+    view.value = cfg
     // Later patches build on the pending configuration when one is saved.
     fill(view.value.saved_config ?? view.value.config)
     loadError.value = ''
@@ -367,12 +610,14 @@ function fieldError(field: FieldDef): string {
     if ((field.key === 'bind' || field.key === 'data_dir') && !raw.trim()) return '不能为空'
     if (field.key === 'downloads.github_mirror') return validateRemoteUrl(raw, false)
     if (field.key === 'catalogs.pricing_url' || field.key === 'catalogs.quota_url') return validateRemoteUrl(raw, true)
+    if (field.key === 'proxy_pool.health_check_url') return !raw.trim() ? '不能为空' : validateRemoteUrl(raw, true)
     return ''
   }
   if (value === '' || typeof value !== 'number' || !Number.isInteger(value)) return '请输入整数'
   if (field.min !== undefined && value < field.min) return `不能小于 ${field.min}`
   if (field.max !== undefined && value > field.max) return `不能大于 ${field.max}`
   if (field.key === 'browser_idle_seconds' && value > 0 && value < 10) return '0 表示关闭，开启时不能小于 10'
+  if (field.key === 'proxy_pool.health_check_interval_seconds' && value > 0 && value < 30) return '0 表示关闭，开启时不能小于 30'
   if (field.key === 'limits.relay_bytes') {
     const objectBytes = form['limits.object_bytes']
     if (typeof objectBytes === 'number' && Number.isInteger(objectBytes) && value > objectBytes) return '不能大于对象上限 (object_bytes)'
@@ -405,9 +650,237 @@ const adminKeyError = computed(() => {
   return ''
 })
 
+const baseProxies = computed(() => normalizeProxyEntries(base.value.proxy_pool?.proxies ?? []))
+const baseProxiesById = computed(() => new Map(baseProxies.value.map((entry) => [entry.id, entry])))
+const liveProxies = computed(() => normalizeProxyEntries(view.value?.config.proxy_pool?.proxies ?? []))
+const liveProxiesById = computed(() => new Map(liveProxies.value.map((entry) => [entry.id, entry])))
+const proxyStatusById = computed(() => new Map((proxyStatus.value?.proxies ?? []).map((item) => [item.id, item])))
+const liveHasEnabledProxies = computed(() => liveProxies.value.some((entry) => entry.enabled))
+const proxiesChanged = computed(
+  () => JSON.stringify(normalizeProxyEntries(proxyEntries.value)) !== JSON.stringify(baseProxies.value),
+)
+const hasPendingLiveProxyDiff = computed(
+  () => JSON.stringify(normalizeProxyEntries(proxyEntries.value)) !== JSON.stringify(liveProxies.value),
+)
+const canCheckAllProxies = computed(
+  () => liveHasEnabledProxies.value && !proxiesChanged.value && !hasPendingLiveProxyDiff.value,
+)
+const checkAllTooltip = computed(() => {
+  if (!liveHasEnabledProxies.value) return '请先保存至少一个已启用的代理节点'
+  if (proxiesChanged.value) return '有未保存的代理修改，请先保存后再检测'
+  if (hasPendingLiveProxyDiff.value) return '待生效配置与当前运行配置存在代理差异，请重启服务后再检测'
+  return '立即检测全部已启用的代理节点'
+})
+const proxyPoolSummary = computed(() => {
+  const list = proxyStatus.value?.proxies ?? []
+  if (!list.length) return ''
+  let enabled = 0
+  let healthy = 0
+  let degraded = 0
+  let unhealthy = 0
+  for (const item of list) {
+    if (item.enabled) enabled++
+    if (item.status === 'healthy') healthy++
+    else if (item.status === 'degraded') degraded++
+    else if (item.status === 'unhealthy') unhealthy++
+  }
+  const parts = [`健康 ${healthy} / 已启用 ${enabled}`]
+  if (degraded > 0) parts.push(`降级 ${degraded}`)
+  if (unhealthy > 0) parts.push(`不可用 ${unhealthy}`)
+  return parts.join(' · ')
+})
+const proxyPoolLimitError = computed(() =>
+  proxyEntries.value.length > MAX_PROXY_ENTRIES ? `代理节点最多 ${MAX_PROXY_ENTRIES} 个` : '',
+)
+const proxyEntryErrors = computed(() => {
+  const idCounts = new Map<string, number>()
+  for (const entry of proxyEntries.value) {
+    const id = entry.id.trim()
+    if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1)
+  }
+  const effectiveGlobalRelay = Boolean(form.browser_proxy_relay)
+  return proxyEntries.value.map((entry) => {
+    const id = entry.id.trim()
+    const name = entry.name.trim()
+    const url = entry.url.trim()
+    let idError = ''
+    if (!id) idError = '节点 ID 不能为空'
+    else if (id.length > 64) idError = 'ID 长度不能超过 64'
+    else if (!PROXY_ID_PATTERN.test(id)) idError = '仅支持 ASCII 字母、数字、.、_ 和 -'
+    else if (RESERVED_PROXY_IDS.has(id.toLowerCase())) idError = '不能使用保留 ID（auto、direct、global）'
+    else if ((idCounts.get(id) ?? 0) > 1) idError = '节点 ID 不能重复'
+
+    let nameError = ''
+    if (utf8Encoder.encode(name).length > 128) nameError = '名称不能超过 128 字节'
+
+    let urlError = ''
+    if (!url) urlError = '代理地址不能为空'
+    else if (url.length > 2048) urlError = '地址长度不能超过 2048'
+    else if (/\s/.test(url)) urlError = '地址不能包含空白字符'
+    else {
+      const saved = id ? baseProxiesById.value.get(id) : undefined
+      const redacted = hasRedactedProxyCredentials(url)
+      const preservingRedacted = Boolean(redacted && saved && saved.url === url)
+      if (redacted && !preservingRedacted) {
+        urlError = '不能保存脱敏占位符 ***@；新增节点或修改主机/端口时请填写完整 URL'
+      } else {
+        const result = parseProxyUrl(url)
+        if (!result.parsed) {
+          urlError = result.error ?? '代理地址格式无效'
+        } else {
+          const effectiveRelay = entry.enabled && (entry.relay === true || (entry.relay === null && effectiveGlobalRelay))
+          if (effectiveRelay) {
+            const { scheme, credentials, usernameBytes, passwordBytes } = result.parsed
+            if (scheme !== 'http' && scheme !== 'socks5' && scheme !== 'socks5h') {
+              urlError = '启用本机转发代理 (relay) 时仅支持 http://、socks5:// 或 socks5h:// 代理'
+            } else if (
+              (scheme === 'socks5' || scheme === 'socks5h') &&
+              !preservingRedacted &&
+              (usernameBytes > 255 || passwordBytes > 255 || (credentials && usernameBytes === 0))
+            ) {
+              urlError = 'SOCKS5 转发代理的用户名不能为空，且用户名与密码各自不能超过 255 字节'
+            }
+          }
+        }
+      }
+    }
+    return { id: idError, name: nameError, url: urlError }
+  })
+})
+
+const proxyRows = computed(() =>
+  proxyEntries.value.map((entry, index) => {
+    const id = entry.id.trim()
+    const url = entry.url.trim()
+    const saved = id ? baseProxiesById.value.get(id) : undefined
+    const live = id ? liveProxiesById.value.get(id) : undefined
+    const runtime: ProxyNodeStatus | undefined = id ? proxyStatusById.value.get(id) : undefined
+    const preservingCredentials = Boolean(saved && hasRedactedProxyCredentials(url) && saved.url === url)
+    const hasCredentials = Boolean(runtime?.has_credentials || preservingCredentials)
+    const canCheck = Boolean(live && live.enabled && entry.enabled && live.url === url)
+    const checkTooltip = !saved
+      ? '请先保存配置后再检测新增节点'
+      : !live
+        ? '该节点尚未在当前运行配置中生效，请重启服务后再检测'
+        : !entry.enabled || !live.enabled
+          ? '请先启用并保存该节点后再检测'
+          : live.url !== url
+            ? '有未保存的代理修改，请先保存后再检测'
+            : '立即检测此节点连通性'
+    return {
+      entry,
+      index,
+      id,
+      saved: Boolean(saved),
+      runtime,
+      statusMeta: proxyStatusMeta(runtime?.status),
+      preservingCredentials,
+      hasCredentials,
+      canCheck,
+      checkTooltip,
+      error: proxyEntryErrors.value[index] ?? { id: '', name: '', url: '' },
+    }
+  }),
+)
+
+const relaySelectValue = (relay: boolean | null): 'inherit' | 'true' | 'false' =>
+  relay === null ? 'inherit' : relay ? 'true' : 'false'
+const parseRelaySelect = (value: string): boolean | null =>
+  value === 'true' ? true : value === 'false' ? false : null
+
+function addProxyEntry() {
+  if (proxyEntries.value.length >= MAX_PROXY_ENTRIES) return
+  proxyEntries.value.push({
+    key: nextProxyKey++,
+    id: '',
+    name: '',
+    url: '',
+    enabled: true,
+    relay: null,
+  })
+}
+
+async function removeProxyEntry(index: number) {
+  const entry = proxyEntries.value[index]
+  if (!entry) return
+  const id = entry.id.trim()
+  const runtime = id ? proxyStatusById.value.get(id) : undefined
+  if (runtime && runtime.bound_accounts > 0) {
+    const ok = await confirm({
+      title: '移除已绑定账号的代理节点',
+      message: `节点「${id}」当前绑定了 ${runtime.bound_accounts} 个账号。移除并保存后，固定绑定到此节点的账号在 strict 模式下将因节点缺失而无法使用，需在「账号」页重新分配出口代理。确定移除？`,
+      confirmText: '移除',
+      danger: true,
+    })
+    if (!ok) return
+  }
+  const current = proxyEntries.value.findIndex((e) => e.key === entry.key)
+  if (current >= 0) proxyEntries.value.splice(current, 1)
+}
+
+async function checkAllProxies() {
+  if (proxyCheckBusy.value || !canCheckAllProxies.value) return
+  proxyCheckBusy.value = '__all__'
+  proxyCheckError.value = ''
+  try {
+    const next = await api.post<ProxyPoolStatus>('/proxies/check', {})
+    if (next && Array.isArray(next.proxies)) proxyStatus.value = next
+    const list = next?.proxies ?? []
+    const enabled = list.filter((item) => item.enabled)
+    const healthy = enabled.filter((item) => item.status === 'healthy').length
+    const degraded = enabled.filter((item) => item.status === 'degraded').length
+    const unhealthy = enabled.filter((item) => item.status === 'unhealthy').length
+    const unknown = enabled.length - healthy - degraded - unhealthy
+    const parts = [`健康 ${healthy} / ${enabled.length}`]
+    if (degraded > 0) parts.push(`降级 ${degraded}`)
+    if (unhealthy > 0) parts.push(`不可用 ${unhealthy}`)
+    if (unknown > 0) parts.push(`未确认 ${unknown}`)
+    const allHealthy = enabled.length > 0 && healthy === enabled.length
+    notify(
+      allHealthy ? 'success' : 'warning',
+      '代理池检测完成',
+      enabled.length ? parts.join('，') : '当前没有已启用的代理节点',
+    )
+  } catch (e) {
+    proxyCheckError.value = describeError(e)
+    notifyError('代理池检测失败', e)
+  } finally {
+    proxyCheckBusy.value = null
+  }
+}
+
+async function checkSingleProxy(id: string) {
+  if (!id || proxyCheckBusy.value) return
+  proxyCheckBusy.value = id
+  proxyCheckError.value = ''
+  try {
+    const next = await api.post<ProxyPoolStatus>('/proxies/check', { proxy_id: id })
+    if (next && Array.isArray(next.proxies)) proxyStatus.value = next
+    const updated = next?.proxies?.find((item) => item.id === id)
+    const statusText = proxyStatusMeta(updated?.status).text
+    if (updated?.status === 'healthy') {
+      const detail =
+        updated.last_checked_at > 0 && updated.last_latency_ms >= 0
+          ? `当前状态为${statusText}（${updated.last_latency_ms} ms）`
+          : `当前状态为${statusText}`
+      notify('success', `节点 ${id} 检测完成`, detail)
+    } else {
+      const reason = updated?.last_error ? `：${updated.last_error}` : ''
+      notify('warning', `节点 ${id} 检测完成`, `当前状态为${statusText}${reason}`)
+    }
+  } catch (e) {
+    proxyCheckError.value = describeError(e)
+    notifyError(`节点 ${id} 检测失败`, e)
+  } finally {
+    proxyCheckBusy.value = null
+  }
+}
+
 const hasErrors = computed(
   () =>
-    groups.some((g) => g.fields.some((f) => fieldError(f))) ||
+    allFieldDefs.some((f) => fieldError(f)) ||
+    !!proxyPoolLimitError.value ||
+    proxyEntryErrors.value.some((e) => !!(e.id || e.name || e.url)) ||
     Object.keys(jsonErrors.value).length > 0 ||
     originErrors.value.some(Boolean) ||
     !!apiOriginsError.value ||
@@ -422,20 +895,23 @@ const patch = computed<Config>(() => {
   const cooldown: Record<string, unknown> = {}
   const downloads: Record<string, unknown> = {}
   const catalogs: Record<string, unknown> = {}
-  for (const group of groups)
-    for (const field of group.fields) {
-      const value = form[field.key]
-      if (value === baseline(base.value, field)) continue
-      if (field.key.startsWith('limits.')) limits[field.key.slice(7)] = value
-      else if (field.key.startsWith('cooldown.')) cooldown[field.key.slice(9)] = value
-      else if (field.key.startsWith('downloads.')) downloads[field.key.slice(10)] = value
-      else if (field.key.startsWith('catalogs.')) catalogs[field.key.slice(9)] = value
-      else out[field.key] = value
-    }
+  const proxyPool: Record<string, unknown> = {}
+  for (const field of allFieldDefs) {
+    const value = form[field.key]
+    if (value === baseline(base.value, field)) continue
+    if (field.key.startsWith('limits.')) limits[field.key.slice(7)] = value
+    else if (field.key.startsWith('cooldown.')) cooldown[field.key.slice(9)] = value
+    else if (field.key.startsWith('downloads.')) downloads[field.key.slice(10)] = value
+    else if (field.key.startsWith('catalogs.')) catalogs[field.key.slice(9)] = value
+    else if (field.key.startsWith('proxy_pool.')) proxyPool[field.key.slice(11)] = value
+    else out[field.key] = value
+  }
+  if (proxiesChanged.value) proxyPool.proxies = normalizeProxyEntries(proxyEntries.value)
   if (Object.keys(limits).length) out.limits = limits
   if (Object.keys(cooldown).length) out.cooldown = cooldown
   if (Object.keys(downloads).length) out.downloads = downloads
   if (Object.keys(catalogs).length) out.catalogs = catalogs
+  if (Object.keys(proxyPool).length) out.proxy_pool = proxyPool
 
   const aliasMap = Object.fromEntries(aliases.value.filter((a) => a.from.trim()).map((a) => [a.from.trim(), a.to.trim()]))
   if (JSON.stringify(aliasMap) !== JSON.stringify(base.value.model_aliases ?? {})) out.model_aliases = aliasMap
@@ -467,19 +943,28 @@ const patch = computed<Config>(() => {
 const changeCount = computed(() => {
   const p = patch.value as Record<string, unknown>
   return Object.keys(p).reduce(
-    (n, k) => n + (k === 'limits' || k === 'cooldown' || k === 'downloads' || k === 'catalogs' ? Object.keys(p[k] as object).length : 1),
+    (n, k) =>
+      n +
+      (k === 'limits' || k === 'cooldown' || k === 'downloads' || k === 'catalogs' || k === 'proxy_pool'
+        ? Object.keys(p[k] as object).length
+        : 1),
     0,
   )
 })
 
-const restartKeys = new Set(groups.flatMap((g) => g.fields.filter((f) => f.restart).map((f) => f.key)))
+const restartKeys = new Set(allFieldDefs.filter((f) => f.restart).map((f) => f.key))
 
 const pendingDiff = computed(() => {
   if (!view.value?.saved_config) return []
   const diffs: string[] = []
-  for (const group of groups)
-    for (const field of group.fields)
-      if (JSON.stringify(baseline(view.value.config, field)) !== JSON.stringify(baseline(view.value.saved_config, field))) diffs.push(field.label)
+  for (const field of allFieldDefs)
+    if (JSON.stringify(baseline(view.value.config, field)) !== JSON.stringify(baseline(view.value.saved_config, field))) diffs.push(field.label)
+  if (
+    JSON.stringify(normalizeProxyEntries(view.value.config.proxy_pool?.proxies ?? [])) !==
+    JSON.stringify(normalizeProxyEntries(view.value.saved_config.proxy_pool?.proxies ?? []))
+  ) {
+    diffs.push('代理节点')
+  }
   return diffs
 })
 
@@ -583,60 +1068,277 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
           </div>
         </div>
 
-        <section v-for="group in groups" :key="group.title" class="settings-group">
-          <h3>{{ group.title }}</h3>
-          <div v-for="field in group.fields" :key="field.key" class="setting" :class="{ stacked: field.type === 'text', dimmed: isDisabled(field) }">
-            <FIcon :name="group.icon" :size="20" class="t-secondary" />
-            <div class="setting-text">
-              <label :for="`f-${field.key}`" class="label-row">
-                {{ field.label }}
-                <span v-if="restartKeys.has(field.key)" class="badge outline">需重启</span>
-                <span v-if="form[field.key] !== baseline(base, field)" class="badge accent">已修改</span>
-              </label>
-              <div class="desc">{{ field.desc }}</div>
-            </div>
-            <div class="setting-control">
-              <FToggle
-                v-if="field.type === 'bool'"
-                :model-value="!!form[field.key]"
-                :label="field.label"
-                :disabled="isDisabled(field)"
-                @update:model-value="form[field.key] = $event"
-              />
-              <div v-else-if="field.type === 'select'" class="input-wrap">
-                <select
-                  :id="`f-${field.key}`"
-                  v-model="form[field.key]"
-                  class="select"
-                  :disabled="isDisabled(field)"
-                  :aria-invalid="!!fieldError(field) || undefined"
-                >
-                  <option v-for="opt in field.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                </select>
-                <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
+        <template v-for="group in groups" :key="group.title">
+          <section class="settings-group">
+            <h3>{{ group.title }}</h3>
+            <div v-for="field in group.fields" :key="field.key" class="setting" :class="{ stacked: field.type === 'text', dimmed: isDisabled(field) }">
+              <FIcon :name="group.icon" :size="20" class="t-secondary" />
+              <div class="setting-text">
+                <label :for="`f-${field.key}`" class="label-row">
+                  {{ field.label }}
+                  <span v-if="restartKeys.has(field.key)" class="badge outline">需重启</span>
+                  <span v-if="form[field.key] !== baseline(base, field)" class="badge accent">已修改</span>
+                </label>
+                <div class="desc">{{ field.desc }}</div>
               </div>
-              <div v-else class="input-wrap">
-                <input
-                  :id="`f-${field.key}`"
-                  v-model.trim="form[field.key]"
-                  class="input"
-                  :class="{ mono: field.type === 'text' }"
-                  :type="field.type === 'number' ? 'number' : 'text'"
-                  :inputmode="field.type === 'number' ? 'numeric' : undefined"
-                  :min="field.min"
-                  :max="field.max"
+              <div class="setting-control">
+                <FToggle
+                  v-if="field.type === 'bool'"
+                  :model-value="!!form[field.key]"
+                  :label="field.label"
                   :disabled="isDisabled(field)"
-                  :placeholder="field.placeholder"
-                  :aria-invalid="!!fieldError(field) || undefined"
-                  autocomplete="off"
-                  spellcheck="false"
+                  @update:model-value="form[field.key] = $event"
                 />
-                <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
-                <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : bytesHint(field) }}</span>
+                <div v-else-if="field.type === 'select'" class="input-wrap">
+                  <select
+                    :id="`f-${field.key}`"
+                    v-model="form[field.key]"
+                    class="select"
+                    :disabled="isDisabled(field)"
+                    :aria-invalid="!!fieldError(field) || undefined"
+                  >
+                    <option v-for="opt in field.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                  </select>
+                  <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
+                </div>
+                <div v-else class="input-wrap">
+                  <input
+                    :id="`f-${field.key}`"
+                    v-model.trim="form[field.key]"
+                    class="input"
+                    :class="{ mono: field.type === 'text' }"
+                    :type="field.type === 'number' ? 'number' : 'text'"
+                    :inputmode="field.type === 'number' ? 'numeric' : undefined"
+                    :min="field.min"
+                    :max="field.max"
+                    :disabled="isDisabled(field)"
+                    :placeholder="field.placeholder"
+                    :aria-invalid="!!fieldError(field) || undefined"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
+                  <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : bytesHint(field) }}</span>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
+
+          <section v-if="group.title === '网络'" class="settings-group proxy-pool-section">
+            <h3>代理池</h3>
+            <div v-for="field in proxyPoolFields" :key="field.key" class="setting" :class="{ stacked: field.type === 'text' }">
+              <FIcon name="globe" :size="20" class="t-secondary" />
+              <div class="setting-text">
+                <label :for="`f-${field.key}`" class="label-row">
+                  {{ field.label }}
+                  <span v-if="form[field.key] !== baseline(base, field)" class="badge accent">已修改</span>
+                </label>
+                <div class="desc">{{ field.desc }}</div>
+              </div>
+              <div class="setting-control">
+                <FToggle
+                  v-if="field.type === 'bool'"
+                  :model-value="!!form[field.key]"
+                  :label="field.label"
+                  @update:model-value="form[field.key] = $event"
+                />
+                <div v-else-if="field.type === 'select'" class="input-wrap">
+                  <select
+                    :id="`f-${field.key}`"
+                    v-model="form[field.key]"
+                    class="select"
+                    :aria-invalid="!!fieldError(field) || undefined"
+                  >
+                    <option v-for="opt in field.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                  </select>
+                  <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
+                </div>
+                <div v-else class="input-wrap">
+                  <input
+                    :id="`f-${field.key}`"
+                    v-model.trim="form[field.key]"
+                    class="input"
+                    :class="{ mono: field.type === 'text' }"
+                    :type="field.type === 'number' ? 'number' : 'text'"
+                    :inputmode="field.type === 'number' ? 'numeric' : undefined"
+                    :min="field.min"
+                    :max="field.max"
+                    :placeholder="field.placeholder"
+                    :aria-invalid="!!fieldError(field) || undefined"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <span v-if="fieldError(field)" class="error-text t-caption">{{ fieldError(field) }}</span>
+                  <span v-else-if="field.unit" class="t-caption t-tertiary unit">{{ field.unit === 's' ? '秒' : field.unit === 'days' ? '天' : bytesHint(field) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting stacked">
+              <FIcon name="server" :size="20" class="t-secondary" />
+              <div class="setting-text">
+                <div class="label-row">
+                  代理节点 proxy_pool.proxies
+                  <span class="badge outline">{{ proxyEntries.length }} / {{ MAX_PROXY_ENTRIES }}</span>
+                  <span v-if="proxiesChanged" class="badge accent">已修改</span>
+                </div>
+                <div class="desc">
+                  配置代理池上游节点（支持 http://、https://、socks4://、socks4a://、socks5://、socks5h:// 以及无协议前缀的 host:port，最多 64 个）。带凭据地址读取时会脱敏为 <code>***@</code>：保持已保存节点的脱敏地址不变会自动保留密码，新增节点或修改主机/端口时请填写完整 URL。保存后立即生效。
+                </div>
+              </div>
+              <div class="setting-control column">
+                <div class="proxy-toolbar">
+                  <button type="button" class="btn proxy-add-btn" :disabled="proxyEntries.length >= MAX_PROXY_ENTRIES" @click="addProxyEntry">
+                    <FIcon name="add" />添加节点
+                  </button>
+                  <button
+                    type="button"
+                    class="btn proxy-check-all-btn"
+                    :disabled="!!proxyCheckBusy || !canCheckAllProxies"
+                    :title="checkAllTooltip"
+                    @click="checkAllProxies"
+                  >
+                    <ProgressRing v-if="proxyCheckBusy === '__all__'" /><FIcon v-else name="pulse" />全池检测
+                  </button>
+                  <span v-if="proxyPoolSummary" class="t-caption t-secondary proxy-summary">{{ proxyPoolSummary }}</span>
+                </div>
+
+                <FInfoBar v-if="proxyCheckError" severity="error" title="代理检测失败" :message="proxyCheckError" />
+                <span v-if="proxyPoolLimitError" class="error-text t-caption">{{ proxyPoolLimitError }}</span>
+
+                <div v-if="!proxyRows.length" class="proxy-empty t-caption t-secondary">
+                  尚未配置代理池节点。点击「添加节点」创建第一个代理出口。
+                </div>
+
+                <div v-else class="proxy-node-list">
+                  <div
+                    v-for="row in proxyRows"
+                    :key="row.entry.key"
+                    class="proxy-node-card"
+                    :class="{ disabled: !row.entry.enabled }"
+                    :data-proxy-id="row.id || undefined"
+                  >
+                    <div class="proxy-node-head">
+                      <div class="proxy-node-meta">
+                        <span v-if="row.runtime" class="badge" :class="row.statusMeta.tone !== 'neutral' ? row.statusMeta.tone : ''">
+                          <span class="dot" :class="row.statusMeta.tone !== 'neutral' ? row.statusMeta.tone : ''" />
+                          {{ row.statusMeta.text }}
+                        </span>
+                        <span v-else-if="!row.saved" class="badge outline">未保存</span>
+                        <span v-else class="badge">未检测</span>
+                        <span v-if="row.runtime && row.runtime.last_checked_at > 0 && (row.runtime.last_latency_ms > 0 || row.runtime.status === 'healthy')" class="t-caption t-secondary mono">
+                          {{ row.runtime.last_latency_ms }} ms
+                        </span>
+                        <span v-if="row.runtime" class="t-caption t-secondary">
+                          绑定 {{ row.runtime.bound_accounts }} 个账号
+                        </span>
+                        <span v-if="row.hasCredentials" class="badge outline" title="后端已保存代理凭据；保持脱敏地址不变可保留密码">
+                          <FIcon name="lock_closed" :size="12" />已保存凭据
+                        </span>
+                      </div>
+                      <div class="proxy-node-actions">
+                        <FToggle v-model="row.entry.enabled" :label="`启用节点 ${row.id || row.index + 1}`" />
+                        <button
+                          type="button"
+                          class="btn subtle proxy-check-btn"
+                          :disabled="!!proxyCheckBusy || !row.canCheck"
+                          :title="row.checkTooltip"
+                          @click="checkSingleProxy(row.id)"
+                        >
+                          <ProgressRing v-if="proxyCheckBusy === row.id" /><FIcon v-else name="pulse" />检测
+                        </button>
+                        <button
+                          type="button"
+                          class="btn subtle icon-only proxy-remove-btn"
+                          :aria-label="`移除节点 ${row.id || row.index + 1}`"
+                          title="移除节点"
+                          @click="removeProxyEntry(row.index)"
+                        >
+                          <FIcon name="delete" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="proxy-node-grid">
+                      <div class="proxy-field">
+                        <label :for="`proxy-id-${row.entry.key}`" class="t-caption t-secondary">节点 ID</label>
+                        <input
+                          :id="`proxy-id-${row.entry.key}`"
+                          v-model="row.entry.id"
+                          class="input mono"
+                          maxlength="64"
+                          placeholder="例如 us-west-1"
+                          :aria-label="`节点 ${row.index + 1} ID`"
+                          :aria-invalid="!!row.error.id || undefined"
+                          autocomplete="off"
+                          spellcheck="false"
+                        />
+                        <span v-if="row.error.id" class="error-text t-caption">{{ row.error.id }}</span>
+                      </div>
+
+                      <div class="proxy-field">
+                        <label :for="`proxy-name-${row.entry.key}`" class="t-caption t-secondary">显示名称</label>
+                        <input
+                          :id="`proxy-name-${row.entry.key}`"
+                          v-model="row.entry.name"
+                          class="input"
+                          maxlength="128"
+                          placeholder="可选备注，如 美西住宅 1"
+                          :aria-label="`节点 ${row.index + 1} 名称`"
+                          :aria-invalid="!!row.error.name || undefined"
+                          autocomplete="off"
+                        />
+                        <span v-if="row.error.name" class="error-text t-caption">{{ row.error.name }}</span>
+                      </div>
+
+                      <div class="proxy-field">
+                        <label :for="`proxy-relay-${row.entry.key}`" class="t-caption t-secondary">本机转发代理 (relay)</label>
+                        <select
+                          :id="`proxy-relay-${row.entry.key}`"
+                          class="select"
+                          :value="relaySelectValue(row.entry.relay)"
+                          :aria-label="`节点 ${row.index + 1} 转发代理`"
+                          @change="row.entry.relay = parseRelaySelect(($event.target as HTMLSelectElement).value)"
+                        >
+                          <option value="inherit">继承全局（browser_proxy_relay）</option>
+                          <option value="true">强制开启</option>
+                          <option value="false">强制关闭</option>
+                        </select>
+                      </div>
+
+                      <div class="proxy-field full">
+                        <label :for="`proxy-url-${row.entry.key}`" class="t-caption t-secondary">代理地址</label>
+                        <input
+                          :id="`proxy-url-${row.entry.key}`"
+                          v-model="row.entry.url"
+                          class="input mono"
+                          maxlength="2048"
+                          placeholder="例如 socks5://user:pass@proxy.example.com:1080"
+                          :aria-label="`节点 ${row.index + 1} 代理地址`"
+                          :aria-invalid="!!row.error.url || undefined"
+                          autocomplete="off"
+                          spellcheck="false"
+                        />
+                        <span v-if="row.error.url" class="error-text t-caption">{{ row.error.url }}</span>
+                        <span v-else-if="row.preservingCredentials" class="t-caption t-tertiary">
+                          已保存凭据，保持脱敏地址不变可保留密码；修改主机或端口时请填写完整 URL。
+                        </span>
+                      </div>
+                    </div>
+
+                    <div v-if="row.runtime?.last_error" class="proxy-node-error t-caption t-critical">
+                      <FIcon name="warning" :size="12" />
+                      <span>
+                        最近错误：{{ row.runtime.last_error }}
+                        <template v-if="row.runtime.consecutive_failures > 0">（连续失败 {{ row.runtime.consecutive_failures }} 次）</template>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </template>
 
         <section class="settings-group">
           <h3>访问控制</h3>
@@ -860,6 +1562,77 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
 .alias .arrow {
   flex: none;
 }
+.proxy-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.proxy-summary {
+  margin-left: auto;
+}
+.proxy-empty {
+  flex: none;
+  padding: 12px 14px;
+  border-radius: var(--radius-overlay);
+  border: 1px dashed var(--control-stroke-secondary);
+  background: var(--card-secondary);
+}
+.proxy-node-list {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.proxy-node-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-overlay);
+  border: 1px solid var(--card-stroke);
+  background: var(--card-secondary);
+}
+.proxy-node-card.disabled .proxy-node-grid {
+  opacity: 0.72;
+}
+.proxy-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.proxy-node-meta,
+.proxy-node-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.proxy-node-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.proxy-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.proxy-field.full {
+  grid-column: 1 / -1;
+}
+.proxy-node-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--divider);
+  word-break: break-word;
+}
 .save-bar {
   position: fixed;
   z-index: 25;
@@ -927,6 +1700,13 @@ const bytesHint = (field: FieldDef) => (field.unit === 'bytes' && typeof form[fi
   }
   .config-page.dirty {
     padding-bottom: 120px;
+  }
+  .proxy-node-grid {
+    grid-template-columns: 1fr;
+  }
+  .proxy-summary {
+    margin-left: 0;
+    flex-basis: 100%;
   }
 }
 </style>

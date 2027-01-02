@@ -11,17 +11,19 @@ import ImportAccountDialog from '../components/ImportAccountDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ProgressRing from '../components/ProgressRing.vue'
 import { api, describeError, enc, runOperation } from '../api/client'
-import type { Account, ProbeResult, QuotaStatus, Rotation } from '../api/types'
+import type { Account, ProbeResult, ProxyNodeStatus, ProxyPoolStatus, QuotaStatus, Rotation } from '../api/types'
 import { refreshStatus, service } from '../stores/service'
 import { confirm, notify, notifyError } from '../stores/ui'
 import {
   accountBackendSummary,
   accountLabel,
+  accountProxySummary,
   accountState,
   cooldownReason,
   exhaustedModels,
   formatTokensWan,
   now,
+  proxyStatusMeta,
   quotaCell,
   quotaProblem,
   quotaResetText,
@@ -45,10 +47,26 @@ const importOpen = ref(false)
 const clock = ref(now())
 const quotas = ref<QuotaStatus | null>(null)
 const quotaError = ref('')
+const proxyPool = ref<ProxyPoolStatus | null>(null)
+const proxyPoolError = ref('')
 
 const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError'
 const unmountController = new AbortController()
 let unmounted = false
+
+async function loadProxies(signal?: AbortSignal) {
+  const activeSignal = signal ?? unmountController.signal
+  if (unmounted || activeSignal.aborted) return
+  try {
+    const next = await api.get<ProxyPoolStatus>('/proxies', { signal: activeSignal })
+    if (unmounted || activeSignal.aborted) return
+    proxyPool.value = next && Array.isArray(next.proxies) ? next : null
+    proxyPoolError.value = ''
+  } catch (e) {
+    if (unmounted || activeSignal.aborted || isAbortError(e)) return
+    proxyPoolError.value = describeError(e)
+  }
+}
 
 async function loadQuotas(signal?: AbortSignal) {
   const activeSignal = signal ?? unmountController.signal
@@ -76,7 +94,10 @@ async function load(signal?: AbortSignal) {
   const activeSignal = signal ?? unmountController.signal
   if (unmounted || activeSignal.aborted) return
   try {
-    const next = await api.get<Rotation>('/accounts/active', { signal: activeSignal })
+    const [next] = await Promise.all([
+      api.get<Rotation>('/accounts/active', { signal: activeSignal }),
+      loadProxies(activeSignal),
+    ])
     if (unmounted || activeSignal.aborted) return
     rotation.value = next
     loadError.value = ''
@@ -108,9 +129,17 @@ const filtered = computed(() => {
     if (filter.value === 'available' && !state.available) return false
     if (filter.value === 'unavailable' && state.available) return false
     if (!q) return true
-    return [account.name, account.email, account.id, account.auth_user].some((v) => v?.toLowerCase().includes(q))
+    return [account.name, account.email, account.id, account.auth_user, account.proxy_id, account.effective_proxy_id].some((v) =>
+      v?.toLowerCase().includes(q),
+    )
   })
 })
+const filteredAccounts = computed(() =>
+  filtered.value.map((account) => ({
+    account,
+    proxy: accountProxySummary(account, proxyPool.value),
+  })),
+)
 const counts = computed(() => {
   const available = accounts.value.filter((a) => accountState(a, clock.value).available).length
   return { all: accounts.value.length, available, unavailable: accounts.value.length - available }
@@ -207,22 +236,105 @@ const fingerprintOpen = computed({
   set: (v) => !v && (fingerprintTarget.value = null),
 })
 
-// ---------- Rename dialog ----------
-const renameTarget = ref<Account | null>(null)
-const renameValue = ref('')
-const renameOpen = computed({
-  get: () => !!renameTarget.value,
-  set: (v) => !v && (renameTarget.value = null),
+// ---------- Account edit dialog (name & proxy exit) ----------
+const utf8Encoder = new TextEncoder()
+const editTarget = ref<Account | null>(null)
+const editName = ref('')
+const editProxyId = ref('')
+const editInitialProxyId = ref('')
+const editSaving = ref(false)
+const editError = ref('')
+const editOpen = computed({
+  get: () => !!editTarget.value,
+  set: (v) => {
+    if (!v && !editSaving.value) {
+      editTarget.value = null
+      editError.value = ''
+    }
+  },
 })
-function openRename(a: Account) {
-  renameTarget.value = a
-  renameValue.value = a.name ?? ''
+const proxyPoolLoaded = computed(() => proxyPool.value !== null)
+const proxyPoolNodes = computed<ProxyNodeStatus[]>(() => proxyPool.value?.proxies ?? [])
+const fallbackPinnedProxyId = computed(() => {
+  const id = editInitialProxyId.value
+  if (!id || id === 'direct' || id === 'global') return ''
+  return proxyPoolNodes.value.some((node) => node.id === id) ? '' : id
+})
+const editNameBytes = computed(() => utf8Encoder.encode(editName.value.trim()).length)
+const editNameError = computed(() => {
+  const a = editTarget.value
+  if (!a) return ''
+  const trimmed = editName.value.trim()
+  const prevTrimmed = (a.name ?? '').trim()
+  if (trimmed === prevTrimmed) return ''
+  if (!trimmed) return '名称不能为空（需 1–200 字节）'
+  if (editNameBytes.value > 200) return `名称不能超过 200 字节（当前 ${editNameBytes.value} 字节）`
+  return ''
+})
+function proxyNodeOptionLabel(node: ProxyNodeStatus): string {
+  const base = node.name && node.name !== node.id ? `${node.name} (${node.id})` : node.id
+  const state = !node.enabled ? '已禁用' : proxyStatusMeta(node.status).text
+  return `${base} · ${state}`
 }
-async function submitRename() {
-  const a = renameTarget.value
-  if (!a) return
-  renameTarget.value = null
-  await run(a.id, '重命名', () => api.patch(`/accounts/${enc(a.id)}`, { name: renameValue.value.trim() }), '名称已更新')
+const editProxyHint = computed(() => {
+  if (fallbackPinnedProxyId.value && editProxyId.value === fallbackPinnedProxyId.value) {
+    return proxyPoolLoaded.value
+      ? `当前固定的节点「${fallbackPinnedProxyId.value}」已不在代理池配置中，可切换至可用节点或恢复自动分配。`
+      : `代理池状态暂不可用，无法确认节点「${fallbackPinnedProxyId.value}」是否仍在代理池中；保持不变不会修改当前绑定。`
+  }
+  if (!proxyPoolLoaded.value && proxyPoolError.value) {
+    return `无法加载代理池节点列表（${proxyPoolError.value}），目前仅可切换为自动分配、全局代理或直连。`
+  }
+  if (editTarget.value && editTarget.value.proxy_pinned === false && editTarget.value.proxy_id) {
+    return `当前为自动粘性分配（已绑定 ${editTarget.value.proxy_id}）；选择具体节点可固定出口。`
+  }
+  if (proxyPool.value && !proxyPool.value.enabled) {
+    return '代理池当前未启用，除固定「直连」外，其余账号将跟随全局代理。'
+  }
+  return '选择「自动分配」将在启用代理池后按最少绑定自动粘性分配并保持单 IP。'
+})
+function openEdit(a: Account) {
+  editTarget.value = a
+  editName.value = a.name ?? ''
+  const initialProxy = a.proxy_pinned === false ? '' : (a.proxy_id ?? '')
+  editProxyId.value = initialProxy
+  editInitialProxyId.value = initialProxy
+  editError.value = ''
+}
+async function submitEdit() {
+  const a = editTarget.value
+  if (!a || editSaving.value || editNameError.value) return
+  const body: Record<string, unknown> = {}
+  const nextName = editName.value.trim()
+  if (nextName !== (a.name ?? '').trim()) body.name = nextName
+  if (editProxyId.value !== editInitialProxyId.value) body.proxy_id = editProxyId.value
+  if (!Object.keys(body).length) {
+    editTarget.value = null
+    editError.value = ''
+    return
+  }
+  const successText =
+    'name' in body && 'proxy_id' in body
+      ? '账号设置已更新'
+      : 'proxy_id' in body
+        ? '出口代理已更新'
+        : '名称已更新'
+  editSaving.value = true
+  editError.value = ''
+  busy[a.id] = '更新账号'
+  try {
+    await api.patch(`/accounts/${enc(a.id)}`, body)
+    editTarget.value = null
+    notify('success', successText)
+    await load()
+    refreshStatus()
+  } catch (e) {
+    editError.value = describeError(e)
+    notifyError('更新账号失败', e)
+  } finally {
+    editSaving.value = false
+    delete busy[a.id]
+  }
 }
 
 function viewLogs(a: Account) {
@@ -231,7 +343,7 @@ function viewLogs(a: Account) {
 
 function menuFor(a: Account): MenuItem[] {
   return [
-    { label: '重命名', icon: 'edit', action: () => openRename(a) },
+    { label: '编辑账号', icon: 'edit', action: () => openEdit(a) },
     { label: a.disabled ? '启用账号' : '禁用账号', icon: a.disabled ? 'person_available' : 'person_prohibited', action: () => toggleDisabled(a) },
     { divider: true },
     { label: '探测登录状态', icon: 'scan', action: () => probe(a, 'probe') },
@@ -266,6 +378,12 @@ function menuFor(a: Account): MenuItem[] {
 
     <div class="stack" style="--gap: 12px">
       <FInfoBar v-if="loadError" severity="error" title="加载失败" :message="loadError" />
+      <FInfoBar
+        v-if="proxyPoolError"
+        severity="warning"
+        title="无法加载代理池状态"
+        :message="`${proxyPoolError}（账号列表仍可正常查看，代理节点列表暂不可用）`"
+      />
       <FInfoBar v-if="globalBusy === 'probe'" severity="info" title="正在探测">
         后端正在通过浏览器逐个确认账号身份，可能需要数分钟。
       </FInfoBar>
@@ -326,7 +444,7 @@ function menuFor(a: Account): MenuItem[] {
       </div>
 
       <ul v-else class="list accounts" aria-label="账号列表">
-        <li v-for="account in filtered" :key="account.id" class="account card" :class="{ dim: account.disabled }">
+        <li v-for="{ account, proxy } in filteredAccounts" :key="account.id" class="account card" :class="{ dim: account.disabled }">
           <div class="main">
             <div class="avatar" aria-hidden="true">{{ initials(account) }}</div>
             <div class="info">
@@ -363,6 +481,19 @@ function menuFor(a: Account): MenuItem[] {
                   "
                 >
                   {{ accountBackendSummary(account, clock).text }}
+                </span>
+                <span
+                  v-if="proxy"
+                  class="proxy-meta"
+                  :class="proxy.tone !== 'neutral' ? proxy.tone : ''"
+                  :data-proxy-status="account.proxy_status"
+                  :title="proxy.title"
+                >
+                  <span class="dot" :class="proxy.tone !== 'neutral' ? proxy.tone : ''" />
+                  <FIcon name="globe" :size="12" />
+                  <span class="mono">{{ proxy.label }}</span>
+                  <span v-if="proxy.tag" class="proxy-tag" :class="{ failover: proxy.isFailover }">{{ proxy.tag }}</span>
+                  <span v-if="proxy.statusTag" class="proxy-status">{{ proxy.statusTag }}</span>
                 </span>
               </div>
             </div>
@@ -472,15 +603,45 @@ function menuFor(a: Account): MenuItem[] {
     <ImportAccountDialog v-model:open="importOpen" @imported="load()" />
     <FingerprintDialog v-model:open="fingerprintOpen" :account="fingerprintTarget" @changed="load()" />
 
-    <FDialog v-model:open="renameOpen" title="重命名账号" :width="400">
-      <div class="field">
-        <label for="rename-input">名称</label>
-        <input id="rename-input" v-model="renameValue" class="input" maxlength="128" autofocus @keydown.enter="submitRename" />
-        <span class="hint">留空则显示邮箱或 ID。</span>
+    <FDialog v-model:open="editOpen" title="编辑账号" :width="440" :dismissible="!editSaving">
+      <div class="stack" style="--gap: 12px">
+        <FInfoBar v-if="editError" severity="error" title="保存失败" :message="editError" />
+        <div class="field">
+          <label for="edit-account-name">名称</label>
+          <input
+            id="edit-account-name"
+            v-model="editName"
+            class="input"
+            maxlength="200"
+            autofocus
+            :disabled="editSaving"
+            :aria-invalid="!!editNameError || undefined"
+            @keydown.enter="submitEdit"
+          />
+          <span v-if="editNameError" class="error-text t-caption">{{ editNameError }}</span>
+          <span v-else class="hint">1–200 字节（UTF-8）；修改名称时不能为空。</span>
+        </div>
+        <div class="field">
+          <label for="edit-account-proxy">出口代理</label>
+          <select id="edit-account-proxy" v-model="editProxyId" class="select" :disabled="editSaving">
+            <option value="">自动分配（代理池粘性绑定）</option>
+            <option value="global">跟随全局代理</option>
+            <option value="direct">直连（不使用代理）</option>
+            <option v-for="node in proxyPoolNodes" :key="node.id" :value="node.id">
+              {{ proxyNodeOptionLabel(node) }}
+            </option>
+            <option v-if="fallbackPinnedProxyId" :value="fallbackPinnedProxyId">
+              {{ fallbackPinnedProxyId }}（{{ proxyPoolLoaded ? '已从代理池移除' : '节点状态未知' }}）
+            </option>
+          </select>
+          <span class="hint">{{ editProxyHint }}</span>
+        </div>
       </div>
       <template #footer>
-        <button class="btn accent" @click="submitRename">保存</button>
-        <button class="btn" @click="renameTarget = null">取消</button>
+        <button class="btn accent" :disabled="editSaving || !!editNameError" @click="submitEdit">
+          <ProgressRing v-if="editSaving" class="on-accent" />保存
+        </button>
+        <button class="btn" :disabled="editSaving" @click="editOpen = false">取消</button>
       </template>
     </FDialog>
   </div>
@@ -551,6 +712,34 @@ function menuFor(a: Account): MenuItem[] {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.meta .dot {
+  display: inline-block;
+  gap: 0;
+}
+.proxy-meta.critical {
+  color: var(--critical);
+}
+.proxy-meta.caution {
+  color: var(--caution);
+}
+.proxy-tag {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--subtle-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.proxy-tag.failover {
+  background: var(--caution-bg);
+  color: var(--caution);
+}
+.proxy-status {
+  font-weight: 500;
+}
+.on-accent {
+  color: var(--text-on-accent);
 }
 .id {
   font-size: 11.5px;

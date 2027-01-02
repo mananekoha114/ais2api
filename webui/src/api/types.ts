@@ -62,6 +62,81 @@ export interface Account {
   benefit_tier_at?: number
   /** Today's (Pacific quota day) estimate: the tier's limited models, then any other model used today. */
   daily_usage?: DailyUsage[]
+  /** Bound proxy pool entry id (or reserved 'direct'/'global' when pinned), or empty string when unbound. */
+  proxy_id?: string
+  /** True when proxy_id was explicitly pinned by the administrator; false for automatic sticky assignment or unbound accounts. */
+  proxy_pinned?: boolean
+  /** Effective proxy target currently serving this account ('direct', 'global', a pool entry id, or ''). */
+  effective_proxy_id?: string
+  /** Effective proxy routing and health state for this account. */
+  proxy_status?: AccountProxyStatus
+}
+
+export type ProxyFailoverPolicy = 'strict' | 'sticky_failover'
+
+export type ProxyNodeHealthStatus = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled'
+
+export type AccountProxyStatus =
+  | 'direct'
+  | 'global'
+  | 'unassigned'
+  | 'unknown'
+  | 'healthy'
+  | 'degraded'
+  | 'unhealthy'
+  | 'disabled'
+  | 'missing'
+
+export interface ProxyPoolEntry {
+  id: string
+  name: string
+  url: string
+  enabled: boolean
+  relay: boolean | null
+}
+
+export interface ProxyPoolConfig {
+  enabled?: boolean
+  failover_policy?: ProxyFailoverPolicy
+  health_check_interval_seconds?: number
+  health_check_timeout_seconds?: number
+  health_check_url?: string
+  failure_threshold?: number
+  recovery_seconds?: number
+  proxies?: ProxyPoolEntry[]
+}
+
+export interface ProxyNodeStatus {
+  id: string
+  name: string
+  url_redacted: string
+  has_credentials: boolean
+  enabled: boolean
+  relay: boolean | null
+  status: ProxyNodeHealthStatus
+  consecutive_failures: number
+  last_checked_at: number
+  last_success_at: number
+  last_latency_ms: number
+  unhealthy_until: number
+  last_error: string
+  bound_accounts: number
+}
+
+export interface ProxyPoolStatus {
+  enabled: boolean
+  failover_policy: ProxyFailoverPolicy
+  health_check_interval_seconds: number
+  proxies: ProxyNodeStatus[]
+}
+
+export interface ProxyPoolDiagnosticsSummary {
+  enabled: boolean
+  failover_policy: ProxyFailoverPolicy
+  count: number
+  enabled_count: number
+  healthy_count: number
+  unhealthy_count: number
 }
 
 /** One model's use during the current Pacific quota day. */
@@ -395,6 +470,7 @@ export interface Config {
   cooldown?: CooldownConfig
   downloads?: DownloadsConfig
   catalogs?: CatalogsConfig
+  proxy_pool?: ProxyPoolConfig
   admin_key?: string
   admin_http_enabled?: boolean
   admin_origins?: string[]
@@ -532,5 +608,6 @@ export interface DiagnosticsResponse {
   browser?: BrowserDiagnostics
   runtime?: RuntimeSummary
   events?: BackendEvents
+  proxy_pool?: ProxyPoolDiagnosticsSummary
   google_verified?: boolean
 }

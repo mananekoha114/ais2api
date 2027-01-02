@@ -1,4 +1,12 @@
-import type { Account, BenefitTier, QuotaStatus } from '../api/types'
+import type {
+  Account,
+  AccountProxyStatus,
+  BenefitTier,
+  ProxyFailoverPolicy,
+  ProxyNodeHealthStatus,
+  ProxyPoolStatus,
+  QuotaStatus,
+} from '../api/types'
 import type { IconName } from '../icons'
 import { formatNumber, formatRelative, formatTimestamp, isIndefinite } from './format'
 
@@ -123,4 +131,152 @@ export function quotaSourceText(status: QuotaStatus | null): string {
     source.embedded ? '内置快照' : `GitHub 获取于 ${formatTimestamp(source.fetched_at)}`,
     source.attempted_at ? `上次检查 ${formatTimestamp(source.attempted_at)}` : '尚未联网检查',
   ].join(' · ')
+}
+
+export type ProxyStatusTone = 'success' | 'caution' | 'critical' | 'neutral'
+
+const proxyStatusLabels: Record<AccountProxyStatus, { tone: ProxyStatusTone; text: string }> = {
+  healthy: { tone: 'success', text: '健康' },
+  degraded: { tone: 'caution', text: '降级' },
+  unhealthy: { tone: 'critical', text: '不可用' },
+  disabled: { tone: 'neutral', text: '已禁用' },
+  missing: { tone: 'critical', text: '节点缺失' },
+  unknown: { tone: 'neutral', text: '未检测' },
+  unassigned: { tone: 'neutral', text: '未分配' },
+  direct: { tone: 'neutral', text: '直连' },
+  global: { tone: 'neutral', text: '全局代理' },
+}
+
+export function proxyStatusMeta(status: AccountProxyStatus | ProxyNodeHealthStatus | undefined): {
+  tone: ProxyStatusTone
+  text: string
+} {
+  if (!status) return { tone: 'neutral', text: '—' }
+  return proxyStatusLabels[status] ?? { tone: 'neutral', text: status }
+}
+
+const failoverPolicyLabels: Record<ProxyFailoverPolicy, string> = {
+  strict: '严格单 IP 绑定',
+  sticky_failover: '粘性故障切换',
+}
+
+export function failoverPolicyLabel(policy: ProxyFailoverPolicy | string | undefined): string {
+  if (!policy) return '—'
+  return failoverPolicyLabels[policy as ProxyFailoverPolicy] ?? policy
+}
+
+export interface AccountProxySummary {
+  tone: ProxyStatusTone
+  label: string
+  tag: string
+  statusTag: string
+  title: string
+  isFailover: boolean
+}
+
+function formatProxyTarget(id: string, poolStatus: ProxyPoolStatus | null): string {
+  if (id === 'direct') return '直连'
+  if (id === 'global') return '全局代理'
+  if (!id) return '未分配'
+  const node = poolStatus?.proxies.find((item) => item.id === id)
+  return node?.name && node.name !== id ? `${node.name} (${id})` : id
+}
+
+/**
+ * Compact proxy exit summary for an account row. Returns null when proxy fields
+ * are absent or when the proxy pool is disabled and the account simply uses the
+ * default unpinned global proxy.
+ */
+export function accountProxySummary(
+  account: Account,
+  poolStatus: ProxyPoolStatus | null,
+): AccountProxySummary | null {
+  const bound = account.proxy_id ?? ''
+  const effective = account.effective_proxy_id ?? ''
+  const pinned = Boolean(account.proxy_pinned)
+  const status = account.proxy_status
+
+  if (status === undefined && !effective && !bound) return null
+  if (
+    poolStatus?.enabled === false &&
+    !pinned &&
+    (!bound || bound === 'global') &&
+    (!effective || effective === 'global') &&
+    (status === 'global' || status === undefined)
+  ) {
+    return null
+  }
+
+  const meta = proxyStatusMeta(status)
+  const nonHealthyStatusTag =
+    status && (status === 'degraded' || status === 'unhealthy' || status === 'disabled' || status === 'missing' || status === 'unknown')
+      ? meta.text
+      : ''
+
+  if ((status === 'global' || effective === 'global') && bound && bound !== 'global') {
+    return {
+      tone: 'neutral',
+      label: '全局代理',
+      tag: `池未启用 · 已绑定 ${bound}`,
+      statusTag: '',
+      title: `代理池未启用，当前走全局代理（已绑定：${formatProxyTarget(bound, poolStatus)}）`,
+      isFailover: false,
+    }
+  }
+
+  if (bound && effective && effective !== bound) {
+    const fromLabel = formatProxyTarget(bound, poolStatus)
+    const toLabel = formatProxyTarget(effective, poolStatus)
+    return {
+      tone: meta.tone,
+      label: `${fromLabel} → ${toLabel}`,
+      tag: '故障切换',
+      statusTag: nonHealthyStatusTag,
+      title: `出口代理：原绑定 ${fromLabel}（${pinned ? '固定' : '自动'}），当前故障切换至 ${toLabel}（${meta.text}）`,
+      isFailover: true,
+    }
+  }
+
+  if (effective === 'direct' || (!effective && status === 'direct')) {
+    return {
+      tone: 'neutral',
+      label: '直连',
+      tag: pinned ? '固定' : '',
+      statusTag: '',
+      title: `出口代理：直连${pinned ? '（已固定）' : ''}`,
+      isFailover: false,
+    }
+  }
+
+  if (effective === 'global' || (!effective && status === 'global')) {
+    return {
+      tone: 'neutral',
+      label: '全局代理',
+      tag: pinned ? '固定' : '',
+      statusTag: '',
+      title: `出口代理：跟随全局代理${pinned ? '（已固定）' : ''}`,
+      isFailover: false,
+    }
+  }
+
+  if (!effective || status === 'unassigned') {
+    return {
+      tone: meta.tone,
+      label: '未分配',
+      tag: '自动',
+      statusTag: nonHealthyStatusTag,
+      title: '出口代理：尚未分配（首次使用时自动粘性绑定代理池节点）',
+      isFailover: false,
+    }
+  }
+
+  const display = formatProxyTarget(effective, poolStatus)
+  return {
+    tone: meta.tone,
+    label: display,
+    tag: pinned ? '固定' : '自动',
+    statusTag: nonHealthyStatusTag,
+    title: `出口代理：${display}（${pinned ? '已固定' : '自动粘性分配'} · ${meta.text}）`,
+    isFailover: false,
+  }
 }

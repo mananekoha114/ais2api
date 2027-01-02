@@ -8,6 +8,7 @@ import { api, describeError } from '../api/client'
 import type { Capabilities, DiagnosticsResponse } from '../api/types'
 import { refreshStatus } from '../stores/service'
 import { confirm, copyText, downloadFile, notify, notifyError } from '../stores/ui'
+import { failoverPolicyLabel } from '../utils/accounts'
 import { browserPhase, browserStatus, cookieRefreshLabel, modelDiscoveryLabel, proxyModeLabel } from '../utils/browser'
 import { formatBytes, formatDuration, formatTimestamp } from '../utils/format'
 
@@ -51,6 +52,14 @@ const json = computed(() => JSON.stringify(data.value, null, 2))
 const sources = computed(() => data.value?.logs?.sources ?? [])
 const browser = computed(() => data.value?.browser)
 const runtime = computed(() => data.value?.runtime)
+const proxyPool = computed(() => data.value?.proxy_pool)
+const proxyPoolTone = computed(() => {
+  const pp = proxyPool.value
+  if (!pp || !pp.enabled) return ''
+  if (pp.unhealthy_count > 0) return 'critical'
+  if (pp.enabled_count > 0 && pp.healthy_count === pp.enabled_count) return 'success'
+  return 'caution'
+})
 const spidermonkeyInfo = computed(() => {
   const sm = runtime.value?.spidermonkey
   if (!sm) return { tone: '', text: '—' }
@@ -269,6 +278,41 @@ const capabilityList = computed(() =>
           </p>
         </section>
 
+        <section v-if="proxyPool" class="settings-group">
+          <h3>代理池</h3>
+          <div class="card info-grid">
+            <div>
+              <span class="t-caption t-secondary">状态</span>
+              <strong class="row" style="--gap: 6px">
+                <span class="dot" :class="proxyPoolTone" />{{ proxyPool.enabled ? '已启用' : '未启用' }}
+              </strong>
+            </div>
+            <div>
+              <span class="t-caption t-secondary">故障切换策略</span>
+              <strong>{{ failoverPolicyLabel(proxyPool.failover_policy) }}</strong>
+            </div>
+            <div>
+              <span class="t-caption t-secondary">已启用 / 总节点</span>
+              <strong>{{ proxyPool.enabled_count }} / {{ proxyPool.count }}</strong>
+            </div>
+            <div>
+              <span class="t-caption t-secondary">健康节点</span>
+              <strong class="row" style="--gap: 6px">
+                <span class="dot" :class="proxyPool.healthy_count > 0 ? 'success' : ''" />{{ proxyPool.healthy_count }}
+              </strong>
+            </div>
+            <div>
+              <span class="t-caption t-secondary">不可用节点</span>
+              <strong class="row" style="--gap: 6px">
+                <span class="dot" :class="proxyPool.unhealthy_count > 0 ? 'critical' : ''" />{{ proxyPool.unhealthy_count }}
+              </strong>
+            </div>
+          </div>
+          <p class="t-caption t-tertiary">
+            仅显示代理池状态汇总与节点计数，不包含任何代理地址、主机名或凭据。
+          </p>
+        </section>
+
         <section class="settings-group">
           <h3>按后端统计</h3>
           <div class="card">
@@ -342,7 +386,8 @@ const capabilityList = computed(() =>
               <FIcon :name="showRaw ? 'chevron_down' : 'chevron_right'" />
             </button>
             <div v-if="showRaw" class="raw">
-              <div class="row" style="justify-content: flex-end; padding: 0 0 8px">
+              <div class="raw-bar">
+                <span class="t-caption t-secondary">原始快照中的配置包含脱敏后的代理主机名与本机路径；对外分享时请优先使用上方「导出报告」（其中代理池部分仅含 6 项汇总字段）。</span>
                 <button class="btn subtle" @click="copyText(json)"><FIcon name="copy" />复制</button>
               </div>
               <pre class="code-block">{{ json }}</pre>
@@ -426,6 +471,14 @@ const capabilityList = computed(() =>
 }
 .raw {
   padding: 0 16px 16px;
+}
+.raw-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 0 8px;
 }
 .raw .code-block {
   max-height: 480px;
