@@ -1090,6 +1090,98 @@ TEST_CASE("proxy_pool defaults, legacy load, validation, hot-reload, credential 
     CHECK(child_env.at("AIS2API_PROXY_POOL_RECOVERY_SECONDS") == "900");
 }
 
+TEST_CASE("logging config defaults, legacy upgrade, validation, hot-reload, and env overrides",
+          "[config][logging]") {
+    AdminDirectory dir;
+    const auto cfg_path = dir.path / "config.json";
+
+    // 1. Defaults match P5 specification.
+    const Config defaults;
+    CHECK(defaults.logging.level == "info");
+    CHECK(defaults.logging.http_audit == "errors");
+    CHECK(defaults.logging.rotate_mb == 8);
+    CHECK(defaults.logging.keep_files == 2);
+    CHECK_FALSE(defaults.logging.mirror_to_service_log);
+
+    // 2. Legacy config without "logging" loads cleanly with defaults.
+    atomic_write(cfg_path, R"({"version":1,"bind":"127.0.0.1","port":18451})", true);
+    auto cfg = Config::load(cfg_path);
+    CHECK(cfg.logging.level == "info");
+    CHECK(cfg.logging.http_audit == "errors");
+    CHECK(cfg.logging.rotate_mb == 8);
+    CHECK(cfg.logging.keep_files == 2);
+    CHECK_FALSE(cfg.logging.mirror_to_service_log);
+
+    // 3. Partial patch merges recursively and never triggers restart_required().
+    const auto patched = cfg.patched({{"logging", json::object{{"level", "debug"},
+                                                               {"http_audit", "all"},
+                                                               {"rotate_mb", 32},
+                                                               {"keep_files", 5},
+                                                               {"mirror_to_service_log", true}}}});
+    CHECK(patched.logging.level == "debug");
+    CHECK(patched.logging.http_audit == "all");
+    CHECK(patched.logging.rotate_mb == 32);
+    CHECK(patched.logging.keep_files == 5);
+    CHECK(patched.logging.mirror_to_service_log);
+    CHECK_FALSE(restart_required(cfg, patched));
+
+    // Partial update preserves untouched logging fields.
+    const auto partial = patched.patched({{"logging", json::object{{"level", "warn"}}}});
+    CHECK(partial.logging.level == "warn");
+    CHECK(partial.logging.http_audit == "all");
+    CHECK(partial.logging.rotate_mb == 32);
+    CHECK(partial.logging.keep_files == 5);
+    CHECK(partial.logging.mirror_to_service_log);
+
+    // 4. Validation rejects invalid values and unknown fields.
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"level", "trace"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"level", "INFO"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"http_audit", "verbose"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"rotate_mb", 0}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"rotate_mb", 129}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"keep_files", 0}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"keep_files", 11}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"mirror_to_service_log", "yes"}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", json::object{{"unknown_field", 1}}}}), Error);
+    CHECK_THROWS_AS(cfg.patched({{"logging", "debug"}}), Error);
+
+    // 5. All 5 AIS2API_LOG_* env vars (with case-insensitive level/http_audit) and child_overrides().
+    cfg.save();
+    CompatibilityEnvironment env_lvl("AIS2API_LOG_LEVEL");
+    CompatibilityEnvironment env_http("AIS2API_LOG_HTTP_AUDIT");
+    CompatibilityEnvironment env_rot("AIS2API_LOG_ROTATE_MB");
+    CompatibilityEnvironment env_keep("AIS2API_LOG_KEEP_FILES");
+    CompatibilityEnvironment env_mir("AIS2API_LOG_MIRROR_TO_SERVICE_LOG");
+    env_lvl.set("DEBUG");
+    env_http.set("ALL");
+    env_rot.set("64");
+    env_keep.set("7");
+    env_mir.set("true");
+    const auto from_env = Config::load(cfg_path);
+    CHECK(from_env.logging.level == "debug");
+    CHECK(from_env.logging.http_audit == "all");
+    CHECK(from_env.logging.rotate_mb == 64);
+    CHECK(from_env.logging.keep_files == 7);
+    CHECK(from_env.logging.mirror_to_service_log);
+
+    // Invalid AIS2API_LOG_LEVEL throws 400 invalid_config.
+    env_lvl.set("verbose");
+    CHECK_THROWS_AS(Config::load(cfg_path), Error);
+
+    // Clear env vars so child_overrides compares effective against on-disk base cleanly.
+    env_lvl.set("");
+    env_http.set("");
+    env_rot.set("");
+    env_keep.set("");
+    env_mir.set("");
+    const auto child_env = child_overrides(from_env);
+    CHECK(child_env.at("AIS2API_LOG_LEVEL") == "debug");
+    CHECK(child_env.at("AIS2API_LOG_HTTP_AUDIT") == "all");
+    CHECK(child_env.at("AIS2API_LOG_ROTATE_MB") == "64");
+    CHECK(child_env.at("AIS2API_LOG_KEEP_FILES") == "7");
+    CHECK(child_env.at("AIS2API_LOG_MIRROR_TO_SERVICE_LOG") == "true");
+}
+
 #ifdef _WIN32
 TEST_CASE("Windows atomic_write with secret=true applies protected owner-only DACL at creation",
           "[config][security]") {

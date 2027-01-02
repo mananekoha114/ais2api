@@ -238,6 +238,11 @@ TEST_CASE("child_overrides round-trips every non-version key of Config::to_json 
   modified.proxy_pool.health_check_url = "http://127.0.0.1:9002/hc";
   modified.proxy_pool.failure_threshold = 7;
   modified.proxy_pool.recovery_seconds = 900;
+  modified.logging.level = "debug";
+  modified.logging.http_audit = "all";
+  modified.logging.rotate_mb = 16;
+  modified.logging.keep_files = 4;
+  modified.logging.mirror_to_service_log = true;
   modified.model_aliases = json::object{{"fast", "gemini-2.5-flash"}};
   modified.configured_models = json::array{"gemini-2.5-flash"};
   modified.model_defaults =
@@ -257,7 +262,7 @@ TEST_CASE("child_overrides round-trips every non-version key of Config::to_json 
     REQUIRE(entry.value() != base_json.at(entry.key()));
     if (entry.key() == "limits" || entry.key() == "cooldown" ||
         entry.key() == "downloads" || entry.key() == "catalogs" ||
-        entry.key() == "proxy_pool") {
+        entry.key() == "proxy_pool" || entry.key() == "logging") {
       const auto &sub_base = base_json.at(entry.key()).as_object();
       for (const auto &sub : entry.value().as_object()) {
         if (entry.key() == "proxy_pool" && sub.key() == "proxies")

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "ais2api/common.hpp"
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -42,7 +43,16 @@ class Journal {
     static constexpr std::size_t max_record_bytes = 64 * 1024;
     static constexpr std::size_t max_tail_limit = 2000;
     static constexpr std::uint64_t default_rotate_bytes = 8 * 1024 * 1024;
-    explicit Journal(fs::path data_dir, std::uint64_t rotate_bytes = default_rotate_bytes);
+    static constexpr unsigned min_keep_files = 1;
+    static constexpr unsigned max_keep_files = 10;
+    static constexpr unsigned default_keep_files = 2;
+    explicit Journal(fs::path data_dir, std::uint64_t rotate_bytes = default_rotate_bytes,
+                     unsigned keep_files = default_keep_files,
+                     bool mirror_to_service_log = false);
+    // Updates rotation thresholds and service.log mirroring at runtime and prunes
+    // rotated generations above keep_files.
+    void reconfigure(std::uint64_t rotate_bytes, unsigned keep_files,
+                     bool mirror_to_service_log);
     void append(json::object record);
     // Writes the records with one flush; oversized records are skipped and
     // reported by throwing after the others were persisted.
@@ -50,9 +60,9 @@ class Journal {
     json::object read(std::string_view cursor = "0", std::size_t limit = 100,
                       const LogFilter &filter = {}) const;
     // Reads up to `limit` (1..2000) newest matching entries in chronological
-    // order, scanning backwards across management.log and continuous
-    // management.1.log. Returns entries, next_cursor, has_more (false), and
-    // oldest_cursor.
+    // order, scanning backwards across management.log and continuous rotated
+    // management.<k>.log generations. Returns entries, next_cursor,
+    // has_more (false), and oldest_cursor.
     json::object read_tail(std::size_t limit = 100, const LogFilter &filter = {}) const;
     // Registers a callback invoked after writes are flushed to disk (outside
     // internal locks). Callbacks must be fast and non-blocking.
@@ -63,10 +73,13 @@ class Journal {
   private:
     fs::path file_;
     std::uint64_t rotate_bytes_;
+    unsigned keep_files_;
+    bool mirror_to_service_log_;
     // Size at which a failed rotation is attempted again.
     std::uint64_t rotate_retry_ = 0, mirror_retry_ = 0;
     // service.log when it receives this process's stderr, else empty.
     fs::path mirror_;
+    mutable std::atomic<std::uint64_t> rotation_seq_{0};
     mutable std::mutex mutex_;
     mutable std::mutex notify_mutex_;
     mutable NotifyId next_notify_id_ = 1;

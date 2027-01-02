@@ -150,3 +150,46 @@ TEST_CASE("Console log lines format enriched generation, attempt failure, and ba
         R"({"event":"backend_migrated","from":"cloakbrowser","to":"auto","count":2})";
     CHECK(body(migrated).find("后端配置已迁移") != std::string::npos);
 }
+
+TEST_CASE("Console min_level filters severity and supports include_routine and debug_logging_changed", "[console]") {
+    const std::string saved(console::min_level());
+    struct Guard {
+        std::string level;
+        ~Guard() { console::set_min_level(level); }
+    } guard{saved};
+
+    console::set_min_level("DEBUG");
+    CHECK(console::min_level() == "debug");
+    CHECK(console::allows_level("debug"));
+    CHECK(console::allows_level("info"));
+    CHECK(console::allows_level("warn"));
+    CHECK(console::allows_level("error"));
+
+    console::set_min_level("Warn");
+    CHECK(console::min_level() == "warn");
+    CHECK_FALSE(console::allows_level("debug"));
+    CHECK_FALSE(console::allows_level("info"));
+    CHECK(console::allows_level("warn"));
+    CHECK(console::allows_level("error"));
+
+    CHECK_THROWS_AS(console::set_min_level("trace"), Error);
+    CHECK(console::min_level() == "warn");
+
+    const std::string_view ok_http =
+        R"({"event":"http_request","category":"management","method":"GET","route":"/api/admin/v1/status","status":200,"elapsed_ms":12,"timestamp":1792849152})";
+    const auto ok_obj = json::parse(ok_http).as_object();
+    CHECK(console::log_line(ok_obj, false, false).empty());
+    const auto routine_line = console::log_line(ok_obj, false, true);
+    CHECK(routine_line.find("HTTP 200") != std::string::npos);
+    CHECK(routine_line.find("GET /api/admin/v1/status") != std::string::npos);
+
+    const std::string_view dbg_on =
+        R"({"event":"debug_logging_changed","active":true,"duration_seconds":600,"reason":"manual","timestamp":1792849152})";
+    CHECK(body(dbg_on).find("调试日志已开启") != std::string::npos);
+    CHECK(body(dbg_on).find("600 秒") != std::string::npos);
+
+    const std::string_view dbg_off =
+        R"({"event":"debug_logging_changed","active":false,"reason":"expired","timestamp":1792849152})";
+    CHECK(body(dbg_off).find("调试日志已关闭") != std::string::npos);
+    CHECK(body(dbg_off).find("到期自动关闭") != std::string::npos);
+}
