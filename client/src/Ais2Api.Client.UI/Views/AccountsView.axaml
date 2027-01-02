@@ -408,6 +408,15 @@
                                      Text="{Binding BackendText, StringFormat='· {0}'}"
                                      ToolTip.Tip="{Binding BackendTitle}" />
                         </c:ShrinkFirstPanel>
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="6"
+                                    IsVisible="{Binding HasProxyInfo}"
+                                    ToolTip.Tip="{Binding ProxyExitTitle}">
+                          <c:StatusDot Tone="{Binding ProxyStatusTone}" VerticalAlignment="Center" />
+                          <TextBlock Classes="caption secondary truncate"
+                                     VerticalAlignment="Center"
+                                     Text="{Binding ProxyExitText}" />
+                        </StackPanel>
                       </StackPanel>
                     </Grid>
                   </c:SettingsCard.HeaderContent>
@@ -564,6 +573,14 @@
                     <c:SettingsCard Header="{x:Static l:Tr.BrowserBackend}" Description="{Binding BackendTitle}">
                       <TextBlock Classes="secondary" Text="{Binding BackendText}" />
                     </c:SettingsCard>
+                    <c:SettingsCard Header="{x:Static l:Tr.ProxyExit}"
+                                    Description="{Binding ProxyExitTitle}"
+                                    IsVisible="{Binding HasProxyInfo}">
+                      <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <c:StatusDot Tone="{Binding ProxyStatusTone}" VerticalAlignment="Center" />
+                        <TextBlock Classes="secondary" VerticalAlignment="Center" Text="{Binding ProxyExitText}" />
+                      </StackPanel>
+                    </c:SettingsCard>
                     <c:SettingsCard Header="{x:Static l:Tr.FingerprintSeed}" Description="{Binding FingerprintTitle}">
                       <TextBlock Classes="secondary mono" Text="{Binding SeedText}" />
                     </c:SettingsCard>
@@ -651,6 +668,36 @@
             </DataTemplate>
           </ContentControl.ContentTemplate>
         </ContentControl>
+
+        <TextBlock Classes="section" Text="{x:Static l:Tr.ProxyRoutingSection}" />
+        <StackPanel Spacing="4">
+          <c:SettingsCard Icon="globe"
+                          Header="{x:Static l:Tr.AccountProxyExitHeader}"
+                          Description="{Binding AccountProxyDescription}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <ComboBox MinWidth="180"
+                        MaxWidth="260"
+                        ItemsSource="{Binding AccountProxyChoices}"
+                        SelectedItem="{Binding SelectedAccountProxyChoice}"
+                        AutomationProperties.Name="{x:Static l:Tr.AccountProxyExitHeader}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ProxyExitChoice">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button Classes="accent"
+                      Command="{Binding SaveAccountProxyCommand}"
+                      IsEnabled="{Binding CanSaveAccountProxy}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <c:ProgressRing IsActive="{Binding IsSavingAccountProxy}" IsVisible="{Binding IsSavingAccountProxy}" />
+                  <c:FluentIcon Icon="save" IsVisible="{Binding !IsSavingAccountProxy}" />
+                  <TextBlock Text="{x:Static l:Tr.Save}" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </c:SettingsCard>
+        </StackPanel>
 
         <TextBlock Classes="section" Text="{x:Static l:Tr.FingerprintAndBackend}" />
         <TextBlock Classes="caption secondary"

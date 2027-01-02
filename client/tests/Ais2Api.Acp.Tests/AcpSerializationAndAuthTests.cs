@@ -482,6 +482,131 @@ public sealed class AcpSerializationAndAuthTests
         Assert.Equal(propsVersion, version);
     }
 
+    [Fact]
+    public void ProxyPoolDtos_AndAccountProxyBinding_RoundtripExactSchemaContract()
+    {
+        Assert.Equal("domain.proxies.status", AcpMethods.ProxiesStatus);
+        Assert.Equal("domain.proxies.check", AcpMethods.ProxiesCheck);
+
+        // AccountUpdateRequest: null omits proxy_id; empty string explicitly unpins; non-empty pins.
+        string nameOnlyJson = JsonSerializer.Serialize(
+            new AccountUpdateRequest { Id = "acc-1", Name = "Renamed" },
+            AcpJsonContext.Default.AccountUpdateRequest);
+        Assert.Contains("\"name\":\"Renamed\"", nameOnlyJson);
+        Assert.DoesNotContain("\"proxy_id\"", nameOnlyJson);
+
+        string unpinJson = JsonSerializer.Serialize(
+            new AccountUpdateRequest { Id = "acc-1", ProxyId = string.Empty },
+            AcpJsonContext.Default.AccountUpdateRequest);
+        Assert.Contains("\"proxy_id\":\"\"", unpinJson);
+
+        string pinJson = JsonSerializer.Serialize(
+            new AccountUpdateRequest { Id = "acc-1", ProxyId = "us-west" },
+            AcpJsonContext.Default.AccountUpdateRequest);
+        Assert.Contains("\"proxy_id\":\"us-west\"", pinJson);
+
+        // AccountDto read-only proxy fields round-trip.
+        const string accountWire = """
+            {"id":"acc-1","name":"Demo","proxy_id":"us-west","proxy_pinned":true,"effective_proxy_id":"eu-central","proxy_status":"healthy"}
+            """;
+        AccountDto? account = JsonSerializer.Deserialize(accountWire, AcpJsonContext.Default.AccountDto);
+        Assert.NotNull(account);
+        Assert.Equal("us-west", account.ProxyId);
+        Assert.True(account.ProxyPinned);
+        Assert.Equal("eu-central", account.EffectiveProxyId);
+        Assert.Equal("healthy", account.ProxyStatus);
+
+        // ProxyPoolStatusDto with all 14 ProxyNodeStatusDto fields.
+        const string statusWire = """
+            {
+              "enabled": true,
+              "failover_policy": "sticky_failover",
+              "health_check_interval_seconds": 300,
+              "proxies": [
+                {
+                  "id": "us-west",
+                  "name": "US West",
+                  "url_redacted": "socks5://***@us-west.proxy.example.com:1080",
+                  "has_credentials": true,
+                  "enabled": true,
+                  "relay": null,
+                  "status": "healthy",
+                  "consecutive_failures": 0,
+                  "last_checked_at": 1764345600,
+                  "last_success_at": 1764345599,
+                  "last_latency_ms": 84,
+                  "unhealthy_until": 0,
+                  "last_error": "",
+                  "bound_accounts": 3
+                }
+              ]
+            }
+            """;
+        ProxyPoolStatusDto? status = JsonSerializer.Deserialize(statusWire, AcpJsonContext.Default.ProxyPoolStatusDto);
+        Assert.NotNull(status);
+        Assert.True(status.Enabled);
+        Assert.Equal("sticky_failover", status.FailoverPolicy);
+        Assert.Equal(300, status.HealthCheckIntervalSeconds);
+        ProxyNodeStatusDto node = Assert.Single(status.Proxies);
+        Assert.Equal("us-west", node.Id);
+        Assert.Equal("US West", node.Name);
+        Assert.Equal("socks5://***@us-west.proxy.example.com:1080", node.UrlRedacted);
+        Assert.True(node.HasCredentials);
+        Assert.True(node.Enabled);
+        Assert.Null(node.Relay);
+        Assert.Equal("healthy", node.Status);
+        Assert.Equal(0, node.ConsecutiveFailures);
+        Assert.Equal(1764345600L, node.LastCheckedAt);
+        Assert.Equal(1764345599L, node.LastSuccessAt);
+        Assert.Equal(84L, node.LastLatencyMs);
+        Assert.Equal(0L, node.UnhealthyUntil);
+        Assert.Equal(string.Empty, node.LastError);
+        Assert.Equal(3, node.BoundAccounts);
+
+        // ProxyPoolConfigDto preserves explicit relay: null in JSON.
+        var poolCfg = new ProxyPoolConfigDto
+        {
+            Enabled = true,
+            FailoverPolicy = "strict",
+            HealthCheckIntervalSeconds = 120,
+            HealthCheckTimeoutSeconds = 15,
+            HealthCheckUrl = "https://www.gstatic.com/generate_204",
+            FailureThreshold = 4,
+            RecoverySeconds = 600,
+            Proxies =
+            [
+                new ProxyPoolEntryDto
+                {
+                    Id = "node-1",
+                    Name = "Node 1",
+                    Url = "http://proxy.example.com:8080",
+                    Enabled = true,
+                    Relay = null,
+                },
+            ],
+        };
+        string poolJson = JsonSerializer.Serialize(poolCfg, AcpJsonContext.Default.ProxyPoolConfigDto);
+        Assert.Contains("\"relay\":null", poolJson);
+        Assert.Contains("\"failover_policy\":\"strict\"", poolJson);
+
+        // DiagnosticsSummaryDto proxy_pool section.
+        const string diagWire = """
+            {"version":"0.3.0","proxy_pool":{"enabled":true,"failover_policy":"strict","count":3,"enabled_count":2,"healthy_count":1,"unhealthy_count":1}}
+            """;
+        DiagnosticsSummaryDto? diag = JsonSerializer.Deserialize(diagWire, AcpJsonContext.Default.DiagnosticsSummaryDto);
+        Assert.NotNull(diag?.ProxyPool);
+        Assert.True(diag!.ProxyPool!.Enabled);
+        Assert.Equal("strict", diag.ProxyPool.FailoverPolicy);
+        Assert.Equal(3, diag.ProxyPool.Count);
+        Assert.Equal(2, diag.ProxyPool.EnabledCount);
+        Assert.Equal(1, diag.ProxyPool.HealthyCount);
+        Assert.Equal(1, diag.ProxyPool.UnhealthyCount);
+
+        // ProxyCheckRequest omits proxy_id when null and includes it when set.
+        Assert.DoesNotContain("proxy_id", JsonSerializer.Serialize(new ProxyCheckRequest(), AcpJsonContext.Default.ProxyCheckRequest));
+        Assert.Contains("\"proxy_id\":\"us-west\"", JsonSerializer.Serialize(new ProxyCheckRequest { ProxyId = "us-west" }, AcpJsonContext.Default.ProxyCheckRequest));
+    }
+
     private static string? FindClientDirectoryBuildProps()
     {
         for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

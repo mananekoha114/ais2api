@@ -53,6 +53,10 @@ public readonly record struct UsageBounds(long? FromMs, long? ToMs);
 
 public readonly record struct BrowserStatusDisplay(string Text, SemanticTone Tone);
 
+public readonly record struct ProxyStatusDisplay(string Text, SemanticTone Tone);
+
+public readonly record struct AccountProxyDisplay(string Label, string Detail, SemanticTone Tone, bool HasProxyInfo);
+
 /// <summary>
 /// Today's quota use of one account for a list row: the fullest model as a 0 to 1 ratio, a short
 /// label, how many models are used up, and one line per model for a tooltip.
@@ -103,6 +107,8 @@ public static class GatewayFormatters
         ["rate_limit_day"] = new("每日额度", "Daily quota"),
         ["rate_limit_model"] = new("模型额度", "Model quota"),
         ["upstream_capacity"] = new("上游容量不足", "Upstream capacity exhausted"),
+        ["account_unsupported"] = new("账号不受支持", "Account unsupported"),
+        ["region_blocked"] = new("地区受限", "Region blocked"),
     };
 
     private static readonly Dictionary<string, LocalizedText> BackendNames = new(StringComparer.Ordinal)
@@ -218,6 +224,14 @@ public static class GatewayFormatters
         ["upstream_no_content"] = new("上游未返回内容", "no content from upstream"),
         ["session_expired"] = new("会话过期", "session expired"),
         ["terms_required"] = new("需要同意条款", "terms acceptance required"),
+        ["account_unsupported"] = new("账号不受支持", "account unsupported"),
+        ["cookie_account_unsupported"] = new("账号不受支持", "account unsupported"),
+        ["region_blocked"] = new("地区受限", "region blocked"),
+        ["cookie_region_blocked"] = new("地区受限", "region blocked"),
+        ["proxy_pool_exhausted"] = new("代理池无可用节点", "proxy pool exhausted"),
+        ["proxy_check_in_progress"] = new("代理检查进行中", "proxy check in progress"),
+        ["invalid_proxy_id"] = new("代理 ID 无效", "invalid proxy ID"),
+        ["proxy_not_found"] = new("代理节点不存在", "proxy node not found"),
     };
 
     private static readonly Dictionary<string, LocalizedText> AttemptKinds = new(StringComparer.Ordinal)
@@ -293,7 +307,14 @@ public static class GatewayFormatters
         ["log_missing"] = new("日志源不存在。", "The log source does not exist."),
         ["identity_unverified"] = new("无法确认 Cookie 对应的账号身份。", "Could not confirm which account the cookies belong to."),
         ["cookie_not_authenticated"] = new("Cookie 未登录或已失效。", "The cookies are not signed in or have expired."),
+        ["cookie_account_unsupported"] = new("当前 Google 账号不受 AI Studio 支持（例如部分受管 Workspace 账号或年龄受限账号）。", "This Google account is not supported by AI Studio (for example, some managed Workspace or age-restricted accounts)."),
+        ["account_unsupported"] = new("该 Google 账号不受 AI Studio 支持。", "This Google account is not supported by AI Studio."),
         ["cookie_region_blocked"] = new("当前地区无法使用 AI Studio。", "AI Studio is not available in the current region."),
+        ["region_blocked"] = new("当前地区或代理出口无法使用 AI Studio。", "AI Studio is not available in the current region or proxy exit."),
+        ["proxy_pool_exhausted"] = new("代理池中没有可用节点（全部节点不健康或已禁用）。", "No proxy pool node is available (all nodes are unhealthy or disabled)."),
+        ["proxy_check_in_progress"] = new("已有代理健康检查正在进行，请稍后再试。", "A proxy health check is already in progress. Try again shortly."),
+        ["invalid_proxy_id"] = new("代理节点 ID 无效或不存在。", "The proxy node ID is invalid or does not exist."),
+        ["proxy_not_found"] = new("未找到指定的代理节点。", "The specified proxy node was not found."),
         ["cookie_terms_required"] = new("AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请先用此账号在普通浏览器中登录 AI Studio 并同意，再重新导入。", "AI Studio requires this account to accept its terms, and ais2api only continues the welcome dialog automatically: sign in to AI Studio with this account in a regular browser and accept, then import again."),
         ["terms_required"] = new("AI Studio 要求该账号同意条款，ais2api 只会自动继续欢迎对话框：请用此账号在普通浏览器中登录 AI Studio 并同意，然后清除该账号的冷却。", "AI Studio requires this account to accept its terms, and ais2api only continues the welcome dialog automatically: sign in to AI Studio with this account in a regular browser and accept, then clear the account's cooldown."),
         ["cookie_browser_not_configured"] = new("导入需要已配置的浏览器，请运行 ais2api doctor 检查。", "Importing needs a configured browser. Run ais2api doctor to check."),
@@ -1379,6 +1400,174 @@ public static class GatewayFormatters
         string.IsNullOrEmpty(mode)
             ? "—"
             : ProxyModeLabels.TryGetValue(mode, out LocalizedText label) ? label.Value : mode;
+
+    public static ProxyStatusDisplay ProxyStatus(string? status) => status switch
+    {
+        "healthy" => new(Locale.T("健康", "Healthy"), SemanticTone.Success),
+        "degraded" => new(Locale.T("降级", "Degraded"), SemanticTone.Caution),
+        "unhealthy" => new(Locale.T("异常", "Unhealthy"), SemanticTone.Critical),
+        "disabled" => new(Locale.T("已禁用", "Disabled"), SemanticTone.Neutral),
+        "missing" => new(Locale.T("节点缺失", "Missing"), SemanticTone.Critical),
+        "direct" => new(Locale.T("直连", "Direct"), SemanticTone.Neutral),
+        "global" => new(Locale.T("全局代理", "Global proxy"), SemanticTone.Neutral),
+        "unassigned" => new(Locale.T("未分配", "Unassigned"), SemanticTone.Neutral),
+        null or "" or "unknown" => new(Locale.T("未检测", "Unknown"), SemanticTone.Neutral),
+        _ => new(status, SemanticTone.Neutral),
+    };
+
+    public static string ProxyFailoverPolicyLabel(string? policy) => policy switch
+    {
+        "strict" => Locale.T("严格固定（故障不切换）", "Strict (fail closed)"),
+        "sticky_failover" => Locale.T("粘性容灾（故障临时切换）", "Sticky failover (temporary switch)"),
+        null or "" => "—",
+        _ => policy,
+    };
+
+    public static string ProxyFailoverPolicyShortLabel(string? policy) => policy switch
+    {
+        "strict" => Locale.T("严格固定", "Strict"),
+        "sticky_failover" => Locale.T("粘性容灾", "Sticky failover"),
+        null or "" => "—",
+        _ => policy,
+    };
+
+    public static string FormatProxyLatency(long? latencyMs)
+    {
+        if (latencyMs is null or <= 0)
+        {
+            return "—";
+        }
+
+        return latencyMs.Value < 1000
+            ? $"{latencyMs.Value} ms"
+            : string.Format(CultureInfo.InvariantCulture, "{0:0.00} s", latencyMs.Value / 1000.0);
+    }
+
+    public static string ProxyTargetLabel(string? targetId, IReadOnlyDictionary<string, ProxyNodeStatusDto>? nodesById = null)
+    {
+        if (string.IsNullOrEmpty(targetId))
+        {
+            return Locale.T("自动分配", "Auto");
+        }
+
+        if (string.Equals(targetId, "direct", StringComparison.Ordinal))
+        {
+            return Locale.T("直连", "Direct");
+        }
+
+        if (string.Equals(targetId, "global", StringComparison.Ordinal))
+        {
+            return Locale.T("全局代理", "Global proxy");
+        }
+
+        if (nodesById is not null &&
+            nodesById.TryGetValue(targetId, out ProxyNodeStatusDto? node) &&
+            !string.IsNullOrWhiteSpace(node.Name))
+        {
+            return node.Name;
+        }
+
+        return targetId;
+    }
+
+    public static AccountProxyDisplay FormatAccountProxy(
+        AccountDto account,
+        IReadOnlyDictionary<string, ProxyNodeStatusDto>? nodesById = null)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+
+        string bound = account.ProxyId ?? string.Empty;
+        string effective = account.EffectiveProxyId ?? string.Empty;
+        string status = account.ProxyStatus ?? string.Empty;
+        bool pinned = account.ProxyPinned;
+
+        if (!pinned && bound.Length == 0 && effective.Length == 0 && status.Length == 0)
+        {
+            return new AccountProxyDisplay(string.Empty, string.Empty, SemanticTone.Neutral, false);
+        }
+
+        ProxyStatusDisplay statusDisplay = ProxyStatus(status);
+        bool boundIsPoolNode = bound.Length > 0 &&
+                               !string.Equals(bound, "global", StringComparison.Ordinal) &&
+                               !string.Equals(bound, "direct", StringComparison.Ordinal);
+        bool effectiveIsBuiltIn = string.Equals(effective, "global", StringComparison.Ordinal) ||
+                                  string.Equals(effective, "direct", StringComparison.Ordinal);
+        bool poolDisabledFallback = boundIsPoolNode &&
+                                    (effectiveIsBuiltIn ||
+                                     string.Equals(status, "global", StringComparison.Ordinal) ||
+                                     string.Equals(status, "direct", StringComparison.Ordinal));
+        bool failoverActive = boundIsPoolNode &&
+                              effective.Length > 0 &&
+                              !effectiveIsBuiltIn &&
+                              !string.Equals(bound, effective, StringComparison.Ordinal);
+
+        string label;
+        if (poolDisabledFallback)
+        {
+            string boundLabel = ProxyTargetLabel(bound, nodesById);
+            bool isDirectFallback = string.Equals(effective, "direct", StringComparison.Ordinal) ||
+                                    string.Equals(status, "direct", StringComparison.Ordinal);
+            label = isDirectFallback
+                ? Locale.T($"直连（池未启用，已绑定 {boundLabel}）", $"Direct (pool disabled, bound: {boundLabel})")
+                : Locale.T($"全局代理（池未启用，已绑定 {boundLabel}）", $"Global proxy (pool disabled, bound: {boundLabel})");
+        }
+        else if (effective.Length > 0)
+        {
+            string effLabel = ProxyTargetLabel(effective, nodesById);
+            label = failoverActive
+                ? Locale.T($"{effLabel}（容灾）", $"{effLabel} (failover)")
+                : effLabel;
+        }
+        else if (bound.Length > 0)
+        {
+            label = ProxyTargetLabel(bound, nodesById);
+        }
+        else
+        {
+            label = statusDisplay.Text;
+        }
+
+        var parts = new List<string>(4)
+        {
+            pinned ? Locale.T("固定出口", "Pinned exit") : Locale.T("自动粘性", "Auto sticky"),
+        };
+
+        if (poolDisabledFallback)
+        {
+            string boundLabel = ProxyTargetLabel(bound, nodesById);
+            bool isDirectFallback = string.Equals(effective, "direct", StringComparison.Ordinal) ||
+                                    string.Equals(status, "direct", StringComparison.Ordinal);
+            parts.Add(isDirectFallback
+                ? Locale.T($"代理池未启用，沿用直连（保留绑定：{boundLabel}）", $"Proxy pool disabled, using direct (bound: {boundLabel})")
+                : Locale.T($"代理池未启用，沿用全局代理（保留绑定：{boundLabel}）", $"Proxy pool disabled, using global proxy (bound: {boundLabel})"));
+        }
+        else if (failoverActive)
+        {
+            string boundLabel = ProxyTargetLabel(bound, nodesById);
+            string effLabel = ProxyTargetLabel(effective, nodesById);
+            parts.Add(Locale.T($"原绑定 {boundLabel} → 当前容灾 {effLabel}", $"Bound {boundLabel} -> failover {effLabel}"));
+        }
+        else if (effective.Length > 0)
+        {
+            parts.Add(Locale.T($"出口：{ProxyTargetLabel(effective, nodesById)}", $"Exit: {ProxyTargetLabel(effective, nodesById)}"));
+        }
+        else if (bound.Length > 0)
+        {
+            parts.Add(Locale.T($"绑定：{ProxyTargetLabel(bound, nodesById)}", $"Bound: {ProxyTargetLabel(bound, nodesById)}"));
+        }
+
+        parts.Add(Locale.T($"状态：{statusDisplay.Text}", $"Status: {statusDisplay.Text}"));
+
+        if (effective.Length > 0 &&
+            nodesById is not null &&
+            nodesById.TryGetValue(effective, out ProxyNodeStatusDto? effNode) &&
+            effNode.LastLatencyMs > 0)
+        {
+            parts.Add(FormatProxyLatency(effNode.LastLatencyMs));
+        }
+
+        return new AccountProxyDisplay(label, string.Join(" · ", parts), statusDisplay.Tone, true);
+    }
 
     public static string CookieRefreshLabel(string? value) =>
         string.IsNullOrEmpty(value)

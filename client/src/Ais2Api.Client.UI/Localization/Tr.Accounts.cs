@@ -57,6 +57,24 @@ public static partial class Tr
     public static string AccountIndex => T("账号索引", "Account index");
     public static string Plan => T("订阅等级", "Plan");
     public static string BrowserBackend => T("浏览器后端", "Browser backend");
+    public static string ProxyExit => T("代理出口", "Proxy exit");
+    public static string ProxyRoutingSection => T("代理路由", "Proxy routing");
+    public static string AccountProxyExitHeader => T("账号代理出口", "Account proxy exit");
+    public static string ProxyChoiceAuto => T("自动（代理池粘性分配）", "Auto (pool sticky)");
+    public static string ProxyChoiceAutoHint => T("取消固定，由代理池自动粘性分配健康节点。", "Unpin and let the proxy pool assign a sticky healthy node automatically.");
+    public static string ProxyChoiceGlobal => T("全局代理", "Global proxy");
+    public static string ProxyChoiceGlobalHint => T("始终使用配置中的全局上游代理（proxy）。", "Always use the global upstream proxy setting (proxy).");
+    public static string ProxyChoiceDirect => T("直连（不使用代理）", "Direct (no proxy)");
+    public static string ProxyChoiceDirectHint => T("绕过代理池与全局代理，直接连接上游。", "Bypass the proxy pool and global proxy and connect directly.");
+    public static string ProxyChoiceMissing(string id) => T($"{id}（节点已移除）", $"{id} (missing)");
+    public static string ProxyChoiceMissingHint => T("当前绑定的代理节点已从配置中移除；请选择新的出口或切换为自动分配。", "The bound proxy node was removed from configuration; select a new exit or switch to Auto.");
+    public static string ProxyChoiceUnknown(string id) => T($"{id}（节点状态未知）", $"{id} (status unknown)");
+    public static string ProxyChoiceUnknownHint => T("暂未获取到代理池节点状态；保留当前绑定，或选择其他出口。", "Proxy pool node status is unavailable; keeping the current binding or select another exit.");
+    public static string ProxyNodeDisabledSuffix => T("（已禁用）", " (disabled)");
+    public static string AccountProxySaved => T("账号代理出口已更新", "Account proxy exit updated");
+    public static string AccountProxyAutoCurrent(string effective, string status) =>
+        T($"自动粘性分配；当前生效：{effective}（{status}）。", $"Auto sticky; currently using {effective} ({status}).");
+    public static string AccountUnsupported => T("该 Google 账号不受 AI Studio 支持", "This Google account isn't supported by AI Studio");
     public static string FingerprintSeed => T("指纹种子", "Fingerprint seed");
     public static string TodaysQuota => T("今日额度", "Today's quota");
     public static string UsedUp => T("已用完", "Used up");

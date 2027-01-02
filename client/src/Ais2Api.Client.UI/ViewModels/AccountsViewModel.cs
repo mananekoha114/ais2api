@@ -96,6 +96,9 @@ public sealed record SegmentOption(string Label, string Icon);
 /// <summary>Another connected gateway that accounts can be synchronized to.</summary>
 public sealed record SyncTargetOption(string Id, string Name);
 
+/// <summary>One selectable proxy exit option for an account.</summary>
+public sealed record ProxyExitChoice(string Key, string Label, string Hint, bool IsMissing = false);
+
 /// <summary>One account that failed during a batch operation.</summary>
 public sealed record AccountBatchFailure(string AccountId, string DisplayName, string Error);
 
@@ -109,11 +112,17 @@ public enum AccountsSubPage
 
 public sealed partial class AccountRowViewModel : ObservableObject
 {
-    public AccountRowViewModel(AccountsViewModel owner, AccountDto dto, bool isPreferred, bool isActiveGeneration, long nowSeconds)
+    public AccountRowViewModel(
+        AccountsViewModel owner,
+        AccountDto dto,
+        bool isPreferred,
+        bool isActiveGeneration,
+        long nowSeconds,
+        IReadOnlyDictionary<string, ProxyNodeStatusDto>? proxyNodesById = null)
     {
         Owner = owner;
         Id = dto.Id;
-        UpdateFrom(dto, isPreferred, isActiveGeneration, nowSeconds);
+        UpdateFrom(dto, isPreferred, isActiveGeneration, nowSeconds, proxyNodesById);
     }
 
     /// <summary>The page, for the row menu commands.</summary>
@@ -183,6 +192,21 @@ public sealed partial class AccountRowViewModel : ObservableObject
     private string _backendTitle = string.Empty;
 
     [ObservableProperty]
+    private bool _hasProxyInfo;
+
+    [ObservableProperty]
+    private string _proxyExitText = string.Empty;
+
+    [ObservableProperty]
+    private string _proxyExitTitle = string.Empty;
+
+    [ObservableProperty]
+    private SemanticTone _proxyStatusTone = SemanticTone.Neutral;
+
+    [ObservableProperty]
+    private string _proxyStatusText = string.Empty;
+
+    [ObservableProperty]
     private string _seedText = "—";
 
     [ObservableProperty]
@@ -235,7 +259,12 @@ public sealed partial class AccountRowViewModel : ObservableObject
 
     partial void OnIsSelectedForBatchChanged(bool value) => Owner.NotifyBatchSelectionChanged(this);
 
-    internal void UpdateFrom(AccountDto dto, bool isPreferred, bool isActiveGeneration, long nowSeconds)
+    internal void UpdateFrom(
+        AccountDto dto,
+        bool isPreferred,
+        bool isActiveGeneration,
+        long nowSeconds,
+        IReadOnlyDictionary<string, ProxyNodeStatusDto>? proxyNodesById = null)
     {
         Dto = dto;
         DisplayName = GatewayFormatters.AccountLabel(dto, dto.Id);
@@ -263,6 +292,13 @@ public sealed partial class AccountRowViewModel : ObservableObject
         BackendTitle = dto.BackendSwitchedUntil is long until && until > nowSeconds
             ? Tr.UntilTime(backend.Title, GatewayFormatters.FormatTimestamp(until))
             : backend.Title;
+
+        AccountProxyDisplay proxyDisplay = GatewayFormatters.FormatAccountProxy(dto, proxyNodesById);
+        HasProxyInfo = proxyDisplay.HasProxyInfo;
+        ProxyExitText = proxyDisplay.Label;
+        ProxyExitTitle = proxyDisplay.Detail;
+        ProxyStatusTone = proxyDisplay.Tone;
+        ProxyStatusText = GatewayFormatters.ProxyStatus(dto.ProxyStatus).Text;
 
         if (dto.Fingerprint is AccountFingerprintSummaryDto fingerprint)
         {
@@ -343,9 +379,9 @@ public sealed partial class AccountRowViewModel : ObservableObject
         CanClearCooldowns = Cooldowns.Count > 0 || dto.BackendSwitchedUntil > nowSeconds;
     }
 
-    internal void RefreshLocalizedTexts(long nowSeconds)
+    internal void RefreshLocalizedTexts(long nowSeconds, IReadOnlyDictionary<string, ProxyNodeStatusDto>? proxyNodesById = null)
     {
-        UpdateFrom(Dto, IsPreferred, IsActiveGeneration, nowSeconds);
+        UpdateFrom(Dto, IsPreferred, IsActiveGeneration, nowSeconds, proxyNodesById);
         OnPropertyChanged(nameof(ExhaustedText));
         OnPropertyChanged(nameof(ToggleDisableText));
     }
@@ -366,6 +402,11 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
     private readonly ObservableCollection<AccountRowViewModel> _allAccounts = [];
     private FingerprintViewDto? _fingerprint;
     private QuotaStatusDto? _quotas;
+    private ProxyPoolStatusDto? _proxyPoolStatus;
+    private Dictionary<string, ProxyNodeStatusDto> _proxyNodesById = new(StringComparer.Ordinal);
+    private string? _proxyPoolGatewayId;
+    private bool _proxyPoolLoaded;
+    private (string AccountId, string SubmittedKey)? _pendingSavedAccountProxy;
     private bool _selectionGuard;
     private bool _batchSelectionGuard;
     private string? _lastBatchAnchorId;
@@ -377,6 +418,10 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
     {
         FilterOptions = [new("all", static () => Tr.FilterAll), new("available", static () => Tr.FilterAvailable), new("unavailable", static () => Tr.FilterUnavailable)];
         Import = new AccountImportViewModel(context, GetConnectedSession, RefreshAsync);
+        _proxyPoolGatewayId = context.Workspace.ActiveGatewayId;
+        context.Workspace.ActiveGatewayChanged += OnWorkspaceActiveGatewayChanged;
+        context.Workspace.GatewayStateChanged += OnWorkspaceGatewayStateChanged;
+        _accountProxyChoices = BuildProxyChoices(null);
         UpdateQuotaCountdown();
     }
 
@@ -581,6 +626,61 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
     public bool IsFingerprintDirty => RegionDirty || BackendDirty;
 
     public bool CanSaveFingerprint => IsFingerprintDirty && !HasFingerprintValidationError && !IsSavingFingerprint;
+
+    // ---- Proxy routing of the selected account ----
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedAccountProxyChoice), nameof(CanSaveAccountProxy), nameof(AccountProxyDescription))]
+    private IReadOnlyList<ProxyExitChoice> _accountProxyChoices = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedAccountProxyChoice), nameof(IsAccountProxyDirty), nameof(CanSaveAccountProxy), nameof(AccountProxyDescription))]
+    private string _selectedAccountProxyId = string.Empty;
+
+    public ProxyExitChoice? SelectedAccountProxyChoice
+    {
+        get => AccountProxyChoices.FirstOrDefault(c => string.Equals(c.Key, SelectedAccountProxyId, StringComparison.Ordinal))
+            ?? AccountProxyChoices.FirstOrDefault();
+        set
+        {
+            if (value is not null)
+            {
+                SelectedAccountProxyId = value.Key;
+            }
+        }
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSaveAccountProxy))]
+    private bool _isSavingAccountProxy;
+
+    public bool IsAccountProxyDirty =>
+        SelectedAccount is { } selected &&
+        !string.Equals(SelectedAccountProxyId, CurrentPinnedProxyKey(selected.Dto), StringComparison.Ordinal);
+
+    public bool CanSaveAccountProxy =>
+        IsAccountProxyDirty &&
+        !IsSavingAccountProxy &&
+        SelectedAccountProxyChoice is { IsMissing: false };
+
+    public string AccountProxyDescription
+    {
+        get
+        {
+            ProxyExitChoice? choice = SelectedAccountProxyChoice;
+            if (choice is not null &&
+                string.IsNullOrEmpty(choice.Key) &&
+                SelectedAccount?.Dto is { ProxyPinned: false } dto &&
+                !string.IsNullOrEmpty(dto.EffectiveProxyId))
+            {
+                return Tr.AccountProxyAutoCurrent(
+                    GatewayFormatters.ProxyTargetLabel(dto.EffectiveProxyId, _proxyNodesById),
+                    GatewayFormatters.ProxyStatus(dto.ProxyStatus).Text);
+            }
+
+            return choice?.Hint ?? Tr.ProxyChoiceAutoHint;
+        }
+    }
 
     // ---- Backup and sync ----
 
@@ -857,6 +957,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         SubPage = AccountsSubPage.Details;
         if (oldValue?.Id != newValue.Id)
         {
+            SyncSelectedAccountProxy(newValue, resetSelection: true);
             _ = LoadFingerprintAsync(newValue.Id);
         }
     }
@@ -873,11 +974,12 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         long now = NowSeconds();
         foreach (AccountRowViewModel row in _allAccounts)
         {
-            row.RefreshLocalizedTexts(now);
+            row.RefreshLocalizedTexts(now, _proxyNodesById);
         }
 
         UpdateQuotaCountdown(_serverQuotaResetsAt);
         UpdateFingerprintTexts();
+        SyncSelectedAccountProxy(SelectedAccount, resetSelection: false);
         OnPropertyChanged(nameof(SyncSelectionText));
         OnPropertyChanged(nameof(BatchSelectedText));
         OnPropertyChanged(nameof(BatchSyncTooltip));
@@ -913,13 +1015,166 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         }
     });
 
+    private void OnWorkspaceActiveGatewayChanged(string? gatewayId) =>
+        Context.Dispatcher.Post(() =>
+        {
+            if (!string.Equals(_proxyPoolGatewayId, gatewayId, StringComparison.Ordinal))
+            {
+                ResetProxyPoolState(gatewayId);
+                SyncSelectedAccountProxy(SelectedAccount, resetSelection: true);
+            }
+        });
+
+    private void OnWorkspaceGatewayStateChanged(GatewayWorkspaceEntry entry)
+    {
+        if (entry.ConnectionState == AcpConnectionState.Disconnected &&
+            string.Equals(entry.Profile.Id, _proxyPoolGatewayId, StringComparison.Ordinal))
+        {
+            Context.Dispatcher.Post(() =>
+            {
+                ResetProxyPoolState(_proxyPoolGatewayId);
+                SyncSelectedAccountProxy(SelectedAccount, resetSelection: false);
+            });
+        }
+    }
+
+    private void ResetProxyPoolState(string? gatewayId)
+    {
+        _proxyPoolGatewayId = gatewayId;
+        _proxyPoolLoaded = false;
+        _proxyPoolStatus = null;
+        _proxyNodesById = new Dictionary<string, ProxyNodeStatusDto>(StringComparer.Ordinal);
+    }
+
     private async Task LoadAsync(AcpSessionClient session, IReadOnlySet<string>? batchSelectionOverride = null)
     {
+        string? requestGatewayId = Context.Workspace.ActiveGatewayId;
         Task<AccountsListResponse> list = session.ListAccountsAsync();
         Task quotas = LoadQuotasAsync(session, refresh: false);
-        await Task.WhenAll(list, quotas).ConfigureAwait(false);
+        Task<(bool Success, ProxyPoolStatusDto? Status)> proxyPool = LoadProxyPoolStatusAsync(session);
+        await Task.WhenAll(list, quotas, proxyPool).ConfigureAwait(false);
         AccountsListResponse result = list.Result;
-        Context.Dispatcher.Post(() => ApplyAccounts(result, batchSelectionOverride));
+        (bool proxySuccess, ProxyPoolStatusDto? poolStatus) = proxyPool.Result;
+        Context.Dispatcher.Post(() =>
+        {
+            if (!string.Equals(_proxyPoolGatewayId, requestGatewayId, StringComparison.Ordinal))
+            {
+                ResetProxyPoolState(requestGatewayId);
+                SyncSelectedAccountProxy(SelectedAccount, resetSelection: true);
+            }
+
+            if (proxySuccess)
+            {
+                _proxyPoolLoaded = true;
+                ApplyProxyPoolStatus(poolStatus);
+            }
+
+            ApplyAccounts(result, batchSelectionOverride);
+        });
+    }
+
+    private static async Task<(bool Success, ProxyPoolStatusDto? Status)> LoadProxyPoolStatusAsync(AcpSessionClient session)
+    {
+        try
+        {
+            ProxyPoolStatusDto status = await session.GetProxyPoolStatusAsync().ConfigureAwait(false);
+            return (true, status);
+        }
+        catch (Exception)
+        {
+            return (false, null);
+        }
+    }
+
+    private void ApplyProxyPoolStatus(ProxyPoolStatusDto? status)
+    {
+        _proxyPoolStatus = status;
+        var next = new Dictionary<string, ProxyNodeStatusDto>(StringComparer.Ordinal);
+        foreach (ProxyNodeStatusDto node in status?.Proxies ?? [])
+        {
+            if (!string.IsNullOrEmpty(node.Id))
+            {
+                next[node.Id] = node;
+            }
+        }
+
+        _proxyNodesById = next;
+    }
+
+    private static string CurrentPinnedProxyKey(AccountDto dto) =>
+        dto.ProxyPinned && !string.IsNullOrEmpty(dto.ProxyId) ? dto.ProxyId : string.Empty;
+
+    private IReadOnlyList<ProxyExitChoice> BuildProxyChoices(AccountDto? account, string? selectedKey = null)
+    {
+        var list = new List<ProxyExitChoice>
+        {
+            new(string.Empty, Tr.ProxyChoiceAuto, Tr.ProxyChoiceAutoHint),
+            new("global", Tr.ProxyChoiceGlobal, Tr.ProxyChoiceGlobalHint),
+            new("direct", Tr.ProxyChoiceDirect, Tr.ProxyChoiceDirectHint),
+        };
+
+        var knownKeys = new HashSet<string>(StringComparer.Ordinal) { string.Empty, "global", "direct" };
+        foreach (ProxyNodeStatusDto node in _proxyPoolStatus?.Proxies ?? [])
+        {
+            if (string.IsNullOrEmpty(node.Id) || !knownKeys.Add(node.Id))
+            {
+                continue;
+            }
+
+            string baseLabel = string.IsNullOrWhiteSpace(node.Name) ? node.Id : $"{node.Name} ({node.Id})";
+            string label = node.Enabled ? baseLabel : baseLabel + Tr.ProxyNodeDisabledSuffix;
+            string statusText = GatewayFormatters.ProxyStatus(node.Status).Text;
+            string hint = string.IsNullOrWhiteSpace(node.UrlRedacted)
+                ? statusText
+                : $"{statusText} · {node.UrlRedacted}";
+            list.Add(new ProxyExitChoice(node.Id, label, hint));
+        }
+
+        void AddFallbackChoice(string key)
+        {
+            if (string.IsNullOrEmpty(key) || !knownKeys.Add(key))
+            {
+                return;
+            }
+
+            if (_proxyPoolLoaded)
+            {
+                list.Add(new ProxyExitChoice(key, Tr.ProxyChoiceMissing(key), Tr.ProxyChoiceMissingHint, IsMissing: true));
+            }
+            else
+            {
+                list.Add(new ProxyExitChoice(key, Tr.ProxyChoiceUnknown(key), Tr.ProxyChoiceUnknownHint, IsMissing: false));
+            }
+        }
+
+        if (account is not null)
+        {
+            AddFallbackChoice(CurrentPinnedProxyKey(account));
+        }
+
+        if (!string.IsNullOrEmpty(selectedKey))
+        {
+            AddFallbackChoice(selectedKey);
+        }
+
+        return list;
+    }
+
+    private void SyncSelectedAccountProxy(AccountRowViewModel? account, bool resetSelection)
+    {
+        string targetSelection = resetSelection
+            ? (account is null ? string.Empty : CurrentPinnedProxyKey(account.Dto))
+            : SelectedAccountProxyId;
+        AccountProxyChoices = BuildProxyChoices(account?.Dto, targetSelection);
+        if (resetSelection)
+        {
+            SelectedAccountProxyId = targetSelection;
+        }
+
+        OnPropertyChanged(nameof(SelectedAccountProxyChoice));
+        OnPropertyChanged(nameof(IsAccountProxyDirty));
+        OnPropertyChanged(nameof(CanSaveAccountProxy));
+        OnPropertyChanged(nameof(AccountProxyDescription));
     }
 
     private async Task LoadQuotasAsync(AcpSessionClient session, bool refresh)
@@ -949,6 +1204,7 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
 
     private void ApplyAccounts(AccountsListResponse list, IReadOnlySet<string>? batchSelectionOverride = null)
     {
+        bool wasProxyDirty = IsAccountProxyDirty;
         long now = NowSeconds();
         var existingById = new Dictionary<string, AccountRowViewModel>(_allAccounts.Count, StringComparer.Ordinal);
         foreach (AccountRowViewModel existing in _allAccounts)
@@ -971,11 +1227,11 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
                 bool isActiveGeneration = string.Equals(account.Id, list.ActiveGenerationAccountId, StringComparison.Ordinal);
                 if (existingById.TryGetValue(account.Id, out AccountRowViewModel? row))
                 {
-                    row.UpdateFrom(account, isPreferred, isActiveGeneration, now);
+                    row.UpdateFrom(account, isPreferred, isActiveGeneration, now, _proxyNodesById);
                 }
                 else
                 {
-                    row = new AccountRowViewModel(this, account, isPreferred, isActiveGeneration, now);
+                    row = new AccountRowViewModel(this, account, isPreferred, isActiveGeneration, now, _proxyNodesById);
                 }
 
                 row.IsSelectedForSync = checkedIds.Contains(account.Id);
@@ -1013,6 +1269,14 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
 
         NotifySyncSelectionChanged();
         NotifyBatchSelectionStateChanged();
+        (string AccountId, string SubmittedKey)? pendingSaved = _pendingSavedAccountProxy;
+        _pendingSavedAccountProxy = null;
+        bool matchesPendingSave = pendingSaved is { } saved &&
+                                  SelectedAccount is { } currentSelected &&
+                                  string.Equals(currentSelected.Id, saved.AccountId, StringComparison.Ordinal) &&
+                                  string.Equals(SelectedAccountProxyId, saved.SubmittedKey, StringComparison.Ordinal);
+        bool shouldResetProxy = matchesPendingSave || !wasProxyDirty;
+        SyncSelectedAccountProxy(SelectedAccount, resetSelection: shouldResetProxy);
         HasLoaded = true;
     }
 
@@ -1370,6 +1634,49 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
             .ConfigureAwait(false);
         await LoadAsync(session).ConfigureAwait(false);
         Context.Notifications.Notify(NotificationSeverity.Success, Tr.NameUpdated, string.Empty);
+    });
+
+    [RelayCommand]
+    public Task SaveAccountProxyAsync()
+    {
+        AccountRowViewModel? target = SelectedAccount;
+        if (target is null || !CanSaveAccountProxy)
+        {
+            return Task.CompletedTask;
+        }
+
+        return SetAccountProxyAsync(target, SelectedAccountProxyId);
+    }
+
+    public Task SetAccountProxyAsync(AccountRowViewModel? item, string proxyId) => RunSafelyAsync(async () =>
+    {
+        AccountRowViewModel target = item ?? SelectedAccount ?? throw new InvalidOperationException(Tr.SelectAccountFirst);
+        AcpSessionClient session = RequireSession();
+        IsSavingAccountProxy = true;
+        try
+        {
+            string normalized = (proxyId ?? string.Empty).Trim();
+            await session.UpdateAccountAsync(new AccountUpdateRequest
+            {
+                Id = target.Id,
+                ProxyId = normalized,
+            }).ConfigureAwait(false);
+            _pendingSavedAccountProxy = (target.Id, normalized);
+            try
+            {
+                await LoadAsync(session).ConfigureAwait(false);
+            }
+            finally
+            {
+                _pendingSavedAccountProxy = null;
+            }
+
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.AccountProxySaved, Tr.TakesEffectNextUse);
+        }
+        finally
+        {
+            Context.Dispatcher.Post(() => IsSavingAccountProxy = false);
+        }
     });
 
     [RelayCommand]
@@ -2102,12 +2409,18 @@ public sealed partial class AccountsViewModel : ModuleViewModelBase, IRefreshabl
         {
             string message = ReadString(error, "message");
             string code = ReadString(error, "code");
-            return message.Length > 0 ? message : code.Length > 0 ? code : Tr.ProbeFailed;
+            string? known = GatewayFormatters.ErrorReasonDescription(code);
+            return known ?? (message.Length > 0 ? message : code.Length > 0 ? code : Tr.ProbeFailed);
         }
 
         if (ReadTrue(entry, "login"))
         {
             return Tr.SignInNeeded;
+        }
+
+        if (ReadTrue(entry, "accountUnsupported"))
+        {
+            return Tr.AccountUnsupported;
         }
 
         if (ReadTrue(entry, "regionBlocked"))

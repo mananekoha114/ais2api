@@ -664,6 +664,135 @@ public sealed class FormattersTests
         Assert.DoesNotContain("sk-secretkey1234567890", redactedRaw);
     }
 
+    [Fact]
+    public void ProxyErrorsAndStatusFormatters_WorkInChineseAndEnglish()
+    {
+        string[] expectedCodes =
+        [
+            "cookie_account_unsupported",
+            "account_unsupported",
+            "cookie_region_blocked",
+            "region_blocked",
+            "proxy_pool_exhausted",
+            "proxy_check_in_progress",
+            "invalid_proxy_id",
+            "proxy_not_found",
+        ];
+
+        foreach (string code in expectedCodes)
+        {
+            string? zh = GatewayFormatters.ErrorReasonDescription(code);
+            Assert.False(string.IsNullOrWhiteSpace(zh), $"Missing zh description for {code}");
+
+            using (Locale.Override(ClientLanguage.En))
+            {
+                string? en = GatewayFormatters.ErrorReasonDescription(code);
+                Assert.False(string.IsNullOrWhiteSpace(en), $"Missing en description for {code}");
+                Assert.NotEqual(zh, en);
+            }
+        }
+
+        Assert.Equal((SemanticTone.Success, "健康"), (GatewayFormatters.ProxyStatus("healthy").Tone, GatewayFormatters.ProxyStatus("healthy").Text));
+        Assert.Equal((SemanticTone.Caution, "降级"), (GatewayFormatters.ProxyStatus("degraded").Tone, GatewayFormatters.ProxyStatus("degraded").Text));
+        Assert.Equal((SemanticTone.Critical, "异常"), (GatewayFormatters.ProxyStatus("unhealthy").Tone, GatewayFormatters.ProxyStatus("unhealthy").Text));
+        Assert.Equal((SemanticTone.Critical, "节点缺失"), (GatewayFormatters.ProxyStatus("missing").Tone, GatewayFormatters.ProxyStatus("missing").Text));
+        Assert.Equal((SemanticTone.Neutral, "直连"), (GatewayFormatters.ProxyStatus("direct").Tone, GatewayFormatters.ProxyStatus("direct").Text));
+        Assert.Equal((SemanticTone.Neutral, "全局代理"), (GatewayFormatters.ProxyStatus("global").Tone, GatewayFormatters.ProxyStatus("global").Text));
+        Assert.Equal("85 ms", GatewayFormatters.FormatProxyLatency(85));
+        Assert.Equal("1.25 s", GatewayFormatters.FormatProxyLatency(1250));
+        Assert.Equal("—", GatewayFormatters.FormatProxyLatency(0));
+
+        // Legacy account without proxy fields hides proxy badge cleanly.
+        AccountProxyDisplay legacy = GatewayFormatters.FormatAccountProxy(new AccountDto { Id = "legacy" });
+        Assert.False(legacy.HasProxyInfo);
+
+        var nodes = new Dictionary<string, ProxyNodeStatusDto>(StringComparer.Ordinal)
+        {
+            ["us-west"] = new ProxyNodeStatusDto { Id = "us-west", Name = "US West", LastLatencyMs = 72 },
+            ["eu-central"] = new ProxyNodeStatusDto { Id = "eu-central", Name = "EU Central" },
+        };
+
+        AccountProxyDisplay failover = GatewayFormatters.FormatAccountProxy(
+            new AccountDto
+            {
+                Id = "acc-1",
+                ProxyId = "eu-central",
+                ProxyPinned = false,
+                EffectiveProxyId = "us-west",
+                ProxyStatus = "healthy",
+            },
+            nodes);
+        Assert.True(failover.HasProxyInfo);
+        Assert.Equal(SemanticTone.Success, failover.Tone);
+        Assert.Contains("US West", failover.Label);
+        Assert.Contains("72 ms", failover.Detail);
+
+        using (Locale.Override(ClientLanguage.En))
+        {
+            Assert.Equal("Healthy", GatewayFormatters.ProxyStatus("healthy").Text);
+            Assert.Equal("Sticky failover", GatewayFormatters.ProxyFailoverPolicyShortLabel("sticky_failover"));
+            AccountProxyDisplay enFailover = GatewayFormatters.FormatAccountProxy(
+                new AccountDto
+                {
+                    Id = "acc-1",
+                    ProxyId = "eu-central",
+                    ProxyPinned = false,
+                    EffectiveProxyId = "us-west",
+                    ProxyStatus = "healthy",
+                },
+                nodes);
+            Assert.Equal("US West (failover)", enFailover.Label);
+            Assert.Contains("Auto sticky", enFailover.Detail);
+        }
+
+        // Disabled proxy pool with preserved binding must NOT be labeled as failover.
+        AccountProxyDisplay poolDisabledGlobal = GatewayFormatters.FormatAccountProxy(
+            new AccountDto
+            {
+                Id = "acc-2",
+                ProxyId = "us-west",
+                ProxyPinned = true,
+                EffectiveProxyId = "global",
+                ProxyStatus = "global",
+            },
+            nodes);
+        Assert.True(poolDisabledGlobal.HasProxyInfo);
+        Assert.Equal(SemanticTone.Neutral, poolDisabledGlobal.Tone);
+        Assert.DoesNotContain("容灾", poolDisabledGlobal.Label);
+        Assert.Contains("池未启用", poolDisabledGlobal.Label);
+        Assert.Contains("US West", poolDisabledGlobal.Label);
+
+        AccountProxyDisplay poolDisabledDirect = GatewayFormatters.FormatAccountProxy(
+            new AccountDto
+            {
+                Id = "acc-3",
+                ProxyId = "us-west",
+                ProxyPinned = true,
+                EffectiveProxyId = "direct",
+                ProxyStatus = "direct",
+            },
+            nodes);
+        Assert.DoesNotContain("容灾", poolDisabledDirect.Label);
+        Assert.Contains("直连", poolDisabledDirect.Label);
+
+        using (Locale.Override(ClientLanguage.En))
+        {
+            AccountProxyDisplay enPoolDisabled = GatewayFormatters.FormatAccountProxy(
+                new AccountDto
+                {
+                    Id = "acc-2",
+                    ProxyId = "us-west",
+                    ProxyPinned = true,
+                    EffectiveProxyId = "global",
+                    ProxyStatus = "global",
+                },
+                nodes);
+            Assert.DoesNotContain("failover", enPoolDisabled.Label, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Global proxy (pool disabled, bound: US West)", enPoolDisabled.Label);
+            Assert.Contains("Proxy pool disabled", enPoolDisabled.Detail);
+        }
+    }
+
     private static Dictionary<string, JsonElement> ParseDict(string json)
     {
         using JsonDocument doc = JsonDocument.Parse(json);

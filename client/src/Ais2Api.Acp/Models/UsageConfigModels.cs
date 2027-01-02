@@ -389,6 +389,30 @@ public sealed record CatalogsConfigDto
     public string? QuotaUrl { get; init; }
 }
 
+public sealed record ProxyPoolEntryDto
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string Url { get; init; } = string.Empty;
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>Per-node local browser relay override; <see langword="null"/> inherits <c>browser_proxy_relay</c>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public bool? Relay { get; init; }
+}
+
+public sealed record ProxyPoolConfigDto
+{
+    public bool? Enabled { get; init; }
+    public string? FailoverPolicy { get; init; }
+    public int? HealthCheckIntervalSeconds { get; init; }
+    public int? HealthCheckTimeoutSeconds { get; init; }
+    public string? HealthCheckUrl { get; init; }
+    public int? FailureThreshold { get; init; }
+    public int? RecoverySeconds { get; init; }
+    public List<ProxyPoolEntryDto>? Proxies { get; init; }
+}
+
 public sealed record GatewayConfigDto
 {
     public int? Version { get; init; }
@@ -421,6 +445,7 @@ public sealed record GatewayConfigDto
     public CooldownConfigDto? Cooldown { get; init; }
     public DownloadsConfigDto? Downloads { get; init; }
     public CatalogsConfigDto? Catalogs { get; init; }
+    public ProxyPoolConfigDto? ProxyPool { get; init; }
     public string? AdminKey { get; init; }
     public List<string>? AdminOrigins { get; init; }
     public List<string>? ApiOrigins { get; init; }
@@ -548,6 +573,16 @@ public sealed record RuntimeDiagnosticsDto
     public RuntimeSpidermonkeyDto? Spidermonkey { get; init; }
 }
 
+public sealed record ProxyPoolDiagnosticsDto
+{
+    public bool Enabled { get; init; }
+    public string FailoverPolicy { get; init; } = "strict";
+    public int Count { get; init; }
+    public int EnabledCount { get; init; }
+    public int HealthyCount { get; init; }
+    public int UnhealthyCount { get; init; }
+}
+
 public sealed record DiagnosticsSummaryDto
 {
     public string? Version { get; init; }
@@ -556,4 +591,5 @@ public sealed record DiagnosticsSummaryDto
     public BrowserDiagnosticsDto? Browser { get; init; }
     public BackendEventsDto? Events { get; init; }
     public RuntimeDiagnosticsDto? Runtime { get; init; }
+    public ProxyPoolDiagnosticsDto? ProxyPool { get; init; }
 }

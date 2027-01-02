@@ -123,6 +123,7 @@ public sealed record VaultAccountDto
     public JsonElement StorageState { get; init; }
     public VaultFingerprintDto Fingerprint { get; init; } = new();
     public JsonElement? FirefoxIdentity { get; init; }
+    public string? ProxyId { get; init; }
 }
 
 public sealed record VaultDocumentDto

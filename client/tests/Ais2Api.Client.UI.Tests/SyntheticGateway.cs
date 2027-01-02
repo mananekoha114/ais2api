@@ -129,6 +129,8 @@ internal sealed class SyntheticGateway : IAsyncDisposable
         AcpMethods.DomainStatus => MockAcpServer.Ok(Status(), Json.StatusDto),
         AcpMethods.QueueSnapshot => MockAcpServer.Ok(Queue(), Json.QueueSnapshotDto),
         AcpMethods.DiagnosticsSummary => MockAcpServer.Ok(Diagnostics(), Json.DiagnosticsSummaryDto),
+        AcpMethods.ProxiesStatus => MockAcpServer.Ok(ProxyPoolStatus(), Json.ProxyPoolStatusDto),
+        AcpMethods.ProxiesCheck => MockAcpServer.Ok(ProxyPoolStatus(), Json.ProxyPoolStatusDto),
         AcpMethods.AccountsList => MockAcpServer.Ok(AccountsList(), Json.AccountsListResponse),
         AcpMethods.AccountsActive => MockAcpServer.Ok(Rotation(), Json.RotationDto),
         AcpMethods.AccountsFingerprint => MockAcpServer.Ok(Fingerprint(ReadString(parameters, "id")), Json.FingerprintViewDto),
@@ -261,6 +263,59 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             Camoufox = new RuntimeCamoufoxDto { Source = "bundle", Pinned = "158.0.1-beta.41", State = "installed", SetupNeeded = false },
             Spidermonkey = new RuntimeSpidermonkeyDto { Available = true, State = "ready", SetupNeeded = false },
         },
+        ProxyPool = new ProxyPoolDiagnosticsDto
+        {
+            Enabled = true,
+            FailoverPolicy = "sticky_failover",
+            Count = 2,
+            EnabledCount = 2,
+            HealthyCount = 1,
+            UnhealthyCount = 1,
+        },
+    };
+
+    private ProxyPoolStatusDto ProxyPoolStatus() => new()
+    {
+        Enabled = true,
+        FailoverPolicy = "sticky_failover",
+        HealthCheckIntervalSeconds = 300,
+        Proxies =
+        [
+            new ProxyNodeStatusDto
+            {
+                Id = "us-west",
+                Name = Locale.T("美西节点", "US West"),
+                UrlRedacted = "socks5://***@us-west.proxy.example.com:1080",
+                HasCredentials = true,
+                Enabled = true,
+                Relay = true,
+                Status = "healthy",
+                ConsecutiveFailures = 0,
+                LastCheckedAt = _nowS - 60,
+                LastSuccessAt = _nowS - 60,
+                LastLatencyMs = 84,
+                UnhealthyUntil = 0,
+                LastError = string.Empty,
+                BoundAccounts = 2,
+            },
+            new ProxyNodeStatusDto
+            {
+                Id = "eu-central",
+                Name = Locale.T("欧洲节点", "EU Central"),
+                UrlRedacted = "http://eu-central.proxy.example.com:8080",
+                HasCredentials = false,
+                Enabled = true,
+                Relay = null,
+                Status = "unhealthy",
+                ConsecutiveFailures = 3,
+                LastCheckedAt = _nowS - 45,
+                LastSuccessAt = _nowS - 900,
+                LastLatencyMs = 0,
+                UnhealthyUntil = _nowS + 255,
+                LastError = "connection timed out",
+                BoundAccounts = 1,
+            },
+        ],
     };
 
     private List<AccountDto> Accounts() =>
@@ -275,6 +330,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             EffectiveBackend = "spidermonkey",
             BenefitTier = "pro",
             BenefitTierAt = _nowS - 3600,
+            ProxyId = "us-west",
+            ProxyPinned = true,
+            EffectiveProxyId = "us-west",
+            ProxyStatus = "healthy",
             Fingerprint = new AccountFingerprintSummaryDto { Seed = 1001, Timezone = "America/Los_Angeles", Locale = "en-US" },
             DailyUsage =
             [
@@ -292,6 +351,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             EffectiveBackend = "camoufox",
             BenefitTier = "free",
             BenefitTierAt = _nowS - 7200,
+            ProxyId = "eu-central",
+            ProxyPinned = false,
+            EffectiveProxyId = "us-west",
+            ProxyStatus = "healthy",
             Fingerprint = new AccountFingerprintSummaryDto { Seed = 1002, Timezone = "Europe/Berlin", Locale = "de-DE" },
             DailyUsage =
             [
@@ -309,6 +372,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             EffectiveBackend = "spidermonkey",
             BenefitTier = "plus",
             BenefitTierAt = _nowS - 86400,
+            ProxyId = "direct",
+            ProxyPinned = true,
+            EffectiveProxyId = "direct",
+            ProxyStatus = "direct",
             Fingerprint = new AccountFingerprintSummaryDto { Seed = 1003, Timezone = "Asia/Tokyo", Locale = "ja-JP" },
             Failures =
             [
@@ -331,6 +398,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             BackendSwitchedUntil = _nowS + (5 * 3600),
             BenefitTier = "ultra",
             BenefitTierAt = _nowS - 600,
+            ProxyId = "global",
+            ProxyPinned = true,
+            EffectiveProxyId = "global",
+            ProxyStatus = "global",
             Fingerprint = new AccountFingerprintSummaryDto { Seed = 1004, Timezone = "America/New_York", Locale = "en-US" },
             Failures =
             [
@@ -345,6 +416,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             AuthUser = "0",
             Backend = "auto",
             Expired = true,
+            ProxyId = string.Empty,
+            ProxyPinned = false,
+            EffectiveProxyId = string.Empty,
+            ProxyStatus = "unassigned",
             Fingerprint = new AccountFingerprintSummaryDto { Seed = 1005, Timezone = "Europe/London", Locale = "en-GB" },
         },
         new AccountDto
@@ -357,6 +432,10 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             Disabled = true,
             BenefitTier = "free",
             BenefitTierAt = _nowS - (3 * 86400),
+            ProxyId = "removed-node",
+            ProxyPinned = true,
+            EffectiveProxyId = string.Empty,
+            ProxyStatus = "missing",
             Fingerprint = new AccountFingerprintSummaryDto { Seed = 1006, Timezone = "Australia/Sydney", Locale = "en-AU" },
         },
     ];
@@ -497,6 +576,35 @@ internal sealed class SyntheticGateway : IAsyncDisposable
             },
             AdminOrigins = [],
             AdminHttpEnabled = true,
+            ProxyPool = new ProxyPoolConfigDto
+            {
+                Enabled = true,
+                FailoverPolicy = "sticky_failover",
+                HealthCheckIntervalSeconds = 300,
+                HealthCheckTimeoutSeconds = 10,
+                HealthCheckUrl = "https://www.gstatic.com/generate_204",
+                FailureThreshold = 3,
+                RecoverySeconds = 300,
+                Proxies =
+                [
+                    new ProxyPoolEntryDto
+                    {
+                        Id = "us-west",
+                        Name = Locale.T("美西节点", "US West"),
+                        Url = "socks5://***@us-west.proxy.example.com:1080",
+                        Enabled = true,
+                        Relay = true,
+                    },
+                    new ProxyPoolEntryDto
+                    {
+                        Id = "eu-central",
+                        Name = Locale.T("欧洲节点", "EU Central"),
+                        Url = "http://eu-central.proxy.example.com:8080",
+                        Enabled = true,
+                        Relay = null,
+                    },
+                ],
+            },
         };
 
         return new ConfigViewDto

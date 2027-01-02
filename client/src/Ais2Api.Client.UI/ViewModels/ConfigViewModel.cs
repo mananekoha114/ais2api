@@ -9,6 +9,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
 using Ais2Api.Acp.Serialization;
 using Ais2Api.Client.Core.Abstractions;
 using Ais2Api.Client.Core.Formatting;
@@ -84,6 +85,239 @@ public sealed partial class ConfigModelAliasRowViewModel : ObservableObject
     partial void OnTargetChanged(string value) => _onChanged();
 }
 
+/// <summary>One editable row in <c>proxy_pool.proxies</c> paired with live status from <c>domain.proxies.status</c>.</summary>
+public sealed partial class ConfigProxyNodeRowViewModel : ObservableObject
+{
+    private readonly Action _onChanged;
+    private readonly Func<bool> _isGlobalCheckRunning;
+    private ProxyNodeStatusDto? _liveStatus;
+    private bool _disabledSaved;
+
+    public ConfigProxyNodeRowViewModel(
+        string id,
+        string name,
+        string url,
+        bool enabled,
+        bool? relay,
+        string? loadedRedactedUrl,
+        Action onChanged,
+        Action<ConfigProxyNodeRowViewModel> onRemove,
+        Func<ConfigProxyNodeRowViewModel, Task> onCheck,
+        Func<bool> isGlobalCheckRunning)
+    {
+        _id = id;
+        _name = name;
+        _url = url;
+        _enabled = enabled;
+        _relay = relay;
+        LoadedRedactedUrl = loadedRedactedUrl;
+        _hasStoredCredentials = !string.IsNullOrEmpty(loadedRedactedUrl);
+        _onChanged = onChanged ?? throw new ArgumentNullException(nameof(onChanged));
+        _isGlobalCheckRunning = isGlobalCheckRunning ?? throw new ArgumentNullException(nameof(isGlobalCheckRunning));
+        ArgumentNullException.ThrowIfNull(onRemove);
+        ArgumentNullException.ThrowIfNull(onCheck);
+
+        RemoveCommand = new RelayCommand(() => onRemove(this));
+        CheckCommand = new AsyncRelayCommand(() => onCheck(this), () => CanCheck);
+        ApplyLiveStatus(null);
+    }
+
+    public string? LoadedRedactedUrl { get; private set; }
+    private bool _suppressChangeNotification;
+
+    [ObservableProperty] private string _id;
+    [ObservableProperty] private string _name;
+    [ObservableProperty] private string _url;
+    [ObservableProperty] private bool _enabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RelayModeIndex))]
+    private bool? _relay;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCredentialHint), nameof(CredentialHintText))]
+    private bool _hasStoredCredentials;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCheck))]
+    private bool _hasLiveStatus;
+
+    [ObservableProperty] private string _statusText = string.Empty;
+    [ObservableProperty] private SemanticTone _statusTone = SemanticTone.Neutral;
+    [ObservableProperty] private string _latencyText = "—";
+    [ObservableProperty] private int _boundAccounts;
+    [ObservableProperty] private string _statusMetaText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLastError))]
+    private string _lastError = string.Empty;
+
+    public bool HasLastError => !string.IsNullOrEmpty(LastError);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCheck))]
+    private bool _isChecking;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasError))]
+    private string? _errorMessage;
+
+    public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
+
+    public bool CanCheck => HasLiveStatus && Enabled && !IsChecking && !_isGlobalCheckRunning();
+
+    public bool HasCredentialHint =>
+        (HasStoredCredentials || !string.IsNullOrEmpty(LoadedRedactedUrl)) &&
+        ConfigValidator.HasRedactedProxyCredentials(Url);
+
+    public string CredentialHintText => HasCredentialHint ? Tr.ProxyCredentialsPreservedHint : string.Empty;
+
+    public IReadOnlyList<string> RelayModeOptions =>
+    [
+        Tr.ProxyRelayInherit,
+        Tr.ProxyRelayOn,
+        Tr.ProxyRelayOff,
+    ];
+
+    public int RelayModeIndex
+    {
+        get => Relay switch
+        {
+            true => 1,
+            false => 2,
+            _ => 0,
+        };
+        set
+        {
+            if (value is < 0 or > 2)
+            {
+                return;
+            }
+
+            Relay = value switch
+            {
+                1 => true,
+                2 => false,
+                _ => null,
+            };
+        }
+    }
+
+    public IRelayCommand RemoveCommand { get; }
+    public IAsyncRelayCommand CheckCommand { get; }
+
+    partial void OnIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCredentialHint));
+        OnPropertyChanged(nameof(CredentialHintText));
+        _onChanged();
+    }
+
+    partial void OnNameChanged(string value) => _onChanged();
+
+    partial void OnUrlChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCredentialHint));
+        OnPropertyChanged(nameof(CredentialHintText));
+        if (!_suppressChangeNotification)
+        {
+            _onChanged();
+        }
+    }
+
+    partial void OnEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanCheck));
+        CheckCommand.NotifyCanExecuteChanged();
+        _onChanged();
+    }
+
+    partial void OnRelayChanged(bool? value) => _onChanged();
+
+    partial void OnHasLiveStatusChanged(bool value) => CheckCommand.NotifyCanExecuteChanged();
+    partial void OnIsCheckingChanged(bool value) => CheckCommand.NotifyCanExecuteChanged();
+
+    public void NotifyCheckAvailabilityChanged()
+    {
+        OnPropertyChanged(nameof(CanCheck));
+        CheckCommand.NotifyCanExecuteChanged();
+    }
+
+    public void ApplyLiveStatus(ProxyNodeStatusDto? live, bool disabledSaved = false)
+    {
+        _liveStatus = live;
+        _disabledSaved = disabledSaved;
+        if (live is null)
+        {
+            HasLiveStatus = false;
+            StatusText = disabledSaved ? GatewayFormatters.ProxyStatus("disabled").Text : Tr.ProxyPoolNodeUnsaved;
+            StatusTone = SemanticTone.Neutral;
+            LatencyText = "—";
+            BoundAccounts = 0;
+            LastError = string.Empty;
+            StatusMetaText = string.Empty;
+            return;
+        }
+
+        HasLiveStatus = true;
+        if (live.HasCredentials)
+        {
+            HasStoredCredentials = true;
+        }
+
+        ProxyStatusDisplay display = GatewayFormatters.ProxyStatus(live.Status);
+        StatusText = display.Text;
+        StatusTone = display.Tone;
+        LatencyText = GatewayFormatters.FormatProxyLatency(live.LastLatencyMs);
+        BoundAccounts = live.BoundAccounts;
+        LastError = live.LastError ?? string.Empty;
+        StatusMetaText = BuildMetaText(live);
+    }
+
+    public void ApplySavedUrl(string savedUrl)
+    {
+        string trimmed = (savedUrl ?? string.Empty).Trim();
+        string redacted = ConfigValidator.RedactProxyUrl(trimmed);
+        bool hadCredentials = !string.Equals(trimmed, redacted, StringComparison.Ordinal) ||
+                              ConfigValidator.HasRedactedProxyCredentials(trimmed);
+        LoadedRedactedUrl = hadCredentials ? redacted : null;
+        HasStoredCredentials = hadCredentials;
+        _suppressChangeNotification = true;
+        try
+        {
+            Url = redacted;
+        }
+        finally
+        {
+            _suppressChangeNotification = false;
+        }
+
+        OnPropertyChanged(nameof(HasCredentialHint));
+        OnPropertyChanged(nameof(CredentialHintText));
+    }
+
+    public void RefreshLocalizedTexts()
+    {
+        OnPropertyChanged(nameof(RelayModeOptions));
+        OnPropertyChanged(nameof(RelayModeIndex));
+        OnPropertyChanged(nameof(HasCredentialHint));
+        OnPropertyChanged(nameof(CredentialHintText));
+        ApplyLiveStatus(_liveStatus, _disabledSaved);
+    }
+
+    private static string BuildMetaText(ProxyNodeStatusDto live)
+    {
+        var parts = new List<string>(2);
+        if (live.LastLatencyMs > 0)
+        {
+            parts.Add(GatewayFormatters.FormatProxyLatency(live.LastLatencyMs));
+        }
+
+        parts.Add(Tr.ProxyPoolBoundAccounts(live.BoundAccounts));
+        return string.Join(" · ", parts);
+    }
+}
+
 /// <summary>
 /// The configuration page: every gateway setting with live local validation through
 /// <see cref="ConfigValidator"/> (each problem shown under its setting), live sparse-diff dirty tracking,
@@ -110,6 +344,12 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         "UNSET",
     ];
 
+    public static readonly string[] ProxyPoolFailoverPolicyValues =
+    [
+        "strict",
+        "sticky_failover",
+    ];
+
     // Changes of these properties revalidate the draft and refresh dirty tracking once a configuration is loaded.
     private static readonly HashSet<string> DraftProperties = new(StringComparer.Ordinal)
     {
@@ -118,6 +358,9 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         nameof(CookieImportMaxAccounts), nameof(CookieImportTimeoutSeconds),
         nameof(DefaultAccountBackend), nameof(BackendFailoverSeconds),
         nameof(BrowserExecutable), nameof(Proxy), nameof(BrowserProxyRelay), nameof(Headless), nameof(BrowserIdleSeconds),
+        nameof(ProxyPoolEnabled), nameof(ProxyPoolFailoverPolicy),
+        nameof(ProxyPoolHealthCheckIntervalSeconds), nameof(ProxyPoolHealthCheckTimeoutSeconds),
+        nameof(ProxyPoolHealthCheckUrl), nameof(ProxyPoolFailureThreshold), nameof(ProxyPoolRecoverySeconds),
         nameof(GithubMirror), nameof(PricingUrl), nameof(QuotaUrl),
         nameof(IgnoreUnsupportedParameters), nameof(SearchModelDropFunctions), nameof(ExposeSearchVariants),
         nameof(DefaultSafetyThreshold), nameof(ContinuationRetryEnabled),
@@ -133,12 +376,20 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         nameof(ModelDefaultsJson), nameof(ConfiguredModelsJson), nameof(TierQuotasJson),
     };
 
+    private readonly object _proxyCheckGate = new();
+    private CancellationTokenSource? _proxyCheckCts;
+    private long _proxyCheckGeneration;
+    private string? _proxyPoolGatewayId;
     private GatewayConfigDto? _loadedConfig;
+    private ProxyPoolStatusDto? _proxyPoolStatus;
     private bool _applying;
 
     public ConfigViewModel(UiAppContext context)
         : base(context, NavigationModule.Config)
     {
+        _proxyPoolGatewayId = context.Workspace.ActiveGatewayId;
+        context.Workspace.ActiveGatewayChanged += OnWorkspaceActiveGatewayChanged;
+        context.Workspace.GatewayStateChanged += OnWorkspaceGatewayStateChanged;
     }
 
     public override string Title => Tr.ConfigTitle;
@@ -150,6 +401,30 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     public ObservableCollection<ConfigModelAliasRowViewModel> ModelAliasRows { get; } = [];
 
     public bool HasModelAliases => ModelAliasRows.Count > 0;
+
+    public ObservableCollection<ConfigProxyNodeRowViewModel> ProxyPoolRows { get; } = [];
+
+    public bool HasProxyPoolNodes => ProxyPoolRows.Count > 0;
+
+    public bool CanAddProxyPoolNode => ProxyPoolRows.Count < GatewayConfigDefaults.ProxyPoolMaxEntries;
+
+    public IReadOnlyList<string> ProxyPoolFailoverPolicyOptions =>
+    [
+        Tr.ProxyPoolFailoverStrict,
+        Tr.ProxyPoolFailoverSticky,
+    ];
+
+    public int ProxyPoolFailoverPolicyIndex
+    {
+        get => Array.IndexOf(ProxyPoolFailoverPolicyValues, ProxyPoolFailoverPolicy);
+        set
+        {
+            if (value >= 0 && value < ProxyPoolFailoverPolicyValues.Length)
+            {
+                ProxyPoolFailoverPolicy = ProxyPoolFailoverPolicyValues[value];
+            }
+        }
+    }
 
     public IReadOnlyList<string> DefaultAccountBackendOptions =>
     [
@@ -198,6 +473,33 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     [ObservableProperty] private int _port = GatewayConfigDefaults.Port;
     [ObservableProperty] private string _proxy = string.Empty;
     [ObservableProperty] private bool _browserProxyRelay = GatewayConfigDefaults.BrowserProxyRelay;
+
+    // Proxy pool (hot-reloadable)
+    [ObservableProperty] private bool _proxyPoolEnabled = GatewayConfigDefaults.ProxyPoolEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ProxyPoolFailoverPolicyIndex))]
+    private string _proxyPoolFailoverPolicy = GatewayConfigDefaults.ProxyPoolFailoverPolicy;
+
+    [ObservableProperty] private int _proxyPoolHealthCheckIntervalSeconds = GatewayConfigDefaults.ProxyPoolHealthCheckIntervalSeconds;
+    [ObservableProperty] private int _proxyPoolHealthCheckTimeoutSeconds = GatewayConfigDefaults.ProxyPoolHealthCheckTimeoutSeconds;
+    [ObservableProperty] private string _proxyPoolHealthCheckUrl = GatewayConfigDefaults.ProxyPoolHealthCheckUrl;
+    [ObservableProperty] private int _proxyPoolFailureThreshold = GatewayConfigDefaults.ProxyPoolFailureThreshold;
+    [ObservableProperty] private int _proxyPoolRecoverySeconds = GatewayConfigDefaults.ProxyPoolRecoverySeconds;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CheckAllProxiesCommand))]
+    private bool _isCheckingProxyPool;
+
+    [ObservableProperty] private string _proxyPoolStatusSummary = Tr.ProxyPoolNodesDescription;
+
+    partial void OnIsCheckingProxyPoolChanged(bool value)
+    {
+        foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+        {
+            row.NotifyCheckAvailabilityChanged();
+        }
+    }
 
     // Security and access
     [ObservableProperty] private bool _adminHttpEnabled = GatewayConfigDefaults.AdminHttpEnabled;
@@ -408,6 +710,552 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     }
 
     [RelayCommand]
+    public void AddProxyPoolNode()
+    {
+        if (!CanAddProxyPoolNode)
+        {
+            return;
+        }
+
+        ProxyPoolRows.Add(CreateProxyNodeRow(
+            string.Empty,
+            string.Empty,
+            string.Empty,
+            enabled: true,
+            relay: null,
+            loadedRedactedUrl: null));
+        OnPropertyChanged(nameof(HasProxyPoolNodes));
+        OnPropertyChanged(nameof(CanAddProxyPoolNode));
+        CheckAllProxiesCommand.NotifyCanExecuteChanged();
+        if (!_applying && _loadedConfig is not null)
+        {
+            OnDraftEdited();
+        }
+    }
+
+    private void RemoveProxyPoolNode(ConfigProxyNodeRowViewModel row)
+    {
+        if (ProxyPoolRows.Remove(row))
+        {
+            OnPropertyChanged(nameof(HasProxyPoolNodes));
+            OnPropertyChanged(nameof(CanAddProxyPoolNode));
+            CheckAllProxiesCommand.NotifyCanExecuteChanged();
+            if (!_applying && _loadedConfig is not null)
+            {
+                OnDraftEdited();
+            }
+        }
+    }
+
+    private ConfigProxyNodeRowViewModel CreateProxyNodeRow(
+        string id,
+        string name,
+        string url,
+        bool enabled,
+        bool? relay,
+        string? loadedRedactedUrl) =>
+        new(
+            id,
+            name,
+            url,
+            enabled,
+            relay,
+            loadedRedactedUrl,
+            OnProxyNodeRowEdited,
+            RemoveProxyPoolNode,
+            CheckProxyNodeAsync,
+            () => IsCheckingProxyPool);
+
+    private void OnProxyNodeRowEdited()
+    {
+        if (!_applying && _loadedConfig is not null)
+        {
+            OverlayProxyPoolStatus();
+            OnDraftEdited();
+        }
+    }
+
+    internal TimeSpan? ProxyCheckTimeoutOverride { get; set; }
+    internal TimeSpan? ProxyStatusTimeoutOverride { get; set; }
+
+    private void OnWorkspaceActiveGatewayChanged(string? gatewayId)
+    {
+        if (!string.Equals(_proxyPoolGatewayId, gatewayId, StringComparison.Ordinal))
+        {
+            _proxyPoolGatewayId = gatewayId;
+            CancelInFlightProxyCheck(resetStatus: true);
+        }
+    }
+
+    private void OnWorkspaceGatewayStateChanged(GatewayWorkspaceEntry entry)
+    {
+        if (entry.ConnectionState == AcpConnectionState.Disconnected &&
+            string.Equals(entry.Profile.Id, _proxyPoolGatewayId, StringComparison.Ordinal))
+        {
+            CancelInFlightProxyCheck(resetStatus: false);
+        }
+    }
+
+    private void CancelInFlightProxyCheck(bool resetStatus)
+    {
+        CancellationTokenSource? previous;
+        lock (_proxyCheckGate)
+        {
+            _proxyCheckGeneration++;
+            previous = _proxyCheckCts;
+            _proxyCheckCts = null;
+        }
+
+        if (previous is not null)
+        {
+            try
+            {
+                previous.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                previous.Dispose();
+            }
+        }
+
+        Context.Dispatcher.Post(() =>
+        {
+            foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+            {
+                row.IsChecking = false;
+            }
+
+            IsCheckingProxyPool = false;
+            if (resetStatus)
+            {
+                ApplyProxyPoolStatus(null);
+            }
+        });
+    }
+
+    private CancellationTokenSource BeginProxyCheck(out long generation, out CancellationToken token)
+    {
+        CancellationTokenSource? previous;
+        var next = new CancellationTokenSource();
+        token = next.Token;
+        lock (_proxyCheckGate)
+        {
+            _proxyCheckGeneration++;
+            generation = _proxyCheckGeneration;
+            previous = _proxyCheckCts;
+            _proxyCheckCts = next;
+        }
+
+        if (previous is not null)
+        {
+            try
+            {
+                previous.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                previous.Dispose();
+            }
+        }
+
+        return next;
+    }
+
+    private void ReleaseProxyCheckCts(CancellationTokenSource cts)
+    {
+        bool owned = false;
+        lock (_proxyCheckGate)
+        {
+            if (ReferenceEquals(_proxyCheckCts, cts))
+            {
+                _proxyCheckCts = null;
+                owned = true;
+            }
+        }
+
+        if (owned)
+        {
+            cts.Dispose();
+        }
+    }
+
+    private long CurrentProxyCheckGeneration()
+    {
+        lock (_proxyCheckGate)
+        {
+            return _proxyCheckGeneration;
+        }
+    }
+
+    private bool IsCurrentProxyCheck(long generation, AcpSessionClient session) =>
+        CurrentProxyCheckGeneration() == generation &&
+        ReferenceEquals(Context.ActiveSession, session);
+
+    private bool HasUnsavedProxyPoolChanges()
+    {
+        if (_loadedConfig is null)
+        {
+            return false;
+        }
+
+        return BuildProxyPoolPatch(BuildDraftProxyPool(), _loadedConfig.ProxyPool) is not null;
+    }
+
+    private TimeSpan ComputeSingleProxyCheckTimeout()
+    {
+        int probeTimeout = _loadedConfig?.ProxyPool?.HealthCheckTimeoutSeconds ?? ProxyPoolHealthCheckTimeoutSeconds;
+        int seconds = Math.Clamp(probeTimeout + 30, 60, 120);
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private TimeSpan ComputeFullProxyCheckTimeout()
+    {
+        int probeTimeout = _loadedConfig?.ProxyPool?.HealthCheckTimeoutSeconds ?? ProxyPoolHealthCheckTimeoutSeconds;
+        int enabledNodes = Math.Max(1, (_proxyPoolStatus?.Proxies ?? []).Count(static n => n.Enabled));
+        int batches = (enabledNodes + 3) / 4;
+        int seconds = Math.Clamp((batches * probeTimeout) + 60, 90, 1020);
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private bool CanCheckAllProxies() =>
+        !IsCheckingProxyPool &&
+        !HasUnsavedProxyPoolChanges() &&
+        ProxyPoolRows.Any(static r => r.HasLiveStatus && r.Enabled);
+
+    [RelayCommand(CanExecute = nameof(CanCheckAllProxies))]
+    public async Task CheckAllProxiesAsync()
+    {
+        if (!CanCheckAllProxies())
+        {
+            return;
+        }
+
+        AcpSessionClient? session = GetConnectedSession();
+        if (session is null)
+        {
+            Context.Notifications.Notify(NotificationSeverity.Error, Tr.ConfigTitle, Tr.NotConnectedToGateway);
+            return;
+        }
+
+        CancellationTokenSource checkCts = BeginProxyCheck(out long generation, out CancellationToken checkToken);
+        IsCheckingProxyPool = true;
+        try
+        {
+            TimeSpan timeout = ProxyCheckTimeoutOverride ?? ComputeFullProxyCheckTimeout();
+            ProxyPoolStatusDto status = await session.CheckProxiesAsync(ct: checkToken, timeout: timeout).ConfigureAwait(false);
+            if (!IsCurrentProxyCheck(generation, session))
+            {
+                return;
+            }
+
+            Context.Dispatcher.Post(() =>
+            {
+                if (IsCurrentProxyCheck(generation, session))
+                {
+                    ApplyProxyPoolStatus(status);
+                    NotifyCheckAllResult(status);
+                }
+            });
+        }
+        catch (AcpRpcException ex) when (string.Equals(ex.Code, "proxy_check_in_progress", StringComparison.Ordinal))
+        {
+            if (IsCurrentProxyCheck(generation, session))
+            {
+                Context.Notifications.Notify(
+                    NotificationSeverity.Warning,
+                    Tr.ProxyCheckBusyTitle,
+                    GatewayFormatters.ErrorReasonDescription("proxy_check_in_progress") ?? ex.Message);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!checkToken.IsCancellationRequested && IsCurrentProxyCheck(generation, session))
+            {
+                Context.Notifications.Notify(
+                    NotificationSeverity.Warning,
+                    Tr.ProxyCheckTimedOutTitle,
+                    Tr.ProxyCheckTimedOutMessage);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrentProxyCheck(generation, session))
+            {
+                Context.Notifications.Notify(NotificationSeverity.Error, Tr.ConfigTitle, FormatException(ex));
+            }
+        }
+        finally
+        {
+            ReleaseProxyCheckCts(checkCts);
+            long capturedGen = generation;
+            Context.Dispatcher.Post(() =>
+            {
+                if (CurrentProxyCheckGeneration() == capturedGen)
+                {
+                    IsCheckingProxyPool = false;
+                }
+            });
+        }
+    }
+
+    public async Task CheckProxyNodeAsync(ConfigProxyNodeRowViewModel row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        if (!row.CanCheck)
+        {
+            return;
+        }
+
+        string proxyId = row.Id.Trim();
+        if (proxyId.Length == 0)
+        {
+            return;
+        }
+
+        AcpSessionClient? session = GetConnectedSession();
+        if (session is null)
+        {
+            Context.Notifications.Notify(NotificationSeverity.Error, Tr.ConfigTitle, Tr.NotConnectedToGateway);
+            return;
+        }
+
+        CancellationTokenSource checkCts = BeginProxyCheck(out long generation, out CancellationToken checkToken);
+        IsCheckingProxyPool = true;
+        row.IsChecking = true;
+        try
+        {
+            TimeSpan timeout = ProxyCheckTimeoutOverride ?? ComputeSingleProxyCheckTimeout();
+            ProxyPoolStatusDto status = await session.CheckProxiesAsync(proxyId, checkToken, timeout).ConfigureAwait(false);
+            if (!IsCurrentProxyCheck(generation, session))
+            {
+                return;
+            }
+
+            Context.Dispatcher.Post(() =>
+            {
+                if (IsCurrentProxyCheck(generation, session))
+                {
+                    ApplyProxyPoolStatus(status);
+                    NotifyCheckNodeResult(status, proxyId);
+                }
+            });
+        }
+        catch (AcpRpcException ex) when (string.Equals(ex.Code, "proxy_check_in_progress", StringComparison.Ordinal))
+        {
+            if (IsCurrentProxyCheck(generation, session))
+            {
+                Context.Notifications.Notify(
+                    NotificationSeverity.Warning,
+                    Tr.ProxyCheckBusyTitle,
+                    GatewayFormatters.ErrorReasonDescription("proxy_check_in_progress") ?? ex.Message);
+            }
+        }
+        catch (AcpRpcException ex) when (string.Equals(ex.Code, "proxy_not_found", StringComparison.Ordinal))
+        {
+            if (!IsCurrentProxyCheck(generation, session))
+            {
+                return;
+            }
+
+            Context.Notifications.Notify(
+                NotificationSeverity.Warning,
+                Tr.ProxyNodeNotFoundTitle,
+                GatewayFormatters.ErrorReasonDescription("proxy_not_found") ?? ex.Message);
+            ProxyPoolStatusDto? refreshed = await TryGetProxyPoolStatusAsync(session, checkToken, ProxyStatusTimeoutOverride).ConfigureAwait(false);
+            if (refreshed is not null && IsCurrentProxyCheck(generation, session))
+            {
+                Context.Dispatcher.Post(() =>
+                {
+                    if (IsCurrentProxyCheck(generation, session))
+                    {
+                        ApplyProxyPoolStatus(refreshed);
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!checkToken.IsCancellationRequested && IsCurrentProxyCheck(generation, session))
+            {
+                Context.Notifications.Notify(
+                    NotificationSeverity.Warning,
+                    Tr.ProxyCheckTimedOutTitle,
+                    Tr.ProxyCheckTimedOutMessage);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrentProxyCheck(generation, session))
+            {
+                Context.Notifications.Notify(NotificationSeverity.Error, Tr.ConfigTitle, FormatException(ex));
+            }
+        }
+        finally
+        {
+            ReleaseProxyCheckCts(checkCts);
+            long capturedGen = generation;
+            Context.Dispatcher.Post(() =>
+            {
+                if (CurrentProxyCheckGeneration() == capturedGen)
+                {
+                    row.IsChecking = false;
+                    IsCheckingProxyPool = false;
+                }
+            });
+        }
+    }
+
+    private void NotifyCheckAllResult(ProxyPoolStatusDto status)
+    {
+        List<ProxyNodeStatusDto> nodes = status.Proxies ?? [];
+        int enabledCount = 0;
+        int healthyCount = 0;
+        foreach (ProxyNodeStatusDto node in nodes)
+        {
+            if (!node.Enabled)
+            {
+                continue;
+            }
+
+            enabledCount++;
+            if (string.Equals(node.Status, "healthy", StringComparison.Ordinal))
+            {
+                healthyCount++;
+            }
+        }
+
+        if (enabledCount > 0 && healthyCount < enabledCount)
+        {
+            Context.Notifications.Notify(
+                NotificationSeverity.Warning,
+                Tr.ProxyCheckIssuesTitle,
+                Tr.ProxyCheckIssuesDetail(healthyCount, enabledCount));
+        }
+        else
+        {
+            Context.Notifications.Notify(
+                NotificationSeverity.Success,
+                Tr.ProxyCheckCompleted,
+                enabledCount > 0 ? Tr.ProxyCheckAllHealthyDetail(healthyCount) : string.Empty);
+        }
+    }
+
+    private void NotifyCheckNodeResult(ProxyPoolStatusDto status, string proxyId)
+    {
+        ProxyNodeStatusDto? node = (status.Proxies ?? [])
+            .FirstOrDefault(n => string.Equals(n.Id, proxyId, StringComparison.Ordinal));
+        if (node is { Status: "healthy" })
+        {
+            string detail = node.LastLatencyMs > 0
+                ? $"{proxyId} · {GatewayFormatters.FormatProxyLatency(node.LastLatencyMs)}"
+                : proxyId;
+            Context.Notifications.Notify(NotificationSeverity.Success, Tr.ProxyCheckCompleted, detail);
+            return;
+        }
+
+        string issueDetail = !string.IsNullOrEmpty(node?.LastError)
+            ? $"{proxyId}: {node.LastError}"
+            : $"{proxyId} · {GatewayFormatters.ProxyStatus(node?.Status).Text}";
+        Context.Notifications.Notify(NotificationSeverity.Warning, Tr.ProxyCheckIssuesTitle, issueDetail);
+    }
+
+    private static async Task<ProxyPoolStatusDto?> TryGetProxyPoolStatusAsync(
+        AcpSessionClient session,
+        CancellationToken ct = default,
+        TimeSpan? timeoutOverride = null)
+    {
+        try
+        {
+            return timeoutOverride is TimeSpan timeout
+                ? await session.CallAsync(AcpMethods.ProxiesStatus, AcpJsonContext.Default.ProxyPoolStatusDto, ct, timeout).ConfigureAwait(false)
+                : await session.GetProxyPoolStatusAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public void ApplyProxyPoolStatus(ProxyPoolStatusDto? status)
+    {
+        _proxyPoolStatus = status;
+        OverlayProxyPoolStatus();
+    }
+
+    private void OverlayProxyPoolStatus()
+    {
+        if (_proxyPoolStatus is null)
+        {
+            ProxyPoolStatusSummary = Tr.ProxyPoolNodesDescription;
+            foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+            {
+                row.ApplyLiveStatus(null);
+            }
+
+            CheckAllProxiesCommand.NotifyCanExecuteChanged();
+            return;
+        }
+
+        List<ProxyNodeStatusDto> nodes = _proxyPoolStatus.Proxies ?? [];
+        var byId = new Dictionary<string, ProxyNodeStatusDto>(nodes.Count, StringComparer.Ordinal);
+        int enabledCount = 0;
+        int healthyCount = 0;
+        foreach (ProxyNodeStatusDto node in nodes)
+        {
+            if (!string.IsNullOrEmpty(node.Id))
+            {
+                byId[node.Id] = node;
+            }
+
+            if (node.Enabled)
+            {
+                enabledCount++;
+                if (string.Equals(node.Status, "healthy", StringComparison.Ordinal))
+                {
+                    healthyCount++;
+                }
+            }
+        }
+
+        foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+        {
+            string id = row.Id.Trim();
+            string rowUrl = row.Url.Trim();
+            ProxyNodeStatusDto? live = id.Length > 0 && byId.TryGetValue(id, out ProxyNodeStatusDto? found) ? found : null;
+            bool urlMatchesLive = live is not null &&
+                                  !ConfigValidator.HasPlaintextProxyCredentials(rowUrl) &&
+                                  string.Equals(ConfigValidator.RedactProxyUrl(rowUrl), live.UrlRedacted, StringComparison.Ordinal);
+
+            if (live is not null && live.Enabled && row.Enabled && urlMatchesLive)
+            {
+                row.ApplyLiveStatus(live);
+            }
+            else if (live is not null && !live.Enabled && !row.Enabled && urlMatchesLive)
+            {
+                row.ApplyLiveStatus(null, disabledSaved: true);
+            }
+            else
+            {
+                row.ApplyLiveStatus(null, disabledSaved: false);
+            }
+        }
+
+        ProxyPoolStatusSummary = Tr.ProxyPoolStatusSummaryText(
+            _proxyPoolStatus.Enabled,
+            healthyCount,
+            enabledCount,
+            nodes.Count,
+            GatewayFormatters.ProxyFailoverPolicyShortLabel(_proxyPoolStatus.FailoverPolicy));
+        CheckAllProxiesCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand]
     public void RevertChanges()
     {
         if (_loadedConfig is null)
@@ -439,7 +1287,17 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         }
 
         ConfigViewDto view = await session.GetConfigAsync().ConfigureAwait(false);
-        Context.Dispatcher.Post(() => ApplyConfigView(view));
+        ProxyPoolStatusDto? proxyStatus = await TryGetProxyPoolStatusAsync(session, timeoutOverride: ProxyStatusTimeoutOverride).ConfigureAwait(false);
+        Context.Dispatcher.Post(() =>
+        {
+            if (!ReferenceEquals(Context.ActiveSession, session))
+            {
+                return;
+            }
+
+            ApplyConfigView(view);
+            ApplyProxyPoolStatus(proxyStatus);
+        });
     });
 
     public void ApplyConfigView(ConfigViewDto view)
@@ -490,6 +1348,33 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         BrowserProxyRelay = c.BrowserProxyRelay ?? GatewayConfigDefaults.BrowserProxyRelay;
         Headless = c.Headless ?? GatewayConfigDefaults.Headless;
         BrowserIdleSeconds = c.BrowserIdleSeconds ?? GatewayConfigDefaults.BrowserIdleSeconds;
+
+        ProxyPoolConfigDto pp = c.ProxyPool ?? new ProxyPoolConfigDto();
+        ProxyPoolEnabled = pp.Enabled ?? GatewayConfigDefaults.ProxyPoolEnabled;
+        ProxyPoolFailoverPolicy = pp.FailoverPolicy ?? GatewayConfigDefaults.ProxyPoolFailoverPolicy;
+        ProxyPoolHealthCheckIntervalSeconds = pp.HealthCheckIntervalSeconds ?? GatewayConfigDefaults.ProxyPoolHealthCheckIntervalSeconds;
+        ProxyPoolHealthCheckTimeoutSeconds = pp.HealthCheckTimeoutSeconds ?? GatewayConfigDefaults.ProxyPoolHealthCheckTimeoutSeconds;
+        ProxyPoolHealthCheckUrl = pp.HealthCheckUrl ?? GatewayConfigDefaults.ProxyPoolHealthCheckUrl;
+        ProxyPoolFailureThreshold = pp.FailureThreshold ?? GatewayConfigDefaults.ProxyPoolFailureThreshold;
+        ProxyPoolRecoverySeconds = pp.RecoverySeconds ?? GatewayConfigDefaults.ProxyPoolRecoverySeconds;
+
+        ProxyPoolRows.Clear();
+        foreach (ProxyPoolEntryDto entry in pp.Proxies ?? [])
+        {
+            string entryUrl = (entry.Url ?? string.Empty).Trim();
+            string? loadedRedacted = ConfigValidator.HasRedactedProxyCredentials(entryUrl) ? entryUrl : null;
+            ProxyPoolRows.Add(CreateProxyNodeRow(
+                entry.Id ?? string.Empty,
+                entry.Name ?? string.Empty,
+                entryUrl,
+                entry.Enabled,
+                entry.Relay,
+                loadedRedacted));
+        }
+
+        OnPropertyChanged(nameof(HasProxyPoolNodes));
+        OnPropertyChanged(nameof(CanAddProxyPoolNode));
+        OverlayProxyPoolStatus();
 
         GithubMirror = c.Downloads?.GithubMirror ?? GatewayConfigDefaults.GithubMirror;
         PricingUrl = c.Catalogs?.PricingUrl ?? GatewayConfigDefaults.PricingUrl;
@@ -636,8 +1521,21 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
                 ProbeIntervalSeconds = CooldownProbeIntervalSeconds,
                 CongestionWindowSeconds = CooldownCongestionWindowSeconds,
             },
+            ProxyPool = BuildDraftProxyPool(),
         };
     }
+
+    private ProxyPoolConfigDto BuildDraftProxyPool() => new()
+    {
+        Enabled = ProxyPoolEnabled,
+        FailoverPolicy = ProxyPoolFailoverPolicy.Trim(),
+        HealthCheckIntervalSeconds = ProxyPoolHealthCheckIntervalSeconds,
+        HealthCheckTimeoutSeconds = ProxyPoolHealthCheckTimeoutSeconds,
+        HealthCheckUrl = ProxyPoolHealthCheckUrl.Trim(),
+        FailureThreshold = ProxyPoolFailureThreshold,
+        RecoverySeconds = ProxyPoolRecoverySeconds,
+        Proxies = BuildProxyPoolEntries(),
+    };
 
     /// <summary>
     /// Builds a sparse diff <see cref="GatewayConfigDto"/> containing only fields that changed relative
@@ -694,6 +1592,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         CooldownConfigDto? cooldownPatch = BuildCooldownPatch(draft.Cooldown, loaded.Cooldown);
         DownloadsConfigDto? downloadsPatch = BuildDownloadsPatch(draft.Downloads, loaded.Downloads);
         CatalogsConfigDto? catalogsPatch = BuildCatalogsPatch(draft.Catalogs, loaded.Catalogs);
+        ProxyPoolConfigDto? proxyPoolPatch = BuildProxyPoolPatch(draft.ProxyPool, loaded.ProxyPool);
 
         return new GatewayConfigDto
         {
@@ -746,27 +1645,11 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
             Cooldown = cooldownPatch,
             Downloads = downloadsPatch,
             Catalogs = catalogsPatch,
+            ProxyPool = proxyPoolPatch,
         };
     }
 
-    internal static bool IsRedactedProxy(string? proxy)
-    {
-        if (string.IsNullOrWhiteSpace(proxy))
-        {
-            return false;
-        }
-
-        ReadOnlySpan<char> span = proxy.AsSpan().Trim();
-        int schemeEnd = span.IndexOf("://", StringComparison.Ordinal);
-        ReadOnlySpan<char> authority = schemeEnd >= 0 ? span[(schemeEnd + 3)..] : span;
-        int pathStart = authority.IndexOfAny('/', '?', '#');
-        if (pathStart >= 0)
-        {
-            authority = authority[..pathStart];
-        }
-
-        return authority.StartsWith("***@", StringComparison.Ordinal);
-    }
+    internal static bool IsRedactedProxy(string? proxy) => ConfigValidator.HasRedactedProxyCredentials(proxy);
 
     private static string? ComputeProxyPatch(string draftProxy, GatewayConfigDto? loaded)
     {
@@ -934,6 +1817,94 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         return patch.PricingUrl is null && patch.QuotaUrl is null ? null : patch;
     }
 
+    private List<ProxyPoolEntryDto> BuildProxyPoolEntries()
+    {
+        var entries = new List<ProxyPoolEntryDto>(ProxyPoolRows.Count);
+        foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+        {
+            entries.Add(new ProxyPoolEntryDto
+            {
+                Id = row.Id.Trim(),
+                Name = row.Name.Trim(),
+                Url = row.Url.Trim(),
+                Enabled = row.Enabled,
+                Relay = row.Relay,
+            });
+        }
+
+        return entries;
+    }
+
+    private static ProxyPoolConfigDto? BuildProxyPoolPatch(ProxyPoolConfigDto? draft, ProxyPoolConfigDto? loaded)
+    {
+        if (draft is null)
+        {
+            return null;
+        }
+
+        bool loadedEnabled = loaded?.Enabled ?? GatewayConfigDefaults.ProxyPoolEnabled;
+        string loadedPolicy = (loaded?.FailoverPolicy ?? GatewayConfigDefaults.ProxyPoolFailoverPolicy).Trim();
+        int loadedInterval = loaded?.HealthCheckIntervalSeconds ?? GatewayConfigDefaults.ProxyPoolHealthCheckIntervalSeconds;
+        int loadedTimeout = loaded?.HealthCheckTimeoutSeconds ?? GatewayConfigDefaults.ProxyPoolHealthCheckTimeoutSeconds;
+        string loadedUrl = (loaded?.HealthCheckUrl ?? GatewayConfigDefaults.ProxyPoolHealthCheckUrl).Trim();
+        int loadedThreshold = loaded?.FailureThreshold ?? GatewayConfigDefaults.ProxyPoolFailureThreshold;
+        int loadedRecovery = loaded?.RecoverySeconds ?? GatewayConfigDefaults.ProxyPoolRecoverySeconds;
+        IReadOnlyList<ProxyPoolEntryDto> loadedProxies = loaded?.Proxies ?? [];
+        List<ProxyPoolEntryDto> draftProxies = draft.Proxies ?? [];
+
+        var patch = new ProxyPoolConfigDto
+        {
+            Enabled = draft.Enabled == loadedEnabled ? null : draft.Enabled,
+            FailoverPolicy = string.Equals(draft.FailoverPolicy, loadedPolicy, StringComparison.Ordinal) ? null : draft.FailoverPolicy,
+            HealthCheckIntervalSeconds = draft.HealthCheckIntervalSeconds == loadedInterval ? null : draft.HealthCheckIntervalSeconds,
+            HealthCheckTimeoutSeconds = draft.HealthCheckTimeoutSeconds == loadedTimeout ? null : draft.HealthCheckTimeoutSeconds,
+            HealthCheckUrl = string.Equals(draft.HealthCheckUrl, loadedUrl, StringComparison.Ordinal) ? null : draft.HealthCheckUrl,
+            FailureThreshold = draft.FailureThreshold == loadedThreshold ? null : draft.FailureThreshold,
+            RecoverySeconds = draft.RecoverySeconds == loadedRecovery ? null : draft.RecoverySeconds,
+            Proxies = ProxyEntriesEqual(draftProxies, loadedProxies) ? null : draftProxies,
+        };
+
+        return CountProxyPoolChanges(patch) == 0 ? null : patch;
+    }
+
+    private static int CountProxyPoolChanges(ProxyPoolConfigDto patch)
+    {
+        int count = 0;
+        if (patch.Enabled is not null) count++;
+        if (patch.FailoverPolicy is not null) count++;
+        if (patch.HealthCheckIntervalSeconds is not null) count++;
+        if (patch.HealthCheckTimeoutSeconds is not null) count++;
+        if (patch.HealthCheckUrl is not null) count++;
+        if (patch.FailureThreshold is not null) count++;
+        if (patch.RecoverySeconds is not null) count++;
+        if (patch.Proxies is not null) count++;
+        return count;
+    }
+
+    private static bool ProxyEntriesEqual(IReadOnlyList<ProxyPoolEntryDto> left, IReadOnlyList<ProxyPoolEntryDto> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            ProxyPoolEntryDto a = left[i];
+            ProxyPoolEntryDto b = right[i];
+            if (!string.Equals((a.Id ?? string.Empty).Trim(), (b.Id ?? string.Empty).Trim(), StringComparison.Ordinal) ||
+                !string.Equals((a.Name ?? string.Empty).Trim(), (b.Name ?? string.Empty).Trim(), StringComparison.Ordinal) ||
+                !string.Equals((a.Url ?? string.Empty).Trim(), (b.Url ?? string.Empty).Trim(), StringComparison.Ordinal) ||
+                a.Enabled != b.Enabled ||
+                a.Relay != b.Relay)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private void UpdateDirtyState()
     {
         if (_loadedConfig is null)
@@ -964,6 +1935,8 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
             HasUnsavedChanges = true;
             DraftRequiresRestart = restartDirty;
         }
+
+        CheckAllProxiesCommand.NotifyCanExecuteChanged();
     }
 
     private bool IsDraftRestartDirty(GatewayConfigDto loaded)
@@ -1029,6 +2002,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         if (patch.Downloads?.GithubMirror is not null) count++;
         if (patch.Catalogs?.PricingUrl is not null) count++;
         if (patch.Catalogs?.QuotaUrl is not null) count++;
+        if (patch.ProxyPool is not null) count += CountProxyPoolChanges(patch.ProxyPool);
         return count;
     }
 
@@ -1130,12 +2104,21 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
             _ => "***",
         };
         string? nextProxy = patch.Proxy ?? previous?.Proxy;
+        ProxyPoolConfigDto? nextProxyPool = draft.ProxyPool is null
+            ? previous?.ProxyPool
+            : draft.ProxyPool with
+            {
+                Proxies = (draft.ProxyPool.Proxies ?? [])
+                    .Select(static entry => entry with { Url = ConfigValidator.RedactProxyUrl(entry.Url) })
+                    .ToList(),
+            };
 
         return draft with
         {
             ApiKey = nextApiKey,
             CookieImportKey = nextCookieImportKey,
             Proxy = nextProxy,
+            ProxyPool = nextProxyPool,
         };
     }
 
@@ -1170,7 +2153,9 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         CheckJson("tier_quotas", () => ParseTierQuotas(), issues);
         if (issues.Count == jsonIssuesBefore)
         {
-            issues.AddRange(ConfigValidator.Validate(BuildDraftConfig()).Issues);
+            GatewayConfigDto draft = BuildDraftConfig();
+            issues.AddRange(ConfigValidator.Validate(draft, _loadedConfig).Issues);
+            ValidateProxyPoolRows(draft, _loadedConfig);
         }
 
         ValidationIssues.Clear();
@@ -1220,6 +2205,41 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         }
     }
 
+    private void ValidateProxyPoolRows(GatewayConfigDto draft, GatewayConfigDto? baseline)
+    {
+        bool globalRelay = draft.BrowserProxyRelay ?? GatewayConfigDefaults.BrowserProxyRelay;
+        var baselineById = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (ProxyPoolEntryDto existing in baseline?.ProxyPool?.Proxies ?? [])
+        {
+            string existingId = (existing.Id ?? string.Empty).Trim();
+            if (existingId.Length > 0)
+            {
+                baselineById[existingId] = (existing.Url ?? string.Empty).Trim();
+            }
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+        {
+            string id = row.Id.Trim();
+            if (id.Length > 0 && !seenIds.Add(id))
+            {
+                row.ErrorMessage = Tr.ProxyPoolDuplicateIdError(id);
+                continue;
+            }
+
+            var entry = new ProxyPoolEntryDto
+            {
+                Id = id,
+                Name = row.Name.Trim(),
+                Url = row.Url.Trim(),
+                Enabled = row.Enabled,
+                Relay = row.Relay,
+            };
+            row.ErrorMessage = ConfigValidator.ValidateProxyPoolEntry(entry, globalRelay, baselineById);
+        }
+    }
+
     private static void CheckJson(string field, Func<object?> parse, List<ConfigValidationIssue> issues)
     {
         try
@@ -1245,6 +2265,11 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         AcpSessionClient session = GetConnectedSession() ?? throw new InvalidOperationException(Tr.NotConnectedToGateway);
         GatewayConfigDto draft = BuildDraftConfig();
         GatewayConfigDto patchDto = BuildPatchDto();
+        var submittedProxyUrls = new Dictionary<ConfigProxyNodeRowViewModel, string>(ProxyPoolRows.Count);
+        foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+        {
+            submittedProxyUrls[row] = row.Url;
+        }
 
         bool? confirmRemoteLockout = null;
         bool isRemoteSession = Context.ActiveGateway?.Profile.Kind == GatewayProfileKind.RemoteWss ||
@@ -1283,6 +2308,18 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
                 ClearCookieImportKey = false;
                 ApiKey = string.Empty;
                 CookieImportKey = string.Empty;
+                if (patchDto.ProxyPool?.Proxies is not null)
+                {
+                    foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+                    {
+                        if (submittedProxyUrls.TryGetValue(row, out string? submittedUrl) &&
+                            string.Equals(row.Url, submittedUrl, StringComparison.Ordinal))
+                        {
+                            row.ApplySavedUrl(submittedUrl);
+                        }
+                    }
+                }
+
                 RestartRequired = saved.RestartRequired;
             }
             finally
@@ -1290,8 +2327,24 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
                 _applying = false;
             }
 
+            OverlayProxyPoolStatus();
             UpdateDirtyState();
         });
+
+        if (patchDto.ProxyPool is not null)
+        {
+            ProxyPoolStatusDto? refreshedProxyStatus = await TryGetProxyPoolStatusAsync(session, timeoutOverride: ProxyStatusTimeoutOverride).ConfigureAwait(false);
+            if (refreshedProxyStatus is not null && ReferenceEquals(Context.ActiveSession, session))
+            {
+                Context.Dispatcher.Post(() =>
+                {
+                    if (ReferenceEquals(Context.ActiveSession, session))
+                    {
+                        ApplyProxyPoolStatus(refreshedProxyStatus);
+                    }
+                });
+            }
+        }
 
         string detail = saved.RestartRequired
             ? Tr.ConfigRestartRequired
@@ -1358,7 +2411,15 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         OnPropertyChanged(nameof(DefaultAccountBackendIndex));
         OnPropertyChanged(nameof(SafetyThresholdOptions));
         OnPropertyChanged(nameof(DefaultSafetyThresholdIndex));
+        OnPropertyChanged(nameof(ProxyPoolFailoverPolicyOptions));
+        OnPropertyChanged(nameof(ProxyPoolFailoverPolicyIndex));
         OnPropertyChanged(nameof(UnsavedSummaryText));
+        foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
+        {
+            row.RefreshLocalizedTexts();
+        }
+
+        OverlayProxyPoolStatus();
 
         // Validator messages are in the client language.
         if (_loadedConfig is not null)

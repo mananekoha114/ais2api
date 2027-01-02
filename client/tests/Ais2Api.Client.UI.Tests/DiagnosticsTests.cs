@@ -36,6 +36,10 @@ public sealed class DiagnosticsTests
         Assert.Equal(Tr.BrowserPhaseLine("空闲"), diagnostics.BrowserPhaseText);
         Assert.Equal("不使用代理", diagnostics.ProxyModeText);
         Assert.Equal(string.Empty, diagnostics.ProxyErrorText);
+        Assert.True(diagnostics.HasProxyPoolDiagnostics);
+        Assert.Equal(SemanticTone.Critical, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsDegraded(1, 2, 1), diagnostics.ProxyPoolStatusText);
+        Assert.Contains("粘性容灾", diagnostics.ProxyPoolDetailText);
         Assert.Equal("已写回最新 Cookie", diagnostics.CookieRefreshText);
 
         // One row per backend and event, backends in name order; the tooltip says when it last happened.
@@ -67,6 +71,7 @@ public sealed class DiagnosticsTests
 
         Assert.Equal("本机转发代理", diagnostics.ProxyModeText);
         Assert.Equal(Tr.ProxyRelayError("connection refused"), diagnostics.ProxyErrorText);
+        Assert.False(diagnostics.HasProxyPoolDiagnostics);
         Assert.Equal(SemanticTone.Critical, diagnostics.BrowserStatusTone);
         Assert.Empty(diagnostics.RuntimeEngines);
         Assert.False(diagnostics.HasRuntimeEngines);
@@ -115,6 +120,75 @@ public sealed class DiagnosticsTests
 
         diagnostics.NotifyLanguageChanged();
         Assert.Equal("适配器就绪", diagnostics.BrowserStatusText);
+    }
+
+    [Fact]
+    public void ProxyPoolDiagnostics_ClassifiesSuccessCriticalNeutralAndCautionTones()
+    {
+        var (ctx, _, _, _, _, _) = TestContextFactory.Create(static (_, _) => throw new NotSupportedException());
+        var diagnostics = new DiagnosticsViewModel(ctx);
+
+        // Disabled -> Neutral
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = false, FailoverPolicy = "strict", Count = 2, EnabledCount = 2, HealthyCount = 2, UnhealthyCount = 0 },
+        });
+        Assert.Equal(SemanticTone.Neutral, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsDisabled, diagnostics.ProxyPoolStatusText);
+
+        // Enabled and all enabled nodes healthy -> Success
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "strict", Count = 3, EnabledCount = 2, HealthyCount = 2, UnhealthyCount = 0 },
+        });
+        Assert.Equal(SemanticTone.Success, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsHealthy(2, 2), diagnostics.ProxyPoolStatusText);
+
+        // Enabled with any unhealthy node -> Critical (only "no healthy/available" when all enabled nodes are unhealthy)
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "strict", Count = 2, EnabledCount = 2, HealthyCount = 1, UnhealthyCount = 1 },
+        });
+        Assert.Equal(SemanticTone.Critical, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsDegraded(1, 2, 1), diagnostics.ProxyPoolStatusText);
+
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "strict", Count = 2, EnabledCount = 2, HealthyCount = 0, UnhealthyCount = 1 },
+        });
+        Assert.Equal(SemanticTone.Critical, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsDegraded(0, 2, 1), diagnostics.ProxyPoolStatusText);
+        Assert.NotEqual(Tr.ProxyPoolDiagnosticsNoHealthy, diagnostics.ProxyPoolStatusText);
+
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "strict", Count = 2, EnabledCount = 2, HealthyCount = 0, UnhealthyCount = 2 },
+        });
+        Assert.Equal(SemanticTone.Critical, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsNoHealthy, diagnostics.ProxyPoolStatusText);
+
+        // Enabled with 0 healthy and 0 unhealthy (unchecked or no enabled nodes) -> Neutral
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "strict", Count = 2, EnabledCount = 2, HealthyCount = 0, UnhealthyCount = 0 },
+        });
+        Assert.Equal(SemanticTone.Neutral, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsPending(2), diagnostics.ProxyPoolStatusText);
+
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "strict", Count = 1, EnabledCount = 0, HealthyCount = 0, UnhealthyCount = 0 },
+        });
+        Assert.Equal(SemanticTone.Neutral, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsNoEnabled, diagnostics.ProxyPoolStatusText);
+
+        // Enabled with partial healthy and 0 unhealthy (e.g. degraded/unchecked mix) -> Caution
+        diagnostics.ApplyDiagnostics(new DiagnosticsSummaryDto
+        {
+            ProxyPool = new ProxyPoolDiagnosticsDto { Enabled = true, FailoverPolicy = "sticky_failover", Count = 2, EnabledCount = 2, HealthyCount = 1, UnhealthyCount = 0 },
+        });
+        Assert.Equal(SemanticTone.Caution, diagnostics.ProxyPoolStatusTone);
+        Assert.Equal(Tr.ProxyPoolDiagnosticsPartial(1, 2), diagnostics.ProxyPoolStatusText);
     }
 
     [Fact]
