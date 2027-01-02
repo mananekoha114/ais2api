@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 namespace ais2api {
+class ProxyPool;
 namespace browser_detail {
 // Stored cookies (the normalized shape used by the account store) as BiDi
 // storage.setCookie cookies. Partitioned cookies and entries without a name
@@ -27,6 +28,10 @@ json::array cookies_for_host(const json::array &stored, std::string_view host);
 // names an NS_ERROR_* or NSS code): 502 proxy_failed when the proxy is at
 // fault, 502 network_failed when Google is unreachable, nothing otherwise.
 std::optional<Error> firefox_navigation_failure(std::string_view message);
+// The passive ProxyPool failure code for a failed Camoufox navigation, or
+// nothing when the error should not be attributed to the active proxy.
+std::optional<std::string> camoufox_navigation_proxy_error(const Error &error, bool relay_active,
+                                                           bool relay_failed_during_navigation);
 // The loopback port of a "WebDriver BiDi listening on ws://..." line.
 std::optional<unsigned short> bidi_endpoint_port(std::string_view line);
 // Camoufox reads its configuration from CAMOU_CONFIG_1..N. Each piece holds
@@ -68,6 +73,15 @@ std::vector<std::string> proot_arguments(const fs::path &program, const std::vec
                                          const std::vector<fs::path> &binds,
                                          const std::vector<std::pair<std::string, std::string>> &environment,
                                          bool shared_x11 = false);
+// Pure helper classifying whether a Camoufox page-level failure on a resident
+// pool-backed page should record a passive proxy failure and/or drop the page
+// context so the next attempt navigates and obtains an accurate proxy signal.
+struct CamoufoxPageProxyReaction {
+    bool recheck = false;
+    std::optional<std::string> failure_code;
+};
+CamoufoxPageProxyReaction camoufox_page_proxy_reaction(const Error &error, bool from_pool, bool models_call,
+                                                       bool relay_failed);
 } // namespace browser_detail
 // The Camoufox backend (browser_backend "camoufox") running the page bridge
 // over WebDriver BiDi. Each account keeps a Firefox identity generated on this
@@ -75,7 +89,7 @@ std::vector<std::string> proot_arguments(const fs::path &program, const std::vec
 // seed.
 class CamoufoxGateway final : public GenerationBackend {
   public:
-    CamoufoxGateway(const Config &config, Store &store);
+    CamoufoxGateway(const Config &config, Store &store, ProxyPool *proxy_pool = nullptr);
     ~CamoufoxGateway() override;
     void generate(const Request &request, const Account &account, const EventSink &sink,
                   std::stop_token cancel) override;

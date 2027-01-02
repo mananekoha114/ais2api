@@ -50,7 +50,7 @@ inline FailureDecision classify_failure(const Error& error, unsigned attempt, bo
     if (error.status == 400 || error.status == 413 || code == "unsupported_adapter" ||
         code == "consumer_timeout" || code == "invalid_auth_user" || code == "invalid_config" ||
         code == "browser_not_configured" || code == "region_blocked" ||
-        code == "proxy_failed" || code == "proxy_auth_unsupported" ||
+        code == "proxy_failed" || code == "proxy_auth_unsupported" || code == "proxy_pool_exhausted" ||
         code == "generation_timeout" || code == "stream_idle_timeout")
         return {fail};
     // Recognized upstream routing glitches are retried as-is. A first empty

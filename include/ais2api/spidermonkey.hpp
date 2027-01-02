@@ -13,6 +13,7 @@
 
 namespace ais2api {
 class Store;
+class ProxyPool;
 // What the SpiderMonkey backend reads from, and sends as, the AI Studio page.
 // After AIStudio2API's internal/aistudio/runtime_go.go (MIT).
 namespace spidermonkey_detail {
@@ -165,7 +166,7 @@ HostIdentity host_identity(const json::object &config);
 // curl-impersonate sends with Firefox's TLS and HTTP/2 fingerprints.
 class SpiderMonkeyGateway final : public GenerationBackend {
   public:
-    SpiderMonkeyGateway(const Config &config, Store &store);
+    SpiderMonkeyGateway(const Config &config, Store &store, ProxyPool *proxy_pool = nullptr);
     ~SpiderMonkeyGateway() override;
     void generate(const Request &request, const Account &account, const EventSink &sink, std::stop_token cancel) override;
     json::array models(const Account &account, std::stop_token cancel = {}) override;

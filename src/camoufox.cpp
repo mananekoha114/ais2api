@@ -8,6 +8,7 @@
 #include "ais2api/browser.hpp"
 #include "ais2api/console.hpp"
 #include "ais2api/firefox_identity.hpp"
+#include "ais2api/proxy_pool.hpp"
 #include "ais2api/region.hpp"
 #include "ais2api/runtime.hpp"
 #include "ais2api/store.hpp"
@@ -143,6 +144,33 @@ std::optional<Error> browser_detail::firefox_navigation_failure(std::string_view
         return err;
     }
     return std::nullopt;
+}
+
+std::optional<std::string> browser_detail::camoufox_navigation_proxy_error(const Error& error, bool relay_active,
+                                                                           bool relay_failed_during_navigation) {
+    if (error.code == "browser_timeout") return std::string("proxy_timeout");
+    if (error.code == "proxy_failed" || error.code == "proxy_auth_unsupported")
+        return error.network_detail.empty() ? error.code : error.network_detail;
+    if (error.code == "network_failed" && relay_active && relay_failed_during_navigation)
+        return std::string("proxy_failed");
+    return std::nullopt;
+}
+
+browser_detail::CamoufoxPageProxyReaction browser_detail::camoufox_page_proxy_reaction(const Error& error,
+                                                                                       bool from_pool, bool models_call,
+                                                                                       bool relay_failed) {
+    CamoufoxPageProxyReaction reaction;
+    if (!from_pool) return reaction;
+    reaction.recheck = models_call
+                           ? (error.code == "browser_incompatible" || error.code == "browser_timeout")
+                           : (error.upstream_status == 0 &&
+                              (error.code == "upstream_error" || error.code == "upstream_timeout"));
+    if (reaction.recheck && relay_failed) {
+        reaction.failure_code = std::string("proxy_failed");
+    } else if (error.code == "proxy_failed" || error.code == "proxy_auth_unsupported") {
+        reaction.failure_code = error.network_detail.empty() ? error.code : error.network_detail;
+    }
+    return reaction;
 }
 
 std::optional<unsigned short> browser_detail::bidi_endpoint_port(std::string_view line) {
@@ -499,6 +527,7 @@ json::value gpu_json(const std::optional<firefox_identity::Gpu>& gpu) {
 struct CamoufoxGateway::Impl {
     Config config;
     Store& store;
+    ProxyPool* proxy_pool = nullptr;
     std::mutex mutex;
     std::mutex log_sink_mutex;
     GenerationBackend::LogSink log_sink;
@@ -518,6 +547,8 @@ struct CamoufoxGateway::Impl {
     std::string relay_error;
     fs::path root;
     std::string user_context, page, account_id, account_fingerprint;
+    std::string active_proxy_id, active_proxy_url;
+    bool active_proxy_from_pool = false;
     json::array base_template;
     std::string timezone = "UTC";
     bool models_discovered = false;
@@ -551,9 +582,12 @@ struct CamoufoxGateway::Impl {
         std::string digest;  // of the identity as stored
         unsigned seed = 0;
         std::string timezone, locale, tz_env;
+        std::string proxy_url;
+        bool proxy_relay = false;
         bool operator==(const LaunchIdentity& other) const {
             return digest == other.digest && seed == other.seed && timezone == other.timezone &&
-                   locale == other.locale && tz_env == other.tz_env;
+                   locale == other.locale && tz_env == other.tz_env &&
+                   proxy_url == other.proxy_url && proxy_relay == other.proxy_relay;
         }
     };
     std::optional<LaunchIdentity> launched;
@@ -606,12 +640,52 @@ struct CamoufoxGateway::Impl {
         return std::getenv("AIS2API_CAMOUFOX_DEBUG") != nullptr;
 #endif
     }();
-    explicit Impl(const Config& c, Store& s) : config(c), store(s) {}
+    explicit Impl(const Config& c, Store& s, ProxyPool* pool = nullptr) : config(c), store(s), proxy_pool(pool) {}
     ~Impl() { close(); }
+    LaunchIdentity default_launch_identity() const {
+        LaunchIdentity id;
+        id.proxy_url = config.proxy;
+        id.proxy_relay = config.browser_proxy_relay;
+        return id;
+    }
+    ProxyTarget resolve_proxy(const Account& account) {
+        if (proxy_pool) {
+            auto target = proxy_pool->resolve_for_account(account.id, store);
+            if (!target.available)
+                throw Error(503, "proxy_pool_exhausted",
+                            "No healthy proxy is available for this account (" + target.unavailable_reason + ")");
+            return target;
+        }
+        return ProxyTarget{"global", config.proxy, config.browser_proxy_relay, false, true, false, {}};
+    }
+    void note_proxy_success(std::string_view proxy_id, bool from_pool, std::string_view proxy_url) const {
+        if (proxy_pool && from_pool && !proxy_id.empty())
+            proxy_pool->record_success(proxy_id, 0, false, proxy_url);
+    }
+    void note_proxy_failure(std::string_view proxy_id, bool from_pool, std::string_view proxy_url,
+                            std::string_view error_code) const {
+        if (proxy_pool && from_pool && !proxy_id.empty())
+            proxy_pool->record_failure(proxy_id, error_code, 0, false, proxy_url);
+    }
+    void note_proxy_failure(std::string_view proxy_id, bool from_pool, std::string_view proxy_url,
+                            const Error& error) const {
+        if (!proxy_pool || !from_pool || proxy_id.empty()) return;
+        if (error.code == "proxy_failed" || error.code == "proxy_auth_unsupported") {
+            proxy_pool->record_failure(proxy_id,
+                                       error.network_detail.empty() ? std::string_view(error.code)
+                                                                    : std::string_view(error.network_detail),
+                                       0, false, proxy_url);
+        }
+    }
+    void recheck_proxy_on_next_use(bool from_pool) noexcept {
+        if (!from_pool) return;
+        try { dispose_context({}); } catch (...) { close(); }
+    }
     void close() noexcept {
         authorization_cache.clear();
         if (bidi) bidi->close();
         launched.reset(); launched_config = {};
+        active_proxy_id.clear(); active_proxy_url.clear(); active_proxy_from_pool = false;
         bidi.reset(); process.stop();
         stop_display();
         if (relay) { relay_error = relay->last_error(); relay.reset(); }
@@ -760,11 +834,14 @@ struct CamoufoxGateway::Impl {
     // Launches the browser without an identity, under the display mode and
     // preferences an identity launches with, as the Python launcher's
     // host_gpu does.
-    std::optional<firefox_identity::Gpu> host_gpu(std::stop_token token) {
+    std::optional<firefox_identity::Gpu> host_gpu(std::stop_token token, const std::string& proxy_url, bool proxy_relay) {
         check_executable();
         const auto version = firefox_identity::browser_version(browser_directory());
         if (host && host->browser == version && host->headless == config.headless) return host->gpu;
-        ensure_browser(token, {});
+        LaunchIdentity probe_launch;
+        probe_launch.proxy_url = proxy_url;
+        probe_launch.proxy_relay = proxy_relay;
+        ensure_browser(token, probe_launch);
         try {
             open_local_page("<title>ais2api</title>", false, token);
             const auto value = eval(std::string(read_gpu), token);
@@ -794,7 +871,8 @@ struct CamoufoxGateway::Impl {
     // stored with its seed. An account being imported is not stored yet; its
     // identity is generated from the seed the store will assign it, so the
     // account's first launch draws the same one.
-    LaunchIdentity identity_for(const Account& account, std::stop_token token) {
+    LaunchIdentity identity_for(const Account& account, std::stop_token token,
+                                const std::string& proxy_url, bool proxy_relay) {
         BrowserFingerprint fingerprint;
         bool stored = true;
         try {
@@ -806,7 +884,8 @@ struct CamoufoxGateway::Impl {
         }
         LaunchIdentity result{nullptr, {}, fingerprint.seed,
                               fingerprint.timezone.empty() ? host_timezone() : fingerprint.timezone,
-                              fingerprint.locale.empty() ? host_locale() : fingerprint.locale, {}};
+                              fingerprint.locale.empty() ? host_locale() : fingerprint.locale, {},
+                              proxy_url, proxy_relay};
         if (auto tz = region_detail::browser_timezone_env(result.timezone)) result.tz_env = std::move(*tz);
         if (stored && stored_identity && stored_identity->account == account.id && stored_identity->seed == fingerprint.seed) {
             result.identity = stored_identity->identity;
@@ -825,7 +904,7 @@ struct CamoufoxGateway::Impl {
             // Before any launch, so a missing model fails fast.
             const auto model = load_fpgen_model(config.data_dir, pin);
             auto machine = firefox_identity::local_host();
-            machine.gpu = host_gpu(token);
+            machine.gpu = host_gpu(token, proxy_url, proxy_relay);
             const auto generated = firefox_identity::generate(model, pin.tag, machine,
                 browser_detail::identity_salt(store.identity_secret(), account.id, fingerprint.seed),
                 firefox_identity::browser_version(browser_directory()));
@@ -957,9 +1036,9 @@ struct CamoufoxGateway::Impl {
                 launch_config["allowMainWorld"] = true;
             }
             for (const auto& item : base_prefs()) prefs[item.key()] = item.value();
-            if (!config.proxy.empty()) {
-                const auto endpoint = parse_proxy(config.proxy);
-                if (config.browser_proxy_relay) {
+            if (!identity.proxy_url.empty()) {
+                const auto endpoint = parse_proxy(identity.proxy_url);
+                if (identity.proxy_relay) {
                     if (!endpoint || !relay_supports(*endpoint)) throw Error(400, "invalid_config", "browser_proxy_relay needs an http:// or socks5:// proxy URL");
                     relay = std::make_unique<browser_detail::ProxyRelay>();
                     for (const auto& item : proxy_prefs({"http", "127.0.0.1", relay->start(*endpoint)})) prefs[item.key()] = item.value();
@@ -1174,13 +1253,39 @@ struct CamoufoxGateway::Impl {
     }
     void navigate(const std::string& url, std::stop_token token) {
         bidi->clear_channel(bridge_channel, page);
-        const auto reply = bidi->exchange("browsingContext.navigate", {{"context", page}, {"url", url}, {"wait", "interactive"}}, token, 45s, page);
-        if (reply.error.empty()) return;
+        const std::uint64_t relay_failures_before = relay ? relay->failures() : 0;
+        Bidi::Reply reply;
+        try {
+            reply = bidi->exchange("browsingContext.navigate", {{"context", page}, {"url", url}, {"wait", "interactive"}}, token, 45s, page);
+        } catch (const Error& error) {
+            const bool relay_failed = relay && relay->failures() != relay_failures_before;
+            if (const auto code = browser_detail::camoufox_navigation_proxy_error(error, relay != nullptr, relay_failed);
+                code && !code->empty()) {
+                note_proxy_failure(active_proxy_id, active_proxy_from_pool, active_proxy_url, *code);
+            }
+            throw;
+        }
+        if (reply.error.empty()) {
+            note_proxy_success(active_proxy_id, active_proxy_from_pool, active_proxy_url);
+            return;
+        }
         // Without this an unreachable page waits out the identity check and is
         // blamed on the account.
         if (auto failure = browser_detail::firefox_navigation_failure(reply.message)) {
-            if (failure->code == "proxy_failed" && relay)
-                if (const auto detail = relay->last_error(); !detail.empty()) failure = Error(failure->status, failure->code, std::string(failure->what()) + ": " + detail);
+            const bool relay_failed = relay && relay->failures() != relay_failures_before;
+            if (failure->code == "proxy_failed" && relay_failed) {
+                const std::string relay_err = relay->last_error();
+                if (!relay_err.empty()) {
+                    Error enriched(failure->status, failure->code, std::string(failure->what()) + ": " + relay_err);
+                    enriched.phase = failure->phase;
+                    enriched.network_detail = failure->network_detail;
+                    failure = std::move(enriched);
+                }
+            }
+            if (const auto code = browser_detail::camoufox_navigation_proxy_error(*failure, relay != nullptr, relay_failed);
+                code && !code->empty()) {
+                note_proxy_failure(active_proxy_id, active_proxy_from_pool, active_proxy_url, *code);
+            }
             throw *failure;
         }
         // A redirect that superseded the navigation (NS_BINDING_ABORTED) is no
@@ -1189,7 +1294,17 @@ struct CamoufoxGateway::Impl {
     }
     void ensure_account(const Account& account, std::stop_token token, bool bootstrap, bool identity_only = false) {
         phase = "browser_start";
-        ensure_browser(token, identity_for(account, token));
+        const auto target = resolve_proxy(account);
+        try {
+            const auto launch = identity_for(account, token, target.url, target.relay);
+            ensure_browser(token, launch);
+        } catch (const Error& error) {
+            note_proxy_failure(target.proxy_id, target.from_pool, target.url, error);
+            throw;
+        }
+        active_proxy_id = target.proxy_id;
+        active_proxy_url = target.url;
+        active_proxy_from_pool = target.from_pool;
         auto fingerprint = sha256(json::serialize(account.storage_state) + "\n" + account.auth_user + "\n" + account.email);
         bool verified_session = false;
         if (account.id != account_id || fingerprint != account_fingerprint || page.empty()) {
@@ -1336,12 +1451,13 @@ json::object captured_page_session(const CamoufoxGateway& gateway) {
 }
 } // namespace experiment_detail
 
-CamoufoxGateway::CamoufoxGateway(const Config& config, Store& store) : impl_(std::make_unique<Impl>(config, store)) {}
+CamoufoxGateway::CamoufoxGateway(const Config& config, Store& store, ProxyPool* proxy_pool)
+    : impl_(std::make_unique<Impl>(config, store, proxy_pool)) {}
 CamoufoxGateway::~CamoufoxGateway() { drop_experiment_session(this); }
 json::object CamoufoxGateway::verify_runtime(std::stop_token cancel) {
     std::lock_guard lock(impl_->mutex);
     try {
-        impl_->ensure_browser(cancel, {});
+        impl_->ensure_browser(cancel, impl_->default_launch_identity());
         impl_->open_local_page("<title>ais2api</title><textarea autofocus></textarea>", true, cancel);
         auto page = impl_->page_checks(cancel);
         impl_->dispose_context(cancel);
@@ -1357,10 +1473,10 @@ json::object CamoufoxGateway::verify_identity(std::string_view account_id, std::
     try {
         Account account;
         account.id = std::string(account_id);
-        auto identity = impl_->identity_for(account, cancel);
+        auto identity = impl_->identity_for(account, cancel, impl_->config.proxy, impl_->config.browser_proxy_relay);
         // The host's GPU now, which tells whether the identity was generated
         // on another.
-        const auto host = impl_->host_gpu(cancel);
+        const auto host = impl_->host_gpu(cancel, impl_->config.proxy, impl_->config.browser_proxy_relay);
         impl_->ensure_browser(cancel, identity);
         impl_->open_local_page("<title>ais2api</title>", false, cancel);
         // Camoufox registers the identity's voices for the documents after the
@@ -1411,6 +1527,9 @@ bool CamoufoxGateway::release_idle() {
 }
 void CamoufoxGateway::reconfigure(const Config& config) {
     std::lock_guard lock(impl_->mutex);
+    impl_->config.proxy = config.proxy;
+    impl_->config.browser_proxy_relay = config.browser_proxy_relay;
+    impl_->config.proxy_pool = config.proxy_pool;
     impl_->config.model_aliases = config.model_aliases;
     impl_->config.model_defaults = config.model_defaults;
     impl_->config.default_safety_threshold = config.default_safety_threshold;
@@ -1442,12 +1561,14 @@ json::object CamoufoxGateway::diagnostics() {
             identity = impl_->identity_summary(*launched->identity);
         }
     }
+    const std::string& active_proxy_url = launched ? launched->proxy_url : impl_->config.proxy;
+    const bool active_proxy_relay = launched ? launched->proxy_relay : impl_->config.browser_proxy_relay;
     return {{"status", impl_->last_status}, {"phase", impl_->phase}, {"backend", "camoufox"},
         {"bridgeSource", "embedded"}, {"bridgeSha256", browser_detail::embedded_bridge_sha256()},
         {"running", impl_->process.alive()}, {"isolatedContext", !impl_->user_context.empty()}, {"templateCaptured", !impl_->base_template.empty()}, {"modelDiscovery", impl_->models_discovered ? "live_rpc" : "not_loaded"}, {"chunkBytes", 32768},
         {"benefitTier", impl_->current_tier().empty() ? std::string("unknown") : impl_->current_tier()},
         {"cookieRefresh", impl_->cookie_refresh},
-        {"proxy", json::object{{"mode", impl_->config.proxy.empty() ? "none" : impl_->config.browser_proxy_relay ? "relay" : "direct"},
+        {"proxy", json::object{{"mode", active_proxy_url.empty() ? "none" : active_proxy_relay ? "relay" : "direct"},
                                {"relayError", impl_->relay ? impl_->relay->last_error() : impl_->relay_error}}},
         {"fingerprint", std::move(fingerprint)}, {"browser", std::move(browser)}, {"identity", std::move(identity)}};
 }
@@ -1498,13 +1619,26 @@ json::array CamoufoxGateway::models(const Account& account, std::stop_token canc
     std::lock_guard lock(impl_->mutex);
     check_cancel(cancel);
     impl_->ensure_account(account, cancel, false, true);
-    const auto authorization = impl_->authorization(cancel);
-    auto result = impl_->call_bridge(
-        "function(bridge, authUser, authorization) { return bridge.discoverModels(authUser, authorization); }",
-        {account.auth_user, authorization}, cancel, 25s);
-    if (!result.is_array()) incompatible("ListModels returned an unsupported response");
-    impl_->models_discovered = true;
-    return result.as_array();
+    const std::string proxy_id = impl_->active_proxy_id;
+    const std::string proxy_url = impl_->active_proxy_url;
+    const bool from_pool = impl_->active_proxy_from_pool;
+    const std::uint64_t relay_failures_before = impl_->relay ? impl_->relay->failures() : 0;
+    try {
+        const auto authorization = impl_->authorization(cancel);
+        auto result = impl_->call_bridge(
+            "function(bridge, authUser, authorization) { return bridge.discoverModels(authUser, authorization); }",
+            {account.auth_user, authorization}, cancel, 25s);
+        if (!result.is_array()) incompatible("ListModels returned an unsupported response");
+        impl_->models_discovered = true;
+        impl_->note_proxy_success(proxy_id, from_pool, proxy_url);
+        return result.as_array();
+    } catch (const Error& error) {
+        const bool relay_failed = impl_->relay && impl_->relay->failures() != relay_failures_before;
+        const auto reaction = browser_detail::camoufox_page_proxy_reaction(error, from_pool, true, relay_failed);
+        if (reaction.failure_code) impl_->note_proxy_failure(proxy_id, from_pool, proxy_url, *reaction.failure_code);
+        if (reaction.recheck) impl_->recheck_proxy_on_next_use(from_pool);
+        throw;
+    }
 }
 std::string CamoufoxGateway::Impl::ticket(const Request& request, std::stop_token token) {
     phase = "snapshot_ticket";
@@ -1563,8 +1697,21 @@ void CamoufoxGateway::Impl::send(const Request& request, const Account& account,
 void CamoufoxGateway::generate(const Request& request, const Account& account, const EventSink& sink, std::stop_token cancel) {
     std::lock_guard lock(impl_->mutex);
     impl_->ensure_account(account, cancel, true);
-    const auto ticket = impl_->ticket(request, cancel);
-    impl_->send(request, account, ticket, sink, cancel);
+    const std::string proxy_id = impl_->active_proxy_id;
+    const std::string proxy_url = impl_->active_proxy_url;
+    const bool from_pool = impl_->active_proxy_from_pool;
+    const std::uint64_t relay_failures_before = impl_->relay ? impl_->relay->failures() : 0;
+    try {
+        const auto ticket = impl_->ticket(request, cancel);
+        impl_->send(request, account, ticket, sink, cancel);
+        impl_->note_proxy_success(proxy_id, from_pool, proxy_url);
+    } catch (const Error& error) {
+        const bool relay_failed = impl_->relay && impl_->relay->failures() != relay_failures_before;
+        const auto reaction = browser_detail::camoufox_page_proxy_reaction(error, from_pool, false, relay_failed);
+        if (reaction.failure_code) impl_->note_proxy_failure(proxy_id, from_pool, proxy_url, *reaction.failure_code);
+        if (reaction.recheck) impl_->recheck_proxy_on_next_use(from_pool);
+        throw;
+    }
 }
 std::string CamoufoxGateway::experiment_ticket(const Request& request, const Account& account, std::stop_token cancel) {
     std::lock_guard lock(impl_->mutex);
@@ -1604,7 +1751,17 @@ std::string CamoufoxGateway::experiment_collect(const Account& account, const st
     std::lock_guard lock(impl_->mutex);
     auto& impl = *impl_;
     try {
-        impl.ensure_browser(cancel, impl.identity_for(account, cancel));
+        const auto target = impl.resolve_proxy(account);
+        try {
+            const auto launch = impl.identity_for(account, cancel, target.url, target.relay);
+            impl.ensure_browser(cancel, launch);
+        } catch (const Error& error) {
+            impl.note_proxy_failure(target.proxy_id, target.from_pool, target.url, error);
+            throw;
+        }
+        impl.active_proxy_id = target.proxy_id;
+        impl.active_proxy_url = target.url;
+        impl.active_proxy_from_pool = target.from_pool;
         impl.dispose_context(cancel);
         impl.user_context = string_or(impl.bidi->call("browser.createUserContext", {}, cancel), "userContext");
         if (impl.user_context.empty()) incompatible("Browser did not create an isolated context");

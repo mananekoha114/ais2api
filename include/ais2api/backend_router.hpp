@@ -12,6 +12,7 @@
 #include <mutex>
 
 namespace ais2api {
+class ProxyPool;
 // An account's stored browser backend is "auto", "camoufox"
 // or "spidermonkey"; empty means not settled yet. New accounts
 // settle onto "auto" via adopt_backends().
@@ -53,7 +54,7 @@ class BackendRouter final : public GenerationBackend {
     using Factory = std::function<std::unique_ptr<GenerationBackend>(std::string_view backend, const Config &, Store &)>;
     using Readiness = std::function<bool(std::string_view backend, const Config &)>;
     BackendRouter(const Config &config, Store &store, Factory factory = {}, Readiness readiness = {},
-                  std::string platform = {});
+                  std::string platform = {}, ProxyPool *proxy_pool = nullptr);
     ~BackendRouter() override;
     void generate(const Request &, const Account &, const EventSink &, std::stop_token) override;
     json::array models(const Account &, std::stop_token = {}) override;
@@ -70,6 +71,7 @@ class BackendRouter final : public GenerationBackend {
     // For an "auto" account, returns the alternate Firefox backend
     // ("camoufox" <-> "spidermonkey") when compiled in and ready on this host.
     std::optional<std::string_view> alternate_firefox_backend(const Account &account);
+    ProxyPool *proxy_pool() const noexcept { return proxy_pool_; }
     void reconfigure(const Config &) override;
     void set_log_sink(LogSink sink) override;
     void close() override;
@@ -85,6 +87,7 @@ class BackendRouter final : public GenerationBackend {
     Factory factory_;
     Readiness readiness_;
     std::string platform_;
+    ProxyPool *proxy_pool_ = nullptr;
     std::mutex mutex_;
     Config config_;
     LogSink log_sink_;
