@@ -76,4 +76,11 @@ public static class GatewayConfigDefaults
     public const int ProxyPoolFailureThreshold = 3;
     public const int ProxyPoolRecoverySeconds = 300;
     public const int ProxyPoolMaxEntries = 64;
+
+    // logging
+    public const string LoggingLevel = "info";
+    public const string LoggingHttpAudit = "errors";
+    public const int LoggingRotateMb = 8;
+    public const int LoggingKeepFiles = 2;
+    public const bool LoggingMirrorToServiceLog = false;
 }

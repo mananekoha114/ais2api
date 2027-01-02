@@ -554,4 +554,90 @@ public sealed class ValidationAndPathsTests
             Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void ConfigValidator_ValidatesLoggingBounds_AndHotReload()
+    {
+        var baseline = new GatewayConfigDto
+        {
+            Bind = "127.0.0.1",
+            Port = 18451,
+            DataDir = "/tmp/ais2api-data",
+            Logging = new LoggingConfigDto
+            {
+                Level = GatewayConfigDefaults.LoggingLevel,
+                HttpAudit = GatewayConfigDefaults.LoggingHttpAudit,
+                RotateMb = GatewayConfigDefaults.LoggingRotateMb,
+                KeepFiles = GatewayConfigDefaults.LoggingKeepFiles,
+                MirrorToServiceLog = GatewayConfigDefaults.LoggingMirrorToServiceLog,
+            },
+        };
+
+        Assert.True(ConfigValidator.Validate(baseline).IsValid);
+
+        // Valid boundary values.
+        var minBounds = baseline with
+        {
+            Logging = new LoggingConfigDto
+            {
+                Level = "debug",
+                HttpAudit = "off",
+                RotateMb = 1,
+                KeepFiles = 1,
+                MirrorToServiceLog = true,
+            },
+        };
+        var maxBounds = baseline with
+        {
+            Logging = new LoggingConfigDto
+            {
+                Level = "error",
+                HttpAudit = "all",
+                RotateMb = 128,
+                KeepFiles = 10,
+                MirrorToServiceLog = false,
+            },
+        };
+        Assert.True(ConfigValidator.Validate(minBounds).IsValid);
+        Assert.True(ConfigValidator.Validate(maxBounds).IsValid);
+
+        // Hot-reloadable: never triggers RequiresRestart.
+        Assert.False(ConfigValidator.RequiresRestart(baseline, minBounds));
+        Assert.False(ConfigValidator.RequiresRestart(baseline, maxBounds));
+
+        // Invalid enum and out-of-range bounds.
+        var invalidLow = baseline with
+        {
+            Logging = new LoggingConfigDto
+            {
+                Level = "trace",
+                HttpAudit = "headers",
+                RotateMb = 0,
+                KeepFiles = 0,
+                MirrorToServiceLog = false,
+            },
+        };
+        ConfigValidationResult lowResult = ConfigValidator.Validate(invalidLow);
+        Assert.False(lowResult.IsValid);
+        Assert.Contains(lowResult.Issues, i => i.Field == "logging.level");
+        Assert.Contains(lowResult.Issues, i => i.Field == "logging.http_audit");
+        Assert.Contains(lowResult.Issues, i => i.Field == "logging.rotate_mb");
+        Assert.Contains(lowResult.Issues, i => i.Field == "logging.keep_files");
+
+        var invalidHigh = baseline with
+        {
+            Logging = new LoggingConfigDto
+            {
+                Level = "warn",
+                HttpAudit = "errors",
+                RotateMb = 129,
+                KeepFiles = 11,
+                MirrorToServiceLog = true,
+            },
+        };
+        ConfigValidationResult highResult = ConfigValidator.Validate(invalidHigh);
+        Assert.False(highResult.IsValid);
+        Assert.Contains(highResult.Issues, i => i.Field == "logging.rotate_mb");
+        Assert.Contains(highResult.Issues, i => i.Field == "logging.keep_files");
+    }
 }

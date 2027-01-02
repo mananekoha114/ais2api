@@ -59,6 +59,7 @@ beforeEach(() => {
       ...patch,
       limits: { ...config.limits, ...patch.limits },
       ...(patch.cooldown ? { cooldown: { ...config.cooldown, ...patch.cooldown } } : {}),
+      ...(patch.logging ? { logging: { ...config.logging, ...patch.logging } } : {}),
       ...(patch.downloads ? { downloads: { ...config.downloads, ...patch.downloads } } : {}),
       ...(patch.catalogs ? { catalogs: { ...config.catalogs, ...patch.catalogs } } : {}),
       ...(patch.proxy_pool ? { proxy_pool: { ...config.proxy_pool, ...patch.proxy_pool } } : {}),
@@ -979,4 +980,108 @@ it('gates health checks on live config & unsaved edits, warns on degraded/unknow
   await flushPromises()
   expect(toasts.at(-1)).toMatchObject({ severity: 'warning', title: '代理池检测完成' })
   expect(toasts.at(-1)?.message).toContain('降级 1')
+})
+
+it('renders logging defaults cleanly without unsaved changes and marks none as restart-required', async () => {
+  const view = await show()
+  expect(view.text()).toContain('日志')
+  expect(view.get<HTMLSelectElement>('select[id="f-logging.level"]').element.value).toBe('info')
+  expect(view.get<HTMLSelectElement>('select[id="f-logging.http_audit"]').element.value).toBe('errors')
+  expect(view.get<HTMLInputElement>('input[id="f-logging.rotate_mb"]').element.value).toBe('8')
+  expect(view.get<HTMLInputElement>('input[id="f-logging.keep_files"]').element.value).toBe('2')
+  expect(view.get<HTMLInputElement>('input[aria-label="镜像写入 service.log"]').element.checked).toBe(false)
+  expect(view.text()).toContain('service.log')
+  expect(view.find('.save-bar').exists()).toBe(false)
+
+  const loggingSection = view.findAll('section.settings-group').find((s) => s.find('h3').text() === '日志')!
+  expect(loggingSection.find('.badge.outline').exists()).toBe(false)
+  expect(loggingSection.text()).not.toContain('不落盘')
+  expect(loggingSection.text()).toContain('期间产生的日志仍会写入日志文件')
+})
+
+it('validates logging rotate_mb (1..128) and keep_files (1..10), tracks dirty count, and sends hot-reload partial PATCH', async () => {
+  config.logging = {
+    level: 'info',
+    http_audit: 'errors',
+    rotate_mb: 8,
+    keep_files: 2,
+    mirror_to_service_log: false,
+  }
+  const view = await show()
+  const levelSelect = () => view.get<HTMLSelectElement>('select[id="f-logging.level"]')
+  const auditSelect = () => view.get<HTMLSelectElement>('select[id="f-logging.http_audit"]')
+  const rotateMb = () => view.get<HTMLInputElement>('input[id="f-logging.rotate_mb"]')
+  const keepFiles = () => view.get<HTMLInputElement>('input[id="f-logging.keep_files"]')
+  const mirrorToggle = () => view.get<HTMLInputElement>('input[aria-label="镜像写入 service.log"]')
+
+  // Validate rotate_mb bounds (1..128)
+  for (const invalid of ['0', '-1', '129', '8.5', '']) {
+    await rotateMb().setValue(invalid)
+    expect(rotateMb().attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+  await rotateMb().setValue('1')
+  expect(rotateMb().attributes('aria-invalid')).toBeUndefined()
+  await rotateMb().setValue('128')
+  expect(rotateMb().attributes('aria-invalid')).toBeUndefined()
+  await rotateMb().setValue('32')
+  expect(rotateMb().attributes('aria-invalid')).toBeUndefined()
+
+  // Validate keep_files bounds (1..10)
+  for (const invalid of ['0', '-2', '11', '2.5', '']) {
+    await keepFiles().setValue(invalid)
+    expect(keepFiles().attributes('aria-invalid')).toBe('true')
+    expect(saveButton().element.disabled).toBe(true)
+  }
+  await keepFiles().setValue('1')
+  expect(keepFiles().attributes('aria-invalid')).toBeUndefined()
+  await keepFiles().setValue('10')
+  expect(keepFiles().attributes('aria-invalid')).toBeUndefined()
+  await keepFiles().setValue('5')
+  expect(keepFiles().attributes('aria-invalid')).toBeUndefined()
+
+  await levelSelect().setValue('warn')
+  await auditSelect().setValue('all')
+  await mirrorToggle().setValue(true)
+
+  expect(saveButton().element.disabled).toBe(false)
+  expect(view.get('.save-bar').text()).toContain('5 项未保存的更改')
+
+  const validate = view.findAll('button').find((button) => button.text() === '校验')!
+  await validate.trigger('click')
+  await flushPromises()
+  expect(backend.post).toHaveBeenCalledWith('/config/validate', {
+    logging: {
+      level: 'warn',
+      http_audit: 'all',
+      rotate_mb: 32,
+      keep_files: 5,
+      mirror_to_service_log: true,
+    },
+  })
+  expect(view.text()).toContain('校验通过，保存后立即生效')
+
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    logging: {
+      level: 'warn',
+      http_audit: 'all',
+      rotate_mb: 32,
+      keep_files: 5,
+      mirror_to_service_log: true,
+    },
+  })
+  expect(toasts.at(-1)).toMatchObject({ severity: 'success', title: '配置已保存并生效' })
+  expect(view.text()).not.toContain('有已保存但尚未生效的配置')
+  expect(view.find('.save-bar').exists()).toBe(false)
+
+  // Partial PATCH sends only the single changed logging field
+  await levelSelect().setValue('error')
+  expect(view.get('.save-bar').text()).toContain('1 项未保存的更改')
+  await saveButton().trigger('click')
+  await flushPromises()
+  expect(backend.patch).toHaveBeenLastCalledWith('/config', {
+    logging: { level: 'error' },
+  })
 })

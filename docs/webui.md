@@ -27,9 +27,9 @@ GitHub CI 的 Windows、Ubuntu、Debian 与 Termux 运行包均启用 WebUI。
 | `/models` | 模型 | 已保存的发现结果、保存时间与手动刷新 |
 | `/keys` | API 密钥 | 设置/轮换/清空配置密钥，创建与撤销托管密钥，查看接入地址 |
 | `/stats` | 用量统计 | 统计概览、时间趋势图、逐次请求记录与 USD 估算费用 |
-| `/logs` | 日志 | 全部日志来源的历史与实时流，支持级别与分类筛选、请求/账号链路聚焦，以及脱敏或原始导出 |
-| `/config` | 服务配置 | 写入服务端 `config.json` 的全部网关配置：网络与推理 CORS（`api_origins`）、默认账号后端（`default_account_backend`）与自动切换时长（`backend_failover_seconds`）、搜索变体与默认安全阈值（`expose_search_variants`、`default_safety_threshold`）、下载镜像与离线目录（`downloads.github_mirror`、`catalogs.pricing_url`/`quota_url`）、按账号代理池（`proxy_pool` 配置、节点增删与按需健康检查）、请求明细保留天数（`request_retention_days`）、全套 `limits.*` / `cooldown.*`（含 `terms_seconds`）与 `model_defaults["*"]` 通配默认等 |
-| `/diagnostics` | 诊断 | 构建模式（正式版或开发版）、浏览器适配阶段、当前指纹、模型发现、Cookie 写回状态、代理池安全汇总（启用状态、策略、节点总数/启用数/健康数/异常数，不含地址与凭据）、按后端统计（403、跳转登录页、各类冷却、需要同意条款、会话重建与浏览器重启），导出只含安全字段的诊断报告 |
+| `/logs` | 日志 | 全部日志来源的历史与实时流，支持级别与分类筛选、请求/账号链路聚焦、顶部「限时调试日志」控制条（5/10/30 分钟一键开启、倒计时与立即关闭），以及脱敏或原始导出 |
+| `/config` | 服务配置 | 写入服务端 `config.json` 的全部网关配置：网络与推理 CORS（`api_origins`）、默认账号后端（`default_account_backend`）与自动切换时长（`backend_failover_seconds`）、搜索变体与默认安全阈值（`expose_search_variants`、`default_safety_threshold`）、下载镜像与离线目录（`downloads.github_mirror`、`catalogs.pricing_url`/`quota_url`）、按账号代理池（`proxy_pool` 配置、节点增删与按需健康检查）、日志策略（`logging.*` 5 项热更新配置）、请求明细保留天数（`request_retention_days`）、全套 `limits.*` / `cooldown.*`（含 `terms_seconds`）与 `model_defaults["*"]` 通配默认等 |
+| `/diagnostics` | 诊断 | 构建模式（正式版或开发版）、顶部「限时调试日志」控制条（与日志页保持一致）、浏览器适配阶段、当前指纹、模型发现、Cookie 写回状态、代理池安全汇总（启用状态、策略、节点总数/启用数/健康数/异常数，不含地址与凭据）、按后端统计（403、跳转登录页、各类冷却、需要同意条款、会话重建与浏览器重启），导出只含安全字段的诊断报告 |
 | `/settings` | 设置 | **当前浏览器本地会话偏好**（外观主题、后端连接地址、记住会话密钥），并引导前往“服务配置”（`/config`）管理服务端 `admin_key` 与全局配置 |
 
 控制台通过同源的 `/api/admin/v1` 调用管理 API，无需配置跨域来源。
@@ -38,7 +38,7 @@ GitHub CI 的 Windows、Ubuntu、Debian 与 Termux 运行包均启用 WebUI。
 
 清单按账号保存，读取所有现存账号中最近保存的发现清单（已删除账号的记录会被忽略）；仅当没有任何现存账号拥有已保存清单时，才回退到显式配置的 `configured_models` 备用模型或空列表。
 
-修改需要重启的配置（仅 7 项：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`）后，页面会显示“已保存，重启后生效”；其余字段（含 `proxy_pool`、`limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及全部新增配置）均支持热更新。保存前前端会同步校验 `relay_bytes <= object_bytes`、`admission_memory_bytes >= request_bytes`、`api_origins`、下载镜像与目录 URL 合法性（`catalogs.*` 留空即表示离线模式），且关闭 `continuation_retry_enabled` 时会自动禁用 `limits.max_continuation_retries`（支持 `0–16`）。存在待重启配置时，轮换或清空配置密钥也只会写入待重启配置，页面会明确说明旧密钥在重启前仍然有效。
+修改需要重启的配置（仅 7 项：`bind`、`port`、`data_dir`、`browser_executable`、`proxy`、`browser_proxy_relay`、`headless`）后，页面会显示“已保存，重启后生效”；其余字段（含 `proxy_pool`、`logging`、`limits.generation_seconds`、`limits.stream_idle_seconds`、`limits.object_bytes`、`limits.relay_bytes` 及全部新增配置）均支持热更新。保存前前端会同步校验 `relay_bytes <= object_bytes`、`admission_memory_bytes >= request_bytes`、`api_origins`、下载镜像与目录 URL 合法性（`catalogs.*` 留空即表示离线模式），且关闭 `continuation_retry_enabled` 时会自动禁用 `limits.max_continuation_retries`（支持 `0–16`）。存在待重启配置时，轮换或清空配置密钥也只会写入待重启配置，页面会明确说明旧密钥在重启前仍然有效。
 
 “设置”（`/settings`）与“服务配置”（`/config`）职责清晰分离：“设置”仅保存当前浏览器的本地外观与连接偏好，并引导用户前往“服务配置”；网关服务本身的 `admin_key` 与各项运行配置统一在“服务配置”中管理。
 
@@ -47,6 +47,11 @@ GitHub CI 的 Windows、Ubuntu、Debian 与 Termux 运行包均启用 WebUI。
 - **服务配置（`/config`）**：支持热编辑 `proxy_pool` 总开关、故障切换策略（`strict` / `sticky_failover`）、健康检查间隔/超时/探测 URL、失败阈值、恢复秒数以及最多 64 个代理节点（含单节点启停与 `relay` 覆盖）。节点 URL 在读取时自动脱敏，未改动主机与端口的既有节点保存时会自动保留服务端存储的凭据；页面同时展示各节点实时健康状态、延迟、最近错误与绑定账号数，并支持触发单节点或全池主动健康检查（调用 `/api/admin/v1/proxies` 与 `/api/admin/v1/proxies/check`）。
 - **账号管理（`/accounts`）**：每个账号显示当前出口代理状态（`proxy_status`）、实际生效节点（`effective_proxy_id`）及固定/自动标识，可通过下拉菜单将账号固定到指定代理池节点、`direct`（直连）、`global`（全局代理），或取消固定恢复自动粘性分配（调用 `PATCH /api/admin/v1/accounts/{id}`）。
 - **诊断（`/diagnostics`）**：展示代理池安全汇总（启用状态、策略、节点总数/启用数/健康数/异常数），导出的安全诊断报告同样只含该 6 字段汇总，绝不含主机名、端口或凭据。
+
+### 日志策略与限时调试日志
+
+- **服务配置（`/config` → 「日志」分组）**：提供 5 项热更新设置——默认日志级别（`logging.level`）、HTTP 审计范围（`logging.http_audit`）、单文件轮转上限（`logging.rotate_mb`，1–128 MiB）、保留历史文件数（`logging.keep_files`，1–10 份）与是否镜像写入 `service.log`（`logging.mirror_to_service_log`，默认关闭），保存后立即生效、不触发重启提示。
+- **日志（`/logs`）与诊断（`/diagnostics`）顶部「限时调试日志」控制条**：提供 `5 分钟` / `10 分钟` / `30 分钟` 一键开启按钮、实时倒计时与生效/配置级别对比，以及「立即关闭」按钮（调用 `POST /api/admin/v1/diagnostics/debug-logging`）。调试窗口仅在网关内存中生效、不修改 `config.json`，到期自动恢复且不记录请求体与 Cookie。
 
 ### 用量统计
 

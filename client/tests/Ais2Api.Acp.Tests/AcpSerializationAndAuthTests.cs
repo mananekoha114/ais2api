@@ -607,6 +607,100 @@ public sealed class AcpSerializationAndAuthTests
         Assert.Contains("\"proxy_id\":\"us-west\"", JsonSerializer.Serialize(new ProxyCheckRequest { ProxyId = "us-west" }, AcpJsonContext.Default.ProxyCheckRequest));
     }
 
+    [Fact]
+    public void LoggingConfigAndDebugLoggingDtos_RoundTripAndOmitNullDurations()
+    {
+        Assert.Equal("domain.diagnostics.debug_logging", AcpMethods.DiagnosticsDebugLogging);
+        Assert.Equal("diagnostics.debug_logging.changed", AcpTopics.DiagnosticsDebugLoggingChanged);
+
+        // LoggingConfigDto round-trip inside GatewayConfigDto.
+        var cfg = new GatewayConfigDto
+        {
+            Logging = new LoggingConfigDto
+            {
+                Level = "warn",
+                HttpAudit = "all",
+                RotateMb = 32,
+                KeepFiles = 5,
+                MirrorToServiceLog = true,
+            },
+        };
+        string cfgJson = JsonSerializer.Serialize(cfg, AcpJsonContext.Default.GatewayConfigDto);
+        Assert.Contains("\"logging\":{", cfgJson);
+        Assert.Contains("\"level\":\"warn\"", cfgJson);
+        Assert.Contains("\"http_audit\":\"all\"", cfgJson);
+        Assert.Contains("\"rotate_mb\":32", cfgJson);
+        Assert.Contains("\"keep_files\":5", cfgJson);
+        Assert.Contains("\"mirror_to_service_log\":true", cfgJson);
+
+        GatewayConfigDto? decodedCfg = JsonSerializer.Deserialize(cfgJson, AcpJsonContext.Default.GatewayConfigDto);
+        Assert.NotNull(decodedCfg?.Logging);
+        Assert.Equal("warn", decodedCfg!.Logging!.Level);
+        Assert.Equal("all", decodedCfg.Logging.HttpAudit);
+        Assert.Equal(32, decodedCfg.Logging.RotateMb);
+        Assert.Equal(5, decodedCfg.Logging.KeepFiles);
+        Assert.True(decodedCfg.Logging.MirrorToServiceLog);
+
+        // DebugLoggingRequest: disable MUST NOT emit null duration fields!
+        string disableJson = JsonSerializer.Serialize(
+            new DebugLoggingRequest { Enabled = false },
+            AcpJsonContext.Default.DebugLoggingRequest);
+        Assert.Equal("{\"enabled\":false}", disableJson);
+        Assert.DoesNotContain("duration_minutes", disableJson);
+        Assert.DoesNotContain("duration_seconds", disableJson);
+
+        string enableMinJson = JsonSerializer.Serialize(
+            new DebugLoggingRequest { Enabled = true, DurationMinutes = 10 },
+            AcpJsonContext.Default.DebugLoggingRequest);
+        Assert.Equal("{\"enabled\":true,\"duration_minutes\":10}", enableMinJson);
+        Assert.DoesNotContain("duration_seconds", enableMinJson);
+
+        string enableSecJson = JsonSerializer.Serialize(
+            new DebugLoggingRequest { Enabled = true, DurationSeconds = 120 },
+            AcpJsonContext.Default.DebugLoggingRequest);
+        Assert.Equal("{\"enabled\":true,\"duration_seconds\":120}", enableSecJson);
+        Assert.DoesNotContain("duration_minutes", enableSecJson);
+
+        // DebugLoggingStateDto & DebugLoggingChangedEventDto round-trip.
+        const string eventWire = """
+            {"active":true,"started_at_ms":1764345600000,"expires_at_ms":1764346200000,"duration_seconds":600,"remaining_seconds":599,"effective_level":"debug","configured_level":"info","effective_http_audit":"all","configured_http_audit":"errors","reason":"manual"}
+            """;
+        DebugLoggingChangedEventDto? evt = JsonSerializer.Deserialize(eventWire, AcpJsonContext.Default.DebugLoggingChangedEventDto);
+        Assert.NotNull(evt);
+        Assert.True(evt!.Active);
+        Assert.Equal(1764345600000L, evt.StartedAtMs);
+        Assert.Equal(1764346200000L, evt.ExpiresAtMs);
+        Assert.Equal(600L, evt.DurationSeconds);
+        Assert.Equal(599L, evt.RemainingSeconds);
+        Assert.Equal("debug", evt.EffectiveLevel);
+        Assert.Equal("info", evt.ConfiguredLevel);
+        Assert.Equal("all", evt.EffectiveHttpAudit);
+        Assert.Equal("errors", evt.ConfiguredHttpAudit);
+        Assert.Equal("manual", evt.Reason);
+
+        DebugLoggingStateDto state = evt.ToState();
+        string stateJson = JsonSerializer.Serialize(state, AcpJsonContext.Default.DebugLoggingStateDto);
+        DebugLoggingStateDto? decodedState = JsonSerializer.Deserialize(stateJson, AcpJsonContext.Default.DebugLoggingStateDto);
+        Assert.Equal(state, decodedState);
+
+        // StatusDto and DiagnosticsSummaryDto extensions.
+        const string statusWire = """
+            {"running":true,"debug_logging_active":true,"debug_logging_remaining_seconds":420}
+            """;
+        StatusDto? status = JsonSerializer.Deserialize(statusWire, AcpJsonContext.Default.StatusDto);
+        Assert.True(status!.DebugLoggingActive);
+        Assert.Equal(420L, status.DebugLoggingRemainingSeconds);
+
+        const string diagWire = """
+            {"version":"0.3.0","debug_logging":{"active":false,"started_at_ms":0,"expires_at_ms":0,"duration_seconds":0,"remaining_seconds":0,"effective_level":"info","configured_level":"info","effective_http_audit":"errors","configured_http_audit":"errors"}}
+            """;
+        DiagnosticsSummaryDto? diag = JsonSerializer.Deserialize(diagWire, AcpJsonContext.Default.DiagnosticsSummaryDto);
+        Assert.NotNull(diag?.DebugLogging);
+        Assert.False(diag!.DebugLogging!.Active);
+        Assert.Equal("info", diag.DebugLogging.ConfiguredLevel);
+        Assert.Equal("errors", diag.DebugLogging.ConfiguredHttpAudit);
+    }
+
     private static string? FindClientDirectoryBuildProps()
     {
         for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

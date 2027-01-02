@@ -703,6 +703,54 @@
           </c:SettingsCard>
         </StackPanel>
 
+        <!-- Logging (hot-reloadable) -->
+        <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionLogging}" />
+        <StackPanel Spacing="4">
+          <c:SettingsCard Icon="document_text"
+                          Header="{x:Static l:Tr.LoggingLevelHeader}"
+                          Description="{x:Static l:Tr.LoggingLevelDescription}"
+                          ErrorText="{Binding FieldErrors[logging_level]}">
+            <ComboBox Classes="field"
+                      Width="280"
+                      ItemsSource="{Binding LoggingLevelOptions}"
+                      SelectedIndex="{Binding LoggingLevelIndex}"
+                      AutomationProperties.Name="{x:Static l:Tr.LoggingLevelHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="pulse"
+                          Header="{x:Static l:Tr.LoggingHttpAuditHeader}"
+                          Description="{x:Static l:Tr.LoggingHttpAuditDescription}"
+                          ErrorText="{Binding FieldErrors[logging_http_audit]}">
+            <ComboBox Classes="field"
+                      Width="280"
+                      ItemsSource="{Binding LoggingHttpAuditOptions}"
+                      SelectedIndex="{Binding LoggingHttpAuditIndex}"
+                      AutomationProperties.Name="{x:Static l:Tr.LoggingHttpAuditHeader}" />
+          </c:SettingsCard>
+          <c:SettingsCard Icon="database"
+                          Header="{x:Static l:Tr.LoggingRotateMbHeader}"
+                          Description="{x:Static l:Tr.LoggingRotateMbDescription}"
+                          ErrorText="{Binding FieldErrors[logging_rotate_mb]}">
+            <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+              <NumericUpDown Classes="number" Minimum="1" Maximum="128" Value="{Binding LoggingRotateMb}" AutomationProperties.Name="{x:Static l:Tr.LoggingRotateMbHeader}" />
+              <TextBlock Text="{x:Static l:Tr.UnitMiB}" />
+            </StackPanel>
+          </c:SettingsCard>
+          <c:SettingsCard Icon="history"
+                          Header="{x:Static l:Tr.LoggingKeepFilesHeader}"
+                          Description="{x:Static l:Tr.LoggingKeepFilesDescription}"
+                          ErrorText="{Binding FieldErrors[logging_keep_files]}">
+            <StackPanel Classes="unit field" Orientation="Horizontal" Spacing="8">
+              <NumericUpDown Classes="number" Minimum="1" Maximum="10" Value="{Binding LoggingKeepFiles}" AutomationProperties.Name="{x:Static l:Tr.LoggingKeepFilesHeader}" />
+              <TextBlock Text="{x:Static l:Tr.UnitFiles}" />
+            </StackPanel>
+          </c:SettingsCard>
+          <c:SettingsCard Icon="arrow_sync"
+                          Header="{x:Static l:Tr.LoggingMirrorToServiceLogHeader}"
+                          Description="{x:Static l:Tr.LoggingMirrorToServiceLogDescription}">
+            <ToggleSwitch IsChecked="{Binding LoggingMirrorToServiceLog}" AutomationProperties.Name="{x:Static l:Tr.LoggingMirrorToServiceLogHeader}" />
+          </c:SettingsCard>
+        </StackPanel>
+
         <!-- Models and quotas -->
         <TextBlock Classes="section" Text="{x:Static l:Tr.ConfigSectionModels}" />
         <StackPanel Spacing="4">

@@ -413,6 +413,15 @@ public sealed record ProxyPoolConfigDto
     public List<ProxyPoolEntryDto>? Proxies { get; init; }
 }
 
+public sealed record LoggingConfigDto
+{
+    public string? Level { get; init; }
+    public string? HttpAudit { get; init; }
+    public int? RotateMb { get; init; }
+    public int? KeepFiles { get; init; }
+    public bool? MirrorToServiceLog { get; init; }
+}
+
 public sealed record GatewayConfigDto
 {
     public int? Version { get; init; }
@@ -446,6 +455,7 @@ public sealed record GatewayConfigDto
     public DownloadsConfigDto? Downloads { get; init; }
     public CatalogsConfigDto? Catalogs { get; init; }
     public ProxyPoolConfigDto? ProxyPool { get; init; }
+    public LoggingConfigDto? Logging { get; init; }
     public string? AdminKey { get; init; }
     public List<string>? AdminOrigins { get; init; }
     public List<string>? ApiOrigins { get; init; }
@@ -583,6 +593,58 @@ public sealed record ProxyPoolDiagnosticsDto
     public int UnhealthyCount { get; init; }
 }
 
+public sealed record DebugLoggingStateDto
+{
+    public bool Active { get; init; }
+    public long StartedAtMs { get; init; }
+    public long ExpiresAtMs { get; init; }
+    public long DurationSeconds { get; init; }
+    public long RemainingSeconds { get; init; }
+    public string EffectiveLevel { get; init; } = string.Empty;
+    public string ConfiguredLevel { get; init; } = string.Empty;
+    public string EffectiveHttpAudit { get; init; } = string.Empty;
+    public string ConfiguredHttpAudit { get; init; } = string.Empty;
+}
+
+public sealed record DebugLoggingRequest
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Enabled { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DurationMinutes { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DurationSeconds { get; init; }
+}
+
+public sealed record DebugLoggingChangedEventDto
+{
+    public bool Active { get; init; }
+    public long StartedAtMs { get; init; }
+    public long ExpiresAtMs { get; init; }
+    public long DurationSeconds { get; init; }
+    public long RemainingSeconds { get; init; }
+    public string EffectiveLevel { get; init; } = string.Empty;
+    public string ConfiguredLevel { get; init; } = string.Empty;
+    public string EffectiveHttpAudit { get; init; } = string.Empty;
+    public string ConfiguredHttpAudit { get; init; } = string.Empty;
+    public string Reason { get; init; } = string.Empty;
+
+    public DebugLoggingStateDto ToState() => new()
+    {
+        Active = Active,
+        StartedAtMs = StartedAtMs,
+        ExpiresAtMs = ExpiresAtMs,
+        DurationSeconds = DurationSeconds,
+        RemainingSeconds = RemainingSeconds,
+        EffectiveLevel = EffectiveLevel,
+        ConfiguredLevel = ConfiguredLevel,
+        EffectiveHttpAudit = EffectiveHttpAudit,
+        ConfiguredHttpAudit = ConfiguredHttpAudit,
+    };
+}
+
 public sealed record DiagnosticsSummaryDto
 {
     public string? Version { get; init; }
@@ -592,4 +654,5 @@ public sealed record DiagnosticsSummaryDto
     public BackendEventsDto? Events { get; init; }
     public RuntimeDiagnosticsDto? Runtime { get; init; }
     public ProxyPoolDiagnosticsDto? ProxyPool { get; init; }
+    public DebugLoggingStateDto? DebugLogging { get; init; }
 }

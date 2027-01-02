@@ -266,11 +266,17 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         ClientSettings settings = context.Settings.Current;
         _wrapLines = settings.LogWrapLines;
         _logFontSize = Math.Clamp(settings.LogFontSize, ClientSettingValues.MinLogFontSize, ClientSettingValues.MaxLogFontSize);
+        DebugLogging = new DebugLoggingControlViewModel(context, GetConnectedSession);
         context.Settings.Changed += OnClientSettingsChanged;
         RebuildSourceOptions();
     }
 
     public override string Title => Tr.LogsTitle;
+
+    public DebugLoggingControlViewModel DebugLogging { get; }
+
+    public void HandleDebugLoggingChangedEvent(AcpEventPushEnvelope envelope, AcpSessionClient? sourceSession = null) =>
+        DebugLogging.HandleEvent(envelope, sourceSession);
 
     public ObservableCollection<LogSourceOption> Sources { get; } = [];
     public RangeObservableCollection<LogLineViewModel> VisibleLines { get; } = [];
@@ -659,22 +665,38 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
     public override async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
+        DebugLogging.SetPageVisible(Context.Visibility.IsVisibleInForeground);
         await RefreshSourcesAsync().ConfigureAwait(false);
         if (IsLocalSource)
         {
             Context.Dispatcher.Post(LoadClientEvents);
-            return;
         }
-
-        if (GetConnectedSession() is not null && !IsStreaming)
+        else if (GetConnectedSession() is not null && !IsStreaming)
         {
             await StartTailAsync().ConfigureAwait(false);
         }
+
+        try
+        {
+            await DebugLogging.RefreshAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Page activation was cancelled before the optional debug_logging query completed.
+        }
     }
 
-    public Task RefreshAsync() => RefreshSourcesAsync();
+    public async Task RefreshAsync()
+    {
+        await RefreshSourcesAsync().ConfigureAwait(false);
+        await DebugLogging.RefreshAsync().ConfigureAwait(false);
+    }
 
-    public override Task DeactivateAsync() => StopTailAsync();
+    public override Task DeactivateAsync()
+    {
+        DebugLogging.SetPageVisible(false);
+        return StopTailAsync();
+    }
 
     public static string MapTailRequestSource(string? sourceId) =>
         string.IsNullOrWhiteSpace(sourceId) || string.Equals(sourceId.Trim(), JournalSourceId, StringComparison.OrdinalIgnoreCase)
@@ -1944,6 +1966,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
         RebuildSourceOptions();
         UpdateLineCountSummary();
         UpdateSelectedLineDetails();
+        DebugLogging.OnLanguageChanged();
     }
 
     private static bool IsDuplicateRawJournal(LogSourceDto source) =>
@@ -2088,6 +2111,7 @@ public sealed partial class LogsViewModel : ModuleViewModelBase, IRefreshable, I
 
         batchTimer?.Dispose();
         keywordTimer?.Dispose();
+        DebugLogging.Dispose();
 
         await StopTailAsync().ConfigureAwait(false);
     }

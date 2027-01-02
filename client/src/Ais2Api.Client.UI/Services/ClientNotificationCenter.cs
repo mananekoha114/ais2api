@@ -836,25 +836,39 @@ public sealed class ClientNotificationCenter : IDisposable
         };
     }
 
-    private static async Task SubscribeStandardTopicsSafeAsync(AcpSessionClient session)
+    internal static async Task SubscribeStandardTopicsSafeAsync(AcpSessionClient session)
     {
+        if (session.State != AcpConnectionState.Connected || session.PasswordChangeRequired)
+        {
+            return;
+        }
+
         try
         {
-            if (session.State == AcpConnectionState.Connected && !session.PasswordChangeRequired)
-            {
-                await session.SubscribeEventsAsync(
-                [
-                    AcpTopics.ServiceState,
-                    AcpTopics.RequestLive,
-                    AcpTopics.AccountState,
-                    AcpTopics.OperationProgress,
-                    AcpTopics.ConfigChanged,
-                ]).ConfigureAwait(false);
-            }
+            await session.SubscribeEventsAsync(
+            [
+                AcpTopics.ServiceState,
+                AcpTopics.RequestLive,
+                AcpTopics.AccountState,
+                AcpTopics.OperationProgress,
+                AcpTopics.ConfigChanged,
+            ]).ConfigureAwait(false);
         }
         catch
         {
-            // Best-effort subscription for mocks or restricted sessions.
+            // Best-effort subscription for mocks or restricted default-password sessions.
+            return;
+        }
+
+        try
+        {
+            // Subscribe optional newer topics separately so older gateways that reject unknown topics
+            // with 400 invalid_topic still retain the 5 core topics in _subscribedTopics for reconnect.
+            await session.SubscribeEventsAsync([AcpTopics.DiagnosticsDebugLoggingChanged]).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Older gateways without diagnostics.debug_logging.changed simply stay quiet.
         }
     }
 

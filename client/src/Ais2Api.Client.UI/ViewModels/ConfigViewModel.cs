@@ -350,6 +350,21 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         "sticky_failover",
     ];
 
+    public static readonly string[] LoggingLevelValues =
+    [
+        "debug",
+        "info",
+        "warn",
+        "error",
+    ];
+
+    public static readonly string[] LoggingHttpAuditValues =
+    [
+        "off",
+        "errors",
+        "all",
+    ];
+
     // Changes of these properties revalidate the draft and refresh dirty tracking once a configuration is loaded.
     private static readonly HashSet<string> DraftProperties = new(StringComparer.Ordinal)
     {
@@ -361,6 +376,8 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         nameof(ProxyPoolEnabled), nameof(ProxyPoolFailoverPolicy),
         nameof(ProxyPoolHealthCheckIntervalSeconds), nameof(ProxyPoolHealthCheckTimeoutSeconds),
         nameof(ProxyPoolHealthCheckUrl), nameof(ProxyPoolFailureThreshold), nameof(ProxyPoolRecoverySeconds),
+        nameof(LoggingLevel), nameof(LoggingHttpAudit),
+        nameof(LoggingRotateMb), nameof(LoggingKeepFiles), nameof(LoggingMirrorToServiceLog),
         nameof(GithubMirror), nameof(PricingUrl), nameof(QuotaUrl),
         nameof(IgnoreUnsupportedParameters), nameof(SearchModelDropFunctions), nameof(ExposeSearchVariants),
         nameof(DefaultSafetyThreshold), nameof(ContinuationRetryEnabled),
@@ -426,6 +443,45 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         }
     }
 
+    public IReadOnlyList<string> LoggingLevelOptions =>
+    [
+        Tr.LoggingLevelDebug,
+        Tr.LoggingLevelInfo,
+        Tr.LoggingLevelWarn,
+        Tr.LoggingLevelError,
+    ];
+
+    public int LoggingLevelIndex
+    {
+        get => Array.IndexOf(LoggingLevelValues, LoggingLevel);
+        set
+        {
+            if (value >= 0 && value < LoggingLevelValues.Length)
+            {
+                LoggingLevel = LoggingLevelValues[value];
+            }
+        }
+    }
+
+    public IReadOnlyList<string> LoggingHttpAuditOptions =>
+    [
+        Tr.LoggingHttpAuditOff,
+        Tr.LoggingHttpAuditErrors,
+        Tr.LoggingHttpAuditAll,
+    ];
+
+    public int LoggingHttpAuditIndex
+    {
+        get => Array.IndexOf(LoggingHttpAuditValues, LoggingHttpAudit);
+        set
+        {
+            if (value >= 0 && value < LoggingHttpAuditValues.Length)
+            {
+                LoggingHttpAudit = LoggingHttpAuditValues[value];
+            }
+        }
+    }
+
     public IReadOnlyList<string> DefaultAccountBackendOptions =>
     [
         Tr.BackendOptionAuto,
@@ -486,6 +542,19 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
     [ObservableProperty] private string _proxyPoolHealthCheckUrl = GatewayConfigDefaults.ProxyPoolHealthCheckUrl;
     [ObservableProperty] private int _proxyPoolFailureThreshold = GatewayConfigDefaults.ProxyPoolFailureThreshold;
     [ObservableProperty] private int _proxyPoolRecoverySeconds = GatewayConfigDefaults.ProxyPoolRecoverySeconds;
+
+    // Logging (hot-reloadable)
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LoggingLevelIndex))]
+    private string _loggingLevel = GatewayConfigDefaults.LoggingLevel;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LoggingHttpAuditIndex))]
+    private string _loggingHttpAudit = GatewayConfigDefaults.LoggingHttpAudit;
+
+    [ObservableProperty] private int _loggingRotateMb = GatewayConfigDefaults.LoggingRotateMb;
+    [ObservableProperty] private int _loggingKeepFiles = GatewayConfigDefaults.LoggingKeepFiles;
+    [ObservableProperty] private bool _loggingMirrorToServiceLog = GatewayConfigDefaults.LoggingMirrorToServiceLog;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CheckAllProxiesCommand))]
@@ -1376,6 +1445,13 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         OnPropertyChanged(nameof(CanAddProxyPoolNode));
         OverlayProxyPoolStatus();
 
+        LoggingConfigDto lg = c.Logging ?? new LoggingConfigDto();
+        LoggingLevel = lg.Level ?? GatewayConfigDefaults.LoggingLevel;
+        LoggingHttpAudit = lg.HttpAudit ?? GatewayConfigDefaults.LoggingHttpAudit;
+        LoggingRotateMb = lg.RotateMb ?? GatewayConfigDefaults.LoggingRotateMb;
+        LoggingKeepFiles = lg.KeepFiles ?? GatewayConfigDefaults.LoggingKeepFiles;
+        LoggingMirrorToServiceLog = lg.MirrorToServiceLog ?? GatewayConfigDefaults.LoggingMirrorToServiceLog;
+
         GithubMirror = c.Downloads?.GithubMirror ?? GatewayConfigDefaults.GithubMirror;
         PricingUrl = c.Catalogs?.PricingUrl ?? GatewayConfigDefaults.PricingUrl;
         QuotaUrl = c.Catalogs?.QuotaUrl ?? GatewayConfigDefaults.QuotaUrl;
@@ -1522,8 +1598,18 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
                 CongestionWindowSeconds = CooldownCongestionWindowSeconds,
             },
             ProxyPool = BuildDraftProxyPool(),
+            Logging = BuildDraftLogging(),
         };
     }
+
+    private LoggingConfigDto BuildDraftLogging() => new()
+    {
+        Level = LoggingLevel.Trim(),
+        HttpAudit = LoggingHttpAudit.Trim(),
+        RotateMb = LoggingRotateMb,
+        KeepFiles = LoggingKeepFiles,
+        MirrorToServiceLog = LoggingMirrorToServiceLog,
+    };
 
     private ProxyPoolConfigDto BuildDraftProxyPool() => new()
     {
@@ -1593,6 +1679,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         DownloadsConfigDto? downloadsPatch = BuildDownloadsPatch(draft.Downloads, loaded.Downloads);
         CatalogsConfigDto? catalogsPatch = BuildCatalogsPatch(draft.Catalogs, loaded.Catalogs);
         ProxyPoolConfigDto? proxyPoolPatch = BuildProxyPoolPatch(draft.ProxyPool, loaded.ProxyPool);
+        LoggingConfigDto? loggingPatch = BuildLoggingPatch(draft.Logging, loaded.Logging);
 
         return new GatewayConfigDto
         {
@@ -1646,6 +1733,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
             Downloads = downloadsPatch,
             Catalogs = catalogsPatch,
             ProxyPool = proxyPoolPatch,
+            Logging = loggingPatch,
         };
     }
 
@@ -1867,6 +1955,42 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         return CountProxyPoolChanges(patch) == 0 ? null : patch;
     }
 
+    private static LoggingConfigDto? BuildLoggingPatch(LoggingConfigDto? draft, LoggingConfigDto? loaded)
+    {
+        if (draft is null)
+        {
+            return null;
+        }
+
+        string loadedLevel = (loaded?.Level ?? GatewayConfigDefaults.LoggingLevel).Trim();
+        string loadedHttpAudit = (loaded?.HttpAudit ?? GatewayConfigDefaults.LoggingHttpAudit).Trim();
+        int loadedRotateMb = loaded?.RotateMb ?? GatewayConfigDefaults.LoggingRotateMb;
+        int loadedKeepFiles = loaded?.KeepFiles ?? GatewayConfigDefaults.LoggingKeepFiles;
+        bool loadedMirror = loaded?.MirrorToServiceLog ?? GatewayConfigDefaults.LoggingMirrorToServiceLog;
+
+        var patch = new LoggingConfigDto
+        {
+            Level = string.Equals(draft.Level, loadedLevel, StringComparison.Ordinal) ? null : draft.Level,
+            HttpAudit = string.Equals(draft.HttpAudit, loadedHttpAudit, StringComparison.Ordinal) ? null : draft.HttpAudit,
+            RotateMb = draft.RotateMb == loadedRotateMb ? null : draft.RotateMb,
+            KeepFiles = draft.KeepFiles == loadedKeepFiles ? null : draft.KeepFiles,
+            MirrorToServiceLog = draft.MirrorToServiceLog == loadedMirror ? null : draft.MirrorToServiceLog,
+        };
+
+        return CountLoggingChanges(patch) == 0 ? null : patch;
+    }
+
+    private static int CountLoggingChanges(LoggingConfigDto patch)
+    {
+        int count = 0;
+        if (patch.Level is not null) count++;
+        if (patch.HttpAudit is not null) count++;
+        if (patch.RotateMb is not null) count++;
+        if (patch.KeepFiles is not null) count++;
+        if (patch.MirrorToServiceLog is not null) count++;
+        return count;
+    }
+
     private static int CountProxyPoolChanges(ProxyPoolConfigDto patch)
     {
         int count = 0;
@@ -2003,6 +2127,7 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         if (patch.Catalogs?.PricingUrl is not null) count++;
         if (patch.Catalogs?.QuotaUrl is not null) count++;
         if (patch.ProxyPool is not null) count += CountProxyPoolChanges(patch.ProxyPool);
+        if (patch.Logging is not null) count += CountLoggingChanges(patch.Logging);
         return count;
     }
 
@@ -2413,6 +2538,10 @@ public sealed partial class ConfigViewModel : ModuleViewModelBase, IRefreshable
         OnPropertyChanged(nameof(DefaultSafetyThresholdIndex));
         OnPropertyChanged(nameof(ProxyPoolFailoverPolicyOptions));
         OnPropertyChanged(nameof(ProxyPoolFailoverPolicyIndex));
+        OnPropertyChanged(nameof(LoggingLevelOptions));
+        OnPropertyChanged(nameof(LoggingLevelIndex));
+        OnPropertyChanged(nameof(LoggingHttpAuditOptions));
+        OnPropertyChanged(nameof(LoggingHttpAuditIndex));
         OnPropertyChanged(nameof(UnsavedSummaryText));
         foreach (ConfigProxyNodeRowViewModel row in ProxyPoolRows)
         {

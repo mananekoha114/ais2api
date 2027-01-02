@@ -1110,6 +1110,133 @@ public sealed class AcpSessionClientTests
         await serverT.DisposeAsync();
     }
 
+    [Fact]
+    public async Task DebugLoggingRpcAndChangedEvent_QueryEnableDisableAndReceivePush()
+    {
+        (DuplexPipeAcpTransport clientT, DuplexPipeAcpTransport serverT) = DuplexPipeAcpTransport.CreatePair("ipc");
+        await serverT.ConnectAsync();
+
+        string? capturedDisableRaw = null;
+        var eventReceived = new TaskCompletionSource<AcpEventPushEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task serverTask = Task.Run(async () =>
+        {
+            await CompleteIpcHandshakeAsync(serverT);
+
+            // 1. Read-only query (empty params).
+            AcpFrame? qFrame = await serverT.ReadFrameAsync();
+            AcpRpcRequestEnvelope qEnv = JsonSerializer.Deserialize(qFrame!.Value.Payload.Span, AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+            Assert.Equal(AcpMethods.DiagnosticsDebugLogging, qEnv.Method);
+            await SendJsonAsync(serverT, AcpFrameType.RpcResponse, qFrame.Value.StreamId, new AcpRpcResponseEnvelope
+            {
+                Ok = true,
+                Data = JsonSerializer.SerializeToElement(new DebugLoggingStateDto
+                {
+                    Active = false,
+                    EffectiveLevel = "info",
+                    ConfiguredLevel = "info",
+                    EffectiveHttpAudit = "errors",
+                    ConfiguredHttpAudit = "errors",
+                }, AcpJsonContext.Default.DebugLoggingStateDto),
+            }, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+
+            // 2. Enable for 10 minutes.
+            AcpFrame? enableFrame = await serverT.ReadFrameAsync();
+            AcpRpcRequestEnvelope enableEnv = JsonSerializer.Deserialize(enableFrame!.Value.Payload.Span, AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+            Assert.Equal(AcpMethods.DiagnosticsDebugLogging, enableEnv.Method);
+            Assert.True(enableEnv.Params!.Value.GetProperty("enabled").GetBoolean());
+            Assert.Equal(10, enableEnv.Params.Value.GetProperty("duration_minutes").GetInt32());
+            Assert.False(enableEnv.Params.Value.TryGetProperty("duration_seconds", out _));
+            await SendJsonAsync(serverT, AcpFrameType.RpcResponse, enableFrame.Value.StreamId, new AcpRpcResponseEnvelope
+            {
+                Ok = true,
+                Data = JsonSerializer.SerializeToElement(new DebugLoggingStateDto
+                {
+                    Active = true,
+                    StartedAtMs = 1000,
+                    ExpiresAtMs = 601000,
+                    DurationSeconds = 600,
+                    RemainingSeconds = 600,
+                    EffectiveLevel = "debug",
+                    ConfiguredLevel = "info",
+                    EffectiveHttpAudit = "all",
+                    ConfiguredHttpAudit = "errors",
+                }, AcpJsonContext.Default.DebugLoggingStateDto),
+            }, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+
+            // 3. Disable (must omit duration fields!).
+            AcpFrame? disableFrame = await serverT.ReadFrameAsync();
+            AcpRpcRequestEnvelope disableEnv = JsonSerializer.Deserialize(disableFrame!.Value.Payload.Span, AcpJsonContext.Default.AcpRpcRequestEnvelope)!;
+            capturedDisableRaw = disableEnv.Params!.Value.GetRawText();
+            await SendJsonAsync(serverT, AcpFrameType.RpcResponse, disableFrame.Value.StreamId, new AcpRpcResponseEnvelope
+            {
+                Ok = true,
+                Data = JsonSerializer.SerializeToElement(new DebugLoggingStateDto
+                {
+                    Active = false,
+                    EffectiveLevel = "info",
+                    ConfiguredLevel = "info",
+                    EffectiveHttpAudit = "errors",
+                    ConfiguredHttpAudit = "errors",
+                }, AcpJsonContext.Default.DebugLoggingStateDto),
+            }, AcpJsonContext.Default.AcpRpcResponseEnvelope);
+
+            // 4. Push diagnostics.debug_logging.changed event (expired).
+            await SendJsonAsync(serverT, AcpFrameType.EventPush, 0, new AcpEventPushEnvelope
+            {
+                Topic = AcpTopics.DiagnosticsDebugLoggingChanged,
+                Seq = 1,
+                TimestampMs = 601000,
+                Data = JsonSerializer.SerializeToElement(new DebugLoggingChangedEventDto
+                {
+                    Active = false,
+                    EffectiveLevel = "info",
+                    ConfiguredLevel = "info",
+                    EffectiveHttpAudit = "errors",
+                    ConfiguredHttpAudit = "errors",
+                    Reason = "expired",
+                }, AcpJsonContext.Default.DebugLoggingChangedEventDto),
+            }, AcpJsonContext.Default.AcpEventPushEnvelope);
+        });
+
+        await using var client = new AcpSessionClient(new AcpSessionOptions
+        {
+            TransportFactory = () => clientT,
+            AutoReconnect = false,
+            KeepAliveIdleInterval = Timeout.InfiniteTimeSpan,
+        });
+
+        using IDisposable sub = client.OnEvent(AcpTopics.DiagnosticsDebugLoggingChanged, env => eventReceived.TrySetResult(env));
+        await client.ConnectAsync();
+
+        DebugLoggingStateDto initial = await client.GetDebugLoggingAsync();
+        Assert.False(initial.Active);
+        Assert.Equal("info", initial.EffectiveLevel);
+
+        DebugLoggingStateDto enabled = await client.SetDebugLoggingAsync(new DebugLoggingRequest
+        {
+            Enabled = true,
+            DurationMinutes = 10,
+        });
+        Assert.True(enabled.Active);
+        Assert.Equal(600, enabled.RemainingSeconds);
+        Assert.Equal("debug", enabled.EffectiveLevel);
+        Assert.Equal("all", enabled.EffectiveHttpAudit);
+
+        DebugLoggingStateDto disabled = await client.SetDebugLoggingAsync(new DebugLoggingRequest { Enabled = false });
+        Assert.False(disabled.Active);
+        Assert.Equal("{\"enabled\":false}", capturedDisableRaw);
+
+        AcpEventPushEnvelope pushed = await eventReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        DebugLoggingChangedEventDto? evt = pushed.Data!.Value.Deserialize(AcpJsonContext.Default.DebugLoggingChangedEventDto);
+        Assert.NotNull(evt);
+        Assert.False(evt!.Active);
+        Assert.Equal("expired", evt.Reason);
+
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await serverT.DisposeAsync();
+    }
+
     private static ValueTask SendJsonAsync<T>(
         IAcpTransport transport,
         AcpFrameType type,

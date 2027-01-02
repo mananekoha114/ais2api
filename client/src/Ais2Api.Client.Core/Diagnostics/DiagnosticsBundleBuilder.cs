@@ -7,6 +7,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using Ais2Api.Acp.Models;
 using Ais2Api.Client.Core.Localization;
 
 namespace Ais2Api.Client.Core.Diagnostics;
@@ -35,6 +36,7 @@ public sealed class DiagnosticsBundleBuilder
     private readonly DateTimeOffset _generatedAt;
     private readonly List<(string Path, byte[] Content)> _files = [];
     private readonly List<DiagnosticsBundleSection> _sections = [];
+    private DebugLoggingStateDto? _debugLogging;
     private long _totalBytes;
 
     public DiagnosticsBundleBuilder(DiagnosticsRedactor redactor, DateTimeOffset generatedAt)
@@ -90,14 +92,17 @@ public sealed class DiagnosticsBundleBuilder
 
     public void Fail(string path, string code) => _sections.Add(new DiagnosticsBundleSection(path, "error:" + code));
 
+    /// <summary>Records allowlisted gateway debug-logging metadata in <c>manifest.json</c>.</summary>
+    public void SetDebugLogging(DebugLoggingStateDto? state) => _debugLogging = state;
+
     /// <summary>The zip's bytes; README and manifest come first.</summary>
-    public byte[] Build(string clientVersion, string? gatewayVersion)
+    public byte[] Build(string clientVersion, string? gatewayVersion, DebugLoggingStateDto? debugLogging = null)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
             Write(zip, "README.txt", Utf8.GetBytes(DiagnosticsBundleText.Readme));
-            Write(zip, "manifest.json", BuildManifest(clientVersion, gatewayVersion));
+            Write(zip, "manifest.json", BuildManifest(clientVersion, gatewayVersion, debugLogging ?? _debugLogging));
             foreach ((string path, byte[] content) in _files)
             {
                 Write(zip, path, content);
@@ -166,7 +171,7 @@ public sealed class DiagnosticsBundleBuilder
         return bytes[start..];
     }
 
-    private byte[] BuildManifest(string clientVersion, string? gatewayVersion)
+    private byte[] BuildManifest(string clientVersion, string? gatewayVersion, DebugLoggingStateDto? debugLogging)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -185,6 +190,22 @@ public sealed class DiagnosticsBundleBuilder
                 writer.WriteString("gateway_version", gatewayVersion);
             }
 
+            if (debugLogging is not null)
+            {
+                writer.WritePropertyName("debug_logging");
+                writer.WriteStartObject();
+                writer.WriteBoolean("active", debugLogging.Active);
+                writer.WriteNumber("started_at_ms", Math.Max(0L, debugLogging.StartedAtMs));
+                writer.WriteNumber("expires_at_ms", Math.Max(0L, debugLogging.ExpiresAtMs));
+                writer.WriteNumber("duration_seconds", Math.Max(0L, debugLogging.DurationSeconds));
+                writer.WriteNumber("remaining_seconds", Math.Max(0L, debugLogging.RemainingSeconds));
+                writer.WriteString("effective_level", AllowlistedLogLevel(debugLogging.EffectiveLevel));
+                writer.WriteString("configured_level", AllowlistedLogLevel(debugLogging.ConfiguredLevel));
+                writer.WriteString("effective_http_audit", AllowlistedHttpAudit(debugLogging.EffectiveHttpAudit));
+                writer.WriteString("configured_http_audit", AllowlistedHttpAudit(debugLogging.ConfiguredHttpAudit));
+                writer.WriteEndObject();
+            }
+
             writer.WriteStartArray("sections");
             foreach (DiagnosticsBundleSection section in _sections)
             {
@@ -200,6 +221,12 @@ public sealed class DiagnosticsBundleBuilder
 
         return buffer.ToArray();
     }
+
+    private static string AllowlistedLogLevel(string? value) =>
+        value is "debug" or "info" or "warn" or "error" ? value : string.Empty;
+
+    private static string AllowlistedHttpAudit(string? value) =>
+        value is "off" or "errors" or "all" ? value : string.Empty;
 
     private void Write(ZipArchive zip, string path, byte[] content)
     {

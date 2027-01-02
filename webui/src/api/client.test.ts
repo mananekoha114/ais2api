@@ -4,7 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api, describeError, runOperation } from './client'
+import { ApiError, api, describeError, runOperation, setDebugLogging } from './client'
+import type { DebugLoggingState } from './types'
 import { session, signIn, signOut } from '../stores/session'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -171,5 +172,71 @@ describe('describeError proxy pool reason mapping', () => {
     expect(describeError(new ApiError('missing', 404, 'proxy_not_found'))).toContain('未找到指定的代理节点')
     expect(describeError(new ApiError('unsupported', 400, 'cookie_account_unsupported'))).toBe('AI Studio 不支持此账号。')
     expect(describeError(new ApiError('blocked', 403, 'region_blocked'))).toBe('当前地区无法使用 AI Studio。')
+  })
+})
+
+describe('setDebugLogging', () => {
+  const activeState: DebugLoggingState = {
+    active: true,
+    started_at_ms: 1765000000000,
+    expires_at_ms: 1765000600000,
+    duration_seconds: 600,
+    remaining_seconds: 600,
+    effective_level: 'debug',
+    configured_level: 'info',
+    effective_http_audit: 'all',
+    configured_http_audit: 'errors',
+  }
+
+  const inactiveState: DebugLoggingState = {
+    active: false,
+    started_at_ms: 0,
+    expires_at_ms: 0,
+    duration_seconds: 0,
+    remaining_seconds: 0,
+    effective_level: 'info',
+    configured_level: 'info',
+    effective_http_audit: 'errors',
+    configured_http_audit: 'errors',
+  }
+
+  it('POSTs /api/admin/v1/diagnostics/debug-logging with duration_minutes when enabling', async () => {
+    signIn('', 'active-admin-key', false)
+    fetchMock.mockResolvedValueOnce(jsonResponse(activeState))
+
+    const result = await setDebugLogging({ enabled: true, duration_minutes: 10 })
+
+    expect(result).toEqual(activeState)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/admin/v1/diagnostics/debug-logging')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ enabled: true, duration_minutes: 10 })
+  })
+
+  it('POSTs duration_seconds when enabling with seconds', async () => {
+    signIn('', 'active-admin-key', false)
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...activeState, duration_seconds: 300, remaining_seconds: 300 }))
+
+    await setDebugLogging({ enabled: true, duration_seconds: 300 })
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({ enabled: true, duration_seconds: 300 })
+  })
+
+  it('POSTs strictly { enabled: false } without duration fields when disabling', async () => {
+    signIn('', 'active-admin-key', false)
+    fetchMock.mockResolvedValueOnce(jsonResponse(inactiveState))
+
+    const result = await setDebugLogging({ enabled: false })
+
+    expect(result).toEqual(inactiveState)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/admin/v1/diagnostics/debug-logging')
+    expect(init.method).toBe('POST')
+    const sent = JSON.parse(String(init.body)) as Record<string, unknown>
+    expect(sent).toEqual({ enabled: false })
+    expect('duration_minutes' in sent).toBe(false)
+    expect('duration_seconds' in sent).toBe(false)
   })
 })

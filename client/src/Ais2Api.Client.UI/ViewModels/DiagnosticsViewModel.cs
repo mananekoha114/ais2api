@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using Ais2Api.Acp.Client;
 using Ais2Api.Acp.Models;
+using Ais2Api.Acp.Protocol;
 using Ais2Api.Client.Core.Formatting;
 using Ais2Api.Client.UI.Localization;
 using Ais2Api.Client.UI.Services;
@@ -46,7 +47,7 @@ public sealed record RuntimeEngineViewModel(
 /// <c>browser.recycle</c>, the dual-backend event counters (Total / 7d / Today), the redacted
 /// diagnostics export, and local runtime maintenance (doctor, Camoufox setup and its log).
 /// </summary>
-public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefreshable
+public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefreshable, IDisposable
 {
     public const string SpiderMonkeyEngineId = "spidermonkey";
     public const string CamoufoxEngineId = "camoufox";
@@ -58,12 +59,18 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
     public DiagnosticsViewModel(UiAppContext context)
         : base(context, NavigationModule.Diagnostics)
     {
+        DebugLogging = new DebugLoggingControlViewModel(context, GetConnectedSession);
         EventCounters.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasEventCounters));
         RuntimeEngines.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasRuntimeEngines));
         MaintenanceLogLines.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasMaintenanceLog));
     }
 
     public override string Title => Tr.DiagnosticsTitle;
+
+    public DebugLoggingControlViewModel DebugLogging { get; }
+
+    public void HandleDebugLoggingChangedEvent(AcpEventPushEnvelope envelope, AcpSessionClient? sourceSession = null) =>
+        DebugLogging.HandleEvent(envelope, sourceSession);
 
     public bool HasLocalGatewayHost => Context.LocalGatewayHost is { IsSupported: true };
 
@@ -105,7 +112,19 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
     [ObservableProperty] private bool _isMaintaining;
     [ObservableProperty] private bool _isMaintenanceLogExpanded;
 
-    public override Task ActivateAsync(CancellationToken cancellationToken = default) => RefreshAsync();
+    public override Task ActivateAsync(CancellationToken cancellationToken = default)
+    {
+        DebugLogging.SetPageVisible(Context.Visibility.IsVisibleInForeground);
+        return RefreshAsync();
+    }
+
+    public override Task DeactivateAsync()
+    {
+        DebugLogging.SetPageVisible(false);
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => DebugLogging.Dispose();
 
     [RelayCommand]
     public Task RefreshAsync() => RunSafelyAsync(async () =>
@@ -113,11 +132,31 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
         AcpSessionClient? session = GetConnectedSession();
         if (session is null)
         {
+            Context.Dispatcher.Post(() =>
+            {
+                if (GetConnectedSession() is null)
+                {
+                    DebugLogging.ResetDisconnected();
+                }
+            });
             return;
         }
 
+        long debugVersion = DebugLogging.CurrentStateVersion;
         DiagnosticsSummaryDto summary = await session.GetDiagnosticsSummaryAsync().ConfigureAwait(false);
-        Context.Dispatcher.Post(() => ApplyDiagnostics(summary));
+        Context.Dispatcher.Post(() =>
+        {
+            if (!ReferenceEquals(GetConnectedSession(), session))
+            {
+                return;
+            }
+
+            ApplyDiagnostics(summary, session, debugVersion);
+        });
+        if (summary.DebugLogging is null && ReferenceEquals(GetConnectedSession(), session))
+        {
+            await DebugLogging.RefreshAsync().ConfigureAwait(false);
+        }
     });
 
     protected override void OnLanguageChanged()
@@ -132,9 +171,14 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
             MaintainCamoufoxButtonText = Tr.MaintainCamoufox;
             CamoufoxMaintenanceDescription = Tr.CamoufoxMaintenanceDescription;
         }
+
+        DebugLogging.OnLanguageChanged();
     }
 
-    public void ApplyDiagnostics(DiagnosticsSummaryDto summary)
+    public void ApplyDiagnostics(DiagnosticsSummaryDto summary) =>
+        ApplyDiagnostics(summary, sourceSession: null, debugVersion: null);
+
+    private void ApplyDiagnostics(DiagnosticsSummaryDto summary, AcpSessionClient? sourceSession, long? debugVersion)
     {
         _summary = summary;
         BrowserDiagnosticsDto? b = summary.Browser;
@@ -147,6 +191,11 @@ public sealed partial class DiagnosticsViewModel : ModuleViewModelBase, IRefresh
             ? string.Empty
             : Tr.ProxyRelayError(b.Proxy.RelayError);
         ApplyProxyPool(summary.ProxyPool);
+        if (summary.DebugLogging is not null)
+        {
+            DebugLogging.ApplyState(summary.DebugLogging, sourceSession, debugVersion);
+        }
+
         CookieRefreshText = GatewayFormatters.CookieRefreshLabel(b?.CookieRefresh);
         ModelDiscoveryText = GatewayFormatters.ModelDiscoveryLabel(b?.ModelDiscovery);
         EventsSinceText = summary.Events?.Since is > 0
