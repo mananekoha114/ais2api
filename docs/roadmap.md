@@ -15,10 +15,10 @@
 | 阶段 | 已实现或验证 | 仍需完成 |
 |---|---|---|
 | M0 工程与合同 | C++20/CMake、锁定依赖、配置与扩展 schema、独立协议测试；Windows、Debian 13 / WSL 2 的 GCC/Clang 与 ARM64 Termux 设备上的离线测试 | Ubuntu 上的实际编译和离线测试 |
-| M1 最小真实链路 | Camoufox（WebDriver BiDi 与页面桥接）和进程内 SpiderMonkey 两种后端；Windows 真实账号的单轮与多轮生成，三种后端组合的对照实验全部通过 | 其他平台的真实账号生成 |
+| M1 最小真实链路 | Camoufox（WebDriver BiDi 与页面桥接，含 `GetLoggingContext` Code 7 地区/账号不受支持识别）和进程内 SpiderMonkey 两种后端；Windows 真实账号的单轮与多轮生成，三种后端组合的对照实验全部通过 | 其他平台的真实账号生成 |
 | M2 流式与限额 | 增量解析、SSE、信用确认、事件唤醒、断开取消、队列与对象限制、请求体分块上传、可选的非流式保活 | 真实上游与慢客户端、大媒体、断连故障的组合验证 |
 | M3 完整生成能力 | 四种 API（含 Anthropic Messages）、签名、函数值、工具、搜索、生图与内联多模态的映射和往返测试；本地 token 计数；真实账号搜索通过；Claude Code 对合成后端的离线端到端通过 | 对应权限账号的完整能力矩阵（函数调用、签名往返、生图），Anthropic 接口与 Claude Code 的真实账号验证 |
-| M4 账号运行管理 | CLI/IPC、管理 API、WebUI、凭据更新与 Cookie 写回、冷却与自动恢复、账号调度、永久指纹、按账号选择后端与 `auto` 自动切换、密钥、统计、SQLite | 真实账号切换、浏览器崩溃、长期凭据与重启恢复验证 |
+| M4 账号运行管理 | CLI/IPC、管理 API、WebUI、凭据更新与 Cookie 写回、冷却与自动恢复、账号调度、永久指纹、按账号选择后端与 `auto` 自动切换、按账号代理池与主动健康检查、密钥、统计、SQLite | 真实账号切换、浏览器崩溃、长期凭据与重启恢复验证 |
 | M5 三端环境 | Windows 原生准备、Debian 13 / WSL 2 自动准备；Termux 原生 NDK 构建默认使用 SpiderMonkey，无需 `proot` 容器；三端构建与准备入口、升级目录切换与回退；一键启动脚本 | Ubuntu 与真实 Android Termux 的干净安装、升级失败与真实调用 |
 | M6 稳定与发布 | Windows / Linux / Termux CI 运行包、四端 10 种 Avalonia 客户端安装包、校验与验包工具、固定负载回放；v0.2.0 / v0.3.0 / v0.4.0 预发布 | 两小时资格测试、Windows 以外的资源测量、原项目同机对照、三端完整发布门槛 |
 
@@ -51,8 +51,7 @@
 
 - 搜索来源与引用元数据未解码，Responses 不输出 `web_search_call`。
 - Anthropic Messages 不支持服务端工具（WebSearch、代码执行等）、强制工具调用和 `clear_thinking_20251015` 以外的 `context_management`；`count_tokens` 是本地估算。
-- Camoufox 后端尚未识别 `GetLoggingContext` 返回的 Code 7（地区或账号不受支持），SpiderMonkey 后端已识别。
-- 代理池尚未实现（见 [低成本改进](firefox-backends.md#低成本改进独立推进)）。模型名思考强度后缀只按模型系列判断支持的档位，没有读取 `ListModels` 的档位目录。
+- 模型名思考强度后缀只按模型系列判断支持的档位，没有读取 `ListModels` 的档位目录。
 - `thinkingBudget` 与 `seed` 没有可验证的上游映射。
 - RikkaHub `includeServerSideToolInvocations` 要求的额外调用记录未实现。
 - 没有 Files、embeddings、独立的图片/音频接口；Responses 没有服务端存储与续接。

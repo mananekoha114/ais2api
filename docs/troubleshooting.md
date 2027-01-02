@@ -82,7 +82,9 @@
 | `identity_mismatch`（401） | Cookie 对应的 Google 账号与记录不一致，账号会按 `cooldown.auth_seconds`（默认 5 分钟）进入 `auth` 冷却。检查是否导错账号或账号索引（`authuser`）。 |
 | `cookie_not_authenticated`（400） | 导入的 Cookie 未登录。确认在已登录的 AI Studio 页面导出。 |
 | `identity_unverified`（409） | 页面上无法确认唯一的 Google 身份（例如同时出现多个账号），或与填写的期望邮箱不符。检查账号索引和期望邮箱。 |
-| `region_blocked`（403） | AI Studio 在浏览器所在地区不可用。使用可用地区的代理。 |
+| `region_blocked` / `cookie_region_blocked`（403） | AI Studio 在当前出口地区不可用。Camoufox（通过 `bridge.js` 被动观察 `GetLoggingContext` 的 gRPC Code 7 与 `available-regions` 页面跳转）与 SpiderMonkey 双后端均会识别并立即销毁当前上下文；Cookie 导入阶段映射为 `cookie_region_blocked`。请在 `proxy` 或 `proxy_pool` 中改用可用地区的代理。 |
+| `account_unsupported` / `cookie_account_unsupported`（403） | 上游 `GetLoggingContext` 返回 gRPC Code 7（`Account not supported`），表示当前 Google 账号不受 AI Studio 支持（常见于受限组织/教育账号或未开放权限的账号）。Camoufox 与 SpiderMonkey 双后端均会抛出 `403 account_unsupported` 并销毁上下文；Cookie 导入阶段映射为 `cookie_account_unsupported`。请更换支持 AI Studio 的账号。 |
+| `invalid_proxy_id`（400） | 修改账号固定出口代理（`PATCH /api/admin/v1/accounts/{id}` 或 ACP `domain.accounts.update`）时传入了非法或不存在的 `proxy_id`。仅接受 `""` / `null`（取消固定）、`"direct"`、`"global"`，或已在 `proxy_pool.proxies` 中配置的节点 `id`（1–64 个 `[A-Za-z0-9._-]` 字符）。 |
 | `terms_required`（409） | AI Studio 要求该账号同意条款。“欢迎使用 AI Studio”对话框会自动继续，不会报这个错误；其他条款对话框 ais2api 不会代为同意。服务先重建一次会话；对话框仍在时整个账号冷却 1 小时，账号页显示“需同意条款”。用该账号在普通浏览器中登录 AI Studio 并同意，然后清除冷却（`accounts reset`）。 |
 | `cookie_terms_required`（409） | 导入时页面出现了欢迎对话框以外的条款对话框。先在普通浏览器中同意，再重新导入。 |
 
@@ -110,8 +112,10 @@
 | `request_limit` / `media_limit` / `object_limit`（413） | 请求体、媒体或响应超出 `limits` 中的限额。 |
 | `browser_incompatible`（502） | AI Studio 页面结构变化，桥接脚本无法适配。服务会自动重启浏览器重试一次；持续出现说明需要更新程序。 |
 | `browser_disconnected` / `browser_timeout` | 浏览器崩溃或无响应。服务会自动重启浏览器重试一次。 |
-| `proxy_auth_unsupported`（503） | 配置了带用户名密码的代理，但未开启 `browser_proxy_relay`。见 [配置参考](configuration.md#使用带账号密码的代理)。 |
-| `proxy_failed`（502） | 代理连接失败。诊断中的 `proxy.relayError` 会给出转发代理的具体原因（不含凭据）。不会让账号进入冷却。 |
+| `proxy_auth_unsupported`（503） | 配置了带用户名密码的代理，但未开启 `browser_proxy_relay`（或代理池节点未开启 `relay`）。见 [配置参考](configuration.md#使用带账号密码的代理) 与 [代理池](configuration.md#代理池-proxy_pool)。 |
+| `proxy_failed`（502） | 代理连接失败。诊断中的 `proxy.relayError` 会给出转发代理的具体原因（不含凭据）；代理池节点会自动累计被动失败计数并按阈值更新健康状态。不会让账号进入冷却。 |
+| `proxy_pool_exhausted`（503） | `proxy_pool.enabled` 开启时，所有合格账号绑定的代理池节点均不可用（`unhealthy`、`disabled` 或已移除），且当前策略下没有可替代的健康节点（默认 `strict` 策略绝不静默切 IP；`sticky_failover` 仅在池中已无任何其他健康节点时触发）。**不会让账号进入冷却**。请在 WebUI/客户端或 `GET /api/admin/v1/proxies` 检查节点状态，修复节点、手动触发健康检查、等待 `recovery_seconds` 自动恢复，或按需调整账号绑定与 `failover_policy`。 |
+| `proxy_check_in_progress`（429） | 已有一次全池按需健康检查（`POST /api/admin/v1/proxies/check` 或 ACP `domain.proxies.check`）正在运行，并发触发的全池检查被拒绝。请等待当前检查结束，或传入 `{"proxy_id": "<id>"}` 单独探测指定节点。 |
 | `network_failed`（502） | 无法连接 Google。检查网络或代理；会按临时错误在原账号重试，不会冷却账号。 |
 | `empty_upstream` / `incomplete_upstream` / `upstream_no_content`（502） | 上游返回空内容或数据不完整（含仅返回未拦截的 `promptFeedback` 且缺少候选终态 `finishReason` 的情况；已知结束码覆盖 `18` `MISSING_THOUGHT_SIGNATURE`、`19` `MALFORMED_RESPONSE`，未知正整数结束码会兜底映射为 `OTHER` 并记入 `upstream_fields_ignored`）。服务会在原账号短暂等待后重试；已经输出给客户端的内容不会重新生成。 |
 | `content_filter`（请求历史 `failed`，HTTP 200 终态） | 上游触发候选级或输入级（`promptFeedback.blockReason`）内容拦截。各协议以 HTTP 200 返回结构化过滤终态（Gemini 返回 `promptFeedback` / `finishReason`，无候选时不含 `candidates`；Chat 返回 `finish_reason: "content_filter"`；Responses 返回 `incomplete` / `response.incomplete` 且 `reason: "content_filter"`；Anthropic 返回 `stop_reason: "refusal"`），请求历史记为 `failed`、`error: "content_filter"`，**不触发重试也不冷却账号**。详见 [输入反馈与内容拦截](protocol.md#prompt-feedback)。 |
